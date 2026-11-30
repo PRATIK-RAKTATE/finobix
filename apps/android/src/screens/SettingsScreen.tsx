@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { useCloud } from '../cloud/useCloud';
 import { AccountActions } from '../components/AccountActions';
 import { formatWhen } from '../format';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 type Cloud = ReturnType<typeof useCloud>;
 
@@ -17,9 +18,9 @@ interface Props {
 
 const num = (n: number) => n.toLocaleString('en-IN');
 
-function Row({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: 'bad' }) {
+function Row({ label, value, hint, tone, last }: { label: string; value: string; hint?: string; tone?: 'bad'; last?: boolean }) {
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, last && { borderBottomWidth: 0 }]}>
       <View style={styles.rowText}>
         <Text style={styles.rowLabel}>{label}</Text>
         {hint && <Text style={styles.rowHint}>{hint}</Text>}
@@ -48,7 +49,7 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.section}>Account</Text>
+      <Text style={styles.section}>ACCOUNT</Text>
       <View style={styles.card}>
         {signedIn && session ? (
           <>
@@ -62,7 +63,7 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
           <>
             <Text style={styles.note}>Not signed in. Nothing has been sent to the cloud from this phone.</Text>
             <Pressable onPress={() => void cloud.showLogin()} style={styles.primary} accessibilityRole="button">
-              <Text style={styles.primaryLabel}>Sign in to sync</Text>
+              <Text style={styles.primaryLabel}>SIGN IN TO SYNC</Text>
             </Pressable>
           </>
         )}
@@ -70,13 +71,17 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
 
       {signedIn && (
         <>
-          <Text style={styles.section}>Your data</Text>
+          <Text style={styles.section}>YOUR DATA</Text>
           <AccountActions client={cloud.client} onAccountDeleted={() => cloud.signOut()} />
         </>
       )}
 
-      <Text style={styles.section}>Sent to cloud</Text>
+      <Text style={styles.section}>SENT TO CLOUD</Text>
       <View style={styles.hero}>
+        <View style={styles.heroPill}>
+          <Ionicons name="cloud-done-outline" size={14} color={colors.credit} />
+          <Text style={styles.heroPillText}>CLOUD SYNC</Text>
+        </View>
         <Text style={styles.heroValue}>{num(stats.sent)}</Text>
         <Text style={styles.heroLabel}>messages accepted by the server</Text>
         <Text style={styles.heroMeta}>
@@ -118,17 +123,17 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
             style={[styles.primary, cloud.syncing && styles.disabled]}
             accessibilityRole="button"
           >
-            {cloud.syncing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>Sync now</Text>}
+            {cloud.syncing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>SYNC NOW</Text>}
           </Pressable>
         )}
       </View>
 
-      <Text style={styles.section}>On this phone</Text>
+      <Text style={styles.section}>ON THIS PHONE</Text>
       <View style={styles.card}>
         <Row label="Business SMS read" value={num(scannedCount)} hint="Last 180 days" />
         <Row label="Transactions found" value={num(transactionCount)} />
         <Row label="Last scan" value={lastScanAt ? formatWhen(lastScanAt) : '—'} />
-        <Row label="Device ID" value={cloud.deviceId} />
+        <Row label="Device ID" value={cloud.deviceId} last />
       </View>
     </ScrollView>
   );
@@ -136,22 +141,59 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
 
 const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 40 },
-  section: { fontSize: 13, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 16, marginBottom: 8, marginLeft: 4 },
-  card: { backgroundColor: colors.card, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 4, borderWidth: 1, borderColor: colors.border },
-  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, gap: 12 },
+  section: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.7, marginTop: 18, marginBottom: 8, marginLeft: 4 },
+  card: {
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.subtle,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, gap: 12 },
   rowText: { flex: 1 },
-  rowLabel: { fontSize: 15, color: colors.text },
+  rowLabel: { fontSize: 15, color: colors.text, fontWeight: '500' },
   rowHint: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  rowValue: { fontSize: 15, fontWeight: '600', color: colors.text, fontVariant: ['tabular-nums'], maxWidth: '55%', textAlign: 'right' },
-  hero: { backgroundColor: colors.hero, borderRadius: radius.lg, padding: 20, marginBottom: 10 },
-  heroValue: { color: colors.heroText, fontSize: 40, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  heroLabel: { color: colors.heroText, fontSize: 15, marginTop: 2 },
-  heroMeta: { color: colors.heroMuted, fontSize: 13, marginTop: 10 },
+  rowValue: { fontSize: 14, fontWeight: '700', color: colors.text, fontVariant: ['tabular-nums'], maxWidth: '55%', textAlign: 'right' },
+  hero: {
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    marginBottom: 10,
+    ...shadows.card,
+  },
+  heroPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.xs + 2,
+    backgroundColor: colors.creditSoft,
+    borderWidth: 1,
+    borderColor: colors.creditBorder,
+    marginBottom: 12,
+  },
+  heroPillText: { color: colors.credit, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
+  heroValue: { color: colors.text, fontSize: 40, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: -0.8 },
+  heroLabel: { color: colors.text, fontSize: 14, fontWeight: '600', marginTop: 2 },
+  heroMeta: { color: colors.muted, fontSize: 12.5, marginTop: 10 },
   note: { color: colors.muted, fontSize: 13, lineHeight: 19, paddingVertical: 10 },
   error: { color: colors.debit, fontSize: 13, lineHeight: 19, paddingVertical: 10 },
-  primary: { backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: 13, alignItems: 'center', marginVertical: 10 },
-  primaryLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  disabled: { opacity: 0.6 },
+  primary: {
+    backgroundColor: colors.primary,
+    borderRadius: radius.sm,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginVertical: 10,
+    ...shadows.control,
+  },
+  primaryLabel: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700', letterSpacing: 0.6 },
+  disabled: { opacity: 0.5 },
   textButton: { paddingVertical: 13, alignItems: 'flex-start' },
-  textButtonLabel: { fontSize: 15, fontWeight: '600' },
+  textButtonLabel: { fontSize: 14, fontWeight: '700' },
 });

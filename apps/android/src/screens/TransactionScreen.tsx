@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { institutionName } from '@finobix/constants';
 import type { ApiClient, ApiTransaction, TransactionPatch } from '../cloud/api';
 import { SOURCE_LABELS, txTitle } from '../components/CloudTransactionRow';
 import { Button, Card, CategoryPicker, Chip, FieldLabel, StateView, categoryName, ui, useCategories } from '../components/ui';
-import { formatDateTime, formatINR, fromDateInput, maskAccount, toDateInput } from '../format';
+import { formatDateTime, formatForeign, formatINR, formatTxAmount, fromDateInput, maskAccount, toDateInput } from '../format';
 import { paiseToRupeeInput, parseRupeesToPaise } from '../money';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 interface Props {
   client: ApiClient;
@@ -18,9 +19,9 @@ interface Props {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The server allows amount/date/direction edits only for manual entries and AI-read ones awaiting review. */
+/** The server allows amount/date/direction edits only for manual entries, AI-read ones awaiting review and foreign payments. */
 export function canEditCore(tx: ApiTransaction): boolean {
-  return tx.source === 'manual' || tx.status === 'needs_review';
+  return tx.source === 'manual' || tx.status === 'needs_review' || !!tx.foreignAmount;
 }
 
 interface Draft {
@@ -35,7 +36,7 @@ function draftOf(tx: ApiTransaction): Draft {
   return {
     counterparty: tx.counterparty ?? '',
     note: tx.note ?? '',
-    amount: paiseToRupeeInput(tx.amountPaise),
+    amount: tx.foreignAmount && tx.amountPaise === 0 ? '' : paiseToRupeeInput(tx.amountPaise),
     direction: tx.direction,
     date: toDateInput(new Date(tx.occurredAt)),
   };
@@ -49,9 +50,12 @@ function diff(tx: ApiTransaction, d: Draft): { patch: TransactionPatch; error?: 
   const note = d.note.trim() || null;
   if (note !== tx.note) patch.note = note;
   if (canEditCore(tx)) {
-    const amountPaise = parseRupeesToPaise(d.amount);
-    if (amountPaise === null) return { patch, error: 'Enter a valid amount, e.g. 249.50' };
-    if (amountPaise !== tx.amountPaise) patch.amountPaise = amountPaise;
+    // A foreign payment may stay without a rupee amount.
+    if (!(tx.foreignAmount && tx.amountPaise === 0 && d.amount.trim() === '')) {
+      const amountPaise = parseRupeesToPaise(d.amount);
+      if (amountPaise === null) return { patch, error: 'Enter a valid amount, e.g. 249.50' };
+      if (amountPaise !== tx.amountPaise) patch.amountPaise = amountPaise;
+    }
     if (d.direction !== tx.direction) patch.direction = d.direction;
     if (d.date !== toDateInput(new Date(tx.occurredAt))) {
       const when = fromDateInput(d.date, new Date(tx.occurredAt));
@@ -152,26 +156,41 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
     <KeyboardAvoidingView behavior="height" style={styles.flex}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.hero}>
+          <View style={styles.heroTopRow}>
+            <Text style={styles.heroEyebrow}>TRANSACTION DETAILS</Text>
+            <View style={[styles.statusBadge, tx.status === 'needs_review' ? styles.statusBadgeWarn : styles.statusBadgeOk]}>
+              <Text style={[styles.statusBadgeText, { color: tx.status === 'needs_review' ? colors.warning : colors.credit }]}>
+                {tx.status === 'needs_review' ? 'NEEDS REVIEW' : 'CONFIRMED'}
+              </Text>
+            </View>
+          </View>
           <Text style={styles.heroTitle} numberOfLines={2}>
             {txTitle(tx)}
           </Text>
-          <Text style={[styles.heroAmount, { color: isDebit ? '#FDA29B' : '#75E0A7' }]}>
-            {isDebit ? '−' : '+'}
-            {formatINR(tx.amountPaise)}
+          <Text style={[styles.heroAmount, { color: isDebit ? colors.text : colors.credit }]}>
+            <Text style={styles.heroSign}>{isDebit ? '− ' : '+ '}</Text>
+            {formatTxAmount(tx)}
           </Text>
           <Text style={styles.heroMeta}>{formatDateTime(tx.occurredAt)}</Text>
           {tx.status === 'needs_review' && (
-            <Text style={styles.reviewTag}>Read by AI from your {tx.source === 'image' ? 'receipt' : 'text'}. Check the details and confirm.</Text>
+            <View style={styles.reviewBox}>
+              <Ionicons name="sparkles-outline" size={15} color={colors.warning} />
+              <Text style={styles.reviewTag}>Read by AI from your {tx.source === 'image' ? 'receipt' : 'text'}. Check the details and confirm.</Text>
+            </View>
           )}
         </View>
 
         <Card>
           <Pressable onPress={() => setPickerOpen(true)} style={styles.detailRow} accessibilityRole="button" disabled={!!saving}>
             <Text style={styles.detailLabel}>Category</Text>
-            <Text style={[styles.detailValue, { color: colors.primary }]}>
-              {saving === 'category' ? 'Saving…' : `${categoryName(categories, tx.categoryId)} ▾`}
-            </Text>
+            <View style={styles.catChange}>
+              <Text style={styles.catChangeText}>
+                {saving === 'category' ? 'SAVING…' : categoryName(categories, tx.categoryId)}
+              </Text>
+              <Ionicons name="chevron-down" size={14} color={colors.text} />
+            </View>
           </Pressable>
+          {tx.foreignAmount ? <Detail label="Original amount" value={formatForeign(tx.foreignAmount)} /> : null}
           <Detail label="Source" value={SOURCE_LABELS[tx.source]} />
           {account ? <Detail label="Account" value={account} /> : null}
           {tx.channel !== 'other' ? <Detail label="Paid via" value={tx.channel.toUpperCase()} /> : null}
@@ -180,18 +199,18 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
           <Detail label="Status" value={tx.status === 'needs_review' ? 'Needs review' : 'Confirmed'} last />
         </Card>
 
-        <Text style={styles.section}>Edit</Text>
+        <Text style={styles.section}>EDIT</Text>
         <Card>
           {editCore && (
             <>
-              <FieldLabel>Amount (₹)</FieldLabel>
+              <FieldLabel>{tx.foreignAmount ? 'Rupees charged by your bank (₹, optional)' : 'Amount (₹)'}</FieldLabel>
               <TextInput
                 style={ui.input}
                 value={draft.amount}
                 onChangeText={(amount) => set({ amount })}
                 keyboardType="decimal-pad"
                 placeholder="0.00"
-                placeholderTextColor={colors.muted}
+                placeholderTextColor={colors.subtle}
               />
               <FieldLabel>Type</FieldLabel>
               <View style={ui.row}>
@@ -204,7 +223,7 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
                 value={draft.date}
                 onChangeText={(date) => set({ date })}
                 placeholder="2026-11-28"
-                placeholderTextColor={colors.muted}
+                placeholderTextColor={colors.subtle}
                 keyboardType="numbers-and-punctuation"
               />
             </>
@@ -215,7 +234,7 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
             value={draft.counterparty}
             onChangeText={(counterparty) => set({ counterparty })}
             placeholder="e.g. Swiggy"
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.subtle}
             maxLength={120}
           />
           <FieldLabel>Note</FieldLabel>
@@ -224,7 +243,7 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
             value={draft.note}
             onChangeText={(note) => set({ note })}
             placeholder="Add a note"
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.subtle}
             multiline
             maxLength={500}
           />
@@ -275,23 +294,61 @@ function Detail({ label, value, last }: { label: string; value: string; last?: b
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: 16, paddingBottom: 40 },
-  hero: { backgroundColor: colors.hero, borderRadius: radius.lg, padding: 20, marginBottom: 12 },
-  heroTitle: { color: colors.heroText, fontSize: 18, fontWeight: '600' },
-  heroAmount: { fontSize: 32, fontWeight: '800', marginTop: 6, fontVariant: ['tabular-nums'] },
-  heroMeta: { color: colors.heroMuted, fontSize: 13, marginTop: 6 },
-  reviewTag: { color: '#FEDF89', fontSize: 13, marginTop: 12, lineHeight: 18 },
-  section: { fontSize: 13, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 20, marginBottom: 8, marginLeft: 4 },
+  hero: {
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    marginBottom: 12,
+    ...shadows.card,
+  },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  heroEyebrow: { color: colors.muted, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.7 },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.xs, borderWidth: 1 },
+  statusBadgeWarn: { backgroundColor: colors.warningSoft, borderColor: colors.warningBorder },
+  statusBadgeOk: { backgroundColor: colors.creditSoft, borderColor: colors.creditBorder },
+  statusBadgeText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
+  heroTitle: { color: colors.text, fontSize: 20, fontWeight: '600', letterSpacing: -0.2 },
+  heroAmount: { fontSize: 34, fontWeight: '600', marginTop: 6, fontVariant: ['tabular-nums'], letterSpacing: -0.6 },
+  heroSign: { fontSize: 20, color: colors.subtle },
+  heroMeta: { color: colors.muted, fontSize: 13, marginTop: 6 },
+  reviewBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 14,
+    padding: 11,
+    borderRadius: radius.sm,
+    backgroundColor: colors.warningSoft,
+    borderWidth: 1,
+    borderColor: colors.warningBorder,
+  },
+  reviewTag: { flex: 1, color: colors.warning, fontSize: 12.5, lineHeight: 18, fontWeight: '600' },
+  section: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.7, marginTop: 20, marginBottom: 8, marginLeft: 4 },
   detailRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
     gap: 12,
   },
-  detailLabel: { fontSize: 14, color: colors.muted },
-  detailValue: { fontSize: 15, fontWeight: '600', color: colors.text, flexShrink: 1, textAlign: 'right' },
+  detailLabel: { fontSize: 13.5, color: colors.muted },
+  detailValue: { fontSize: 14.5, fontWeight: '600', color: colors.text, flexShrink: 1, textAlign: 'right' },
+  catChange: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.xs + 2,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  catChangeText: { fontSize: 11.5, fontWeight: '700', color: colors.text, textTransform: 'uppercase', letterSpacing: 0.4 },
   multiline: { minHeight: 80, textAlignVertical: 'top' },
   actions: { flexDirection: 'row', gap: 10, marginTop: 16 },
 });

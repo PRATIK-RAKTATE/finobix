@@ -9,6 +9,22 @@ export function formatINR(paise: number): string {
   return inr.format(paise / 100);
 }
 
+const SYMBOLS: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', JPY: '¥' };
+
+/** "$6.45", "AED 20.00". Never converted to rupees. */
+export function formatForeign(f: { currency: string; amountMinor: number; decimals: number }): string {
+  const digits = String(f.amountMinor).padStart(f.decimals + 1, '0');
+  const whole = f.decimals ? digits.slice(0, -f.decimals) : digits;
+  const text = whole.replace(/\B(?=(\d{3})+$)/g, ',') + (f.decimals ? `.${digits.slice(-f.decimals)}` : '');
+  const symbol = SYMBOLS[f.currency];
+  return symbol ? `${symbol}${text}` : `${f.currency} ${text}`;
+}
+
+/** Rupees, or the original currency while a foreign payment has no rupee amount. */
+export function formatTxAmount(tx: { amountPaise: number; foreignAmount?: { currency: string; amountMinor: number; decimals: number } | null }): string {
+  return tx.foreignAmount && tx.amountPaise === 0 ? formatForeign(tx.foreignAmount) : formatINR(tx.amountPaise);
+}
+
 const dayFormat = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
 const timeFormat = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit' });
 

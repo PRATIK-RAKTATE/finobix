@@ -1,0 +1,47 @@
+import { logger } from '../brainer/observe.js';
+import type { CapturesService } from './captures.service.js';
+
+const TICK_MS = 5_000;
+const PER_TICK = 5;
+const CATEGORIZE_PAUSE_MS = 10 * 60_000;
+
+/**
+ * Background loop for AI work: captures, unparsed messages, categorization.
+ * Claims use MongoDB leases, so several server processes can run it safely.
+ */
+export function startFinanceWorker(captures: CapturesService): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  let stopped = false;
+  let categorizePausedUntil = 0;
+
+  async function drain(step: () => Promise<boolean>) {
+    for (let i = 0; i < PER_TICK && !stopped; i++) {
+      if (!(await step())) return;
+    }
+  }
+
+  async function tick() {
+    await drain(() => captures.processNextCapture()).catch((e) => logger.error({ event: 'finance_worker_error', step: 'captures', reason: String(e) }));
+    await drain(() => captures.processNextRawMessage()).catch((e) => logger.error({ event: 'finance_worker_error', step: 'messages', reason: String(e) }));
+    if (Date.now() >= categorizePausedUntil) {
+      await drain(() => captures.categorizeNext()).catch(() => {
+        // Brainer unavailable (no route, budget, rate limit): keep rule categories for now.
+        categorizePausedUntil = Date.now() + CATEGORIZE_PAUSE_MS;
+      });
+    }
+  }
+
+  const timer = setInterval(() => {
+    if (running) return;
+    running = tick().finally(() => {
+      running = undefined;
+    });
+  }, TICK_MS);
+  timer.unref();
+
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await running;
+  };
+}

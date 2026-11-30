@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { AccountBalance, Transaction } from '@finobix/contracts';
 import { categoryLabel, institutionName } from '@finobix/constants';
 import { summarize } from '@finobix/parsers';
 import { formatINR, formatWhen, maskAccount } from '../format';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 type Filter = 'all' | 'debit' | 'credit';
 
@@ -40,30 +41,47 @@ export function HomeScreen({ transactions, balances, rawById, scannedCount, load
   const header = (
     <View>
       <View style={styles.hero}>
-        <Text style={styles.heroLabel}>This month</Text>
+        <View style={styles.heroTop}>
+          <Text style={styles.heroLabel}>THIS MONTH</Text>
+          <View style={styles.heroBadge}>
+            <Ionicons name="phone-portrait-outline" size={13} color={colors.muted} />
+            <Text style={styles.heroBadgeText}>ON DEVICE</Text>
+          </View>
+        </View>
         <View style={styles.heroRow}>
           <View style={styles.heroCol}>
-            <Text style={styles.heroCaption}>Spent</Text>
+            <View style={styles.heroTag}>
+              <View style={[styles.tagDot, { backgroundColor: colors.text }]} />
+              <Text style={styles.heroCaption}>SPENT</Text>
+            </View>
             <Text style={styles.heroAmount}>{formatINR(month.spentPaise)}</Text>
           </View>
           <View style={styles.heroDivider} />
           <View style={styles.heroCol}>
-            <Text style={styles.heroCaption}>Received</Text>
-            <Text style={styles.heroAmount}>{formatINR(month.receivedPaise)}</Text>
+            <View style={styles.heroTag}>
+              <View style={[styles.tagDot, { backgroundColor: colors.creditBright }]} />
+              <Text style={styles.heroCaption}>RECEIVED</Text>
+            </View>
+            <Text style={[styles.heroAmount, { color: colors.credit }]}>{formatINR(month.receivedPaise)}</Text>
           </View>
         </View>
       </View>
 
-      <Text style={styles.section}>Balances</Text>
+      <Text style={styles.section}>BALANCES</Text>
       {balances.length === 0 ? (
         <Text style={styles.empty}>No balance found in your bank SMS yet.</Text>
       ) : (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.balances}>
           {balances.map((b) => (
             <View key={`${b.institution}:${b.accountLast4}`} style={styles.balanceCard}>
-              <Text style={styles.balanceBank} numberOfLines={1}>
-                {institutionName(b.institution)}
-              </Text>
+              <View style={styles.balanceTop}>
+                <View style={styles.balanceIcon}>
+                  <Ionicons name={b.accountKind === 'card' ? 'card-outline' : 'business-outline'} size={14} color={colors.text} />
+                </View>
+                <Text style={styles.balanceBank} numberOfLines={1}>
+                  {institutionName(b.institution)}
+                </Text>
+              </View>
               <Text style={styles.balanceAcct}>
                 {b.accountKind === 'card' ? 'Card ' : 'A/c '}
                 {maskAccount(b.accountLast4) || '—'}
@@ -76,7 +94,7 @@ export function HomeScreen({ transactions, balances, rawById, scannedCount, load
       )}
 
       <View style={styles.listHeader}>
-        <Text style={styles.section}>Transactions</Text>
+        <Text style={styles.section}>TRANSACTIONS</Text>
         <View style={styles.chips}>
           {(['all', 'debit', 'credit'] as const).map((f) => (
             <Pressable
@@ -103,7 +121,7 @@ export function HomeScreen({ transactions, balances, rawById, scannedCount, load
       keyExtractor={(t) => t.id}
       ListHeaderComponent={header}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} colors={[colors.primary]} />}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} colors={[colors.primary]} tintColor={colors.primary} />}
       ListEmptyComponent={
         loading ? undefined : (
           <Text style={styles.empty}>
@@ -144,32 +162,33 @@ function TransactionRow({
   const isDebit = tx.direction === 'debit';
   const title = tx.counterparty ?? (isDebit ? 'Payment' : 'Money received');
   return (
-    <Pressable onPress={onPress} style={styles.row} accessibilityRole="button">
-      <View style={styles.rowMain}>
-        <View style={[styles.avatar, { backgroundColor: isDebit ? '#FEF3F2' : '#ECFDF3' }]}>
-          <Text style={[styles.avatarText, { color: isDebit ? colors.debit : colors.credit }]}>
-            {title.charAt(0).toUpperCase()}
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+      <View style={styles.rowTop}>
+        <Text style={styles.rowTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={styles.rowWhen}>{formatWhen(tx.occurredAt)}</Text>
+      </View>
+
+      <View style={styles.rowBottom}>
+        <Text style={[styles.rowAmount, { color: isDebit ? colors.text : colors.credit }]}>
+          <Text style={styles.sign}>{isDebit ? '− ' : '+ '}</Text>
+          {formatINR(tx.amountPaise)}
+        </Text>
+        <View style={styles.catPill}>
+          <Text style={styles.catText} numberOfLines={1}>
+            {categoryLabel(tx.categoryId)}
           </Text>
-        </View>
-        <View style={styles.rowText}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
-            {title}
-          </Text>
-          <Text style={styles.rowMeta} numberOfLines={1}>
-            {categoryLabel(tx.categoryId)} · {tx.institution} {maskAccount(tx.accountLast4)} · {tx.channel.toUpperCase()}
-          </Text>
-        </View>
-        <View style={styles.rowRight}>
-          <Text style={[styles.rowAmount, { color: isDebit ? colors.debit : colors.credit }]}>
-            {isDebit ? '−' : '+'}
-            {formatINR(tx.amountPaise)}
-          </Text>
-          <Text style={styles.rowWhen}>{formatWhen(tx.occurredAt)}</Text>
         </View>
       </View>
+
+      <Text style={styles.rowMeta} numberOfLines={1}>
+        {tx.institution} {maskAccount(tx.accountLast4)} · {tx.channel.toUpperCase()}
+      </Text>
+
       {expanded && raw && (
         <View style={styles.raw}>
-          <Text style={styles.rawLabel}>Original SMS</Text>
+          <Text style={styles.rawLabel}>ORIGINAL SMS</Text>
           <Text style={styles.rawText}>{raw}</Text>
           {tx.reference && <Text style={styles.rawLabel}>Ref: {tx.reference}</Text>}
         </View>
@@ -180,58 +199,110 @@ function TransactionRow({
 
 const styles = StyleSheet.create({
   content: { paddingBottom: 32 },
-  hero: { backgroundColor: colors.hero, margin: 16, borderRadius: radius.lg, padding: 20 },
-  heroLabel: { color: colors.heroMuted, fontSize: 13, fontWeight: '600', letterSpacing: 0.5, marginBottom: 12 },
-  heroRow: { flexDirection: 'row', alignItems: 'center' },
+  hero: {
+    backgroundColor: colors.card,
+    margin: 16,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    ...shadows.card,
+  },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  heroLabel: { color: colors.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.7 },
+  heroBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.xs + 2,
+    backgroundColor: colors.bg,
+  },
+  heroBadgeText: { color: colors.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
+  heroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 14,
+  },
   heroCol: { flex: 1 },
-  heroDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#1F5A58', marginHorizontal: 16 },
-  heroCaption: { color: colors.heroMuted, fontSize: 13, marginBottom: 4 },
-  heroAmount: { color: colors.heroText, fontSize: 24, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  section: { fontSize: 17, fontWeight: '700', color: colors.text, marginHorizontal: 16, marginTop: 8, marginBottom: 10 },
+  heroTag: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  tagDot: { width: 7, height: 7, borderRadius: 4 },
+  heroDivider: { width: 1, alignSelf: 'stretch', backgroundColor: colors.border, marginHorizontal: 14 },
+  heroCaption: { color: colors.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  heroAmount: { color: colors.text, fontSize: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  section: { fontSize: 12, fontWeight: '700', color: colors.muted, letterSpacing: 0.7, marginHorizontal: 16, marginTop: 10, marginBottom: 10 },
   balances: { paddingHorizontal: 16, gap: 10 },
   balanceCard: {
-    width: 180,
+    width: 188,
     backgroundColor: colors.card,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     padding: 14,
     borderWidth: 1,
     borderColor: colors.border,
+    ...shadows.subtle,
   },
-  balanceBank: { fontSize: 13, fontWeight: '600', color: colors.text },
-  balanceAcct: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  balanceAmount: { fontSize: 20, fontWeight: '700', color: colors.text, marginTop: 10, fontVariant: ['tabular-nums'] },
+  balanceTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  balanceIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  balanceBank: { flex: 1, fontSize: 12, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4 },
+  balanceAcct: { fontSize: 12, color: colors.muted, marginTop: 8 },
+  balanceAmount: { fontSize: 22, fontWeight: '600', color: colors.text, marginTop: 4, fontVariant: ['tabular-nums'] },
   balanceWhen: { fontSize: 11, color: colors.muted, marginTop: 4 },
-  listHeader: { marginTop: 18 },
+  listHeader: { marginTop: 16 },
   chips: { flexDirection: 'row', gap: 8, marginHorizontal: 16, marginBottom: 8 },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: radius.sm,
     backgroundColor: colors.card,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
+    ...shadows.subtle,
   },
   chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: 13, color: colors.text, fontWeight: '500' },
-  chipTextActive: { color: '#fff' },
+  chipText: { fontSize: 12, color: colors.text, fontWeight: '600' },
+  chipTextActive: { color: '#FFFFFF', fontWeight: '700' },
   row: {
     backgroundColor: colors.card,
     marginHorizontal: 16,
     marginTop: 8,
     borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
     padding: 14,
+    gap: 8,
+    ...shadows.subtle,
   },
-  rowMain: { flexDirection: 'row', alignItems: 'center' },
-  avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
-  avatarText: { fontSize: 16, fontWeight: '700' },
-  rowText: { flex: 1, marginRight: 8 },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
-  rowMeta: { fontSize: 12, color: colors.muted, marginTop: 3 },
-  rowRight: { alignItems: 'flex-end' },
-  rowAmount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  rowWhen: { fontSize: 11, color: colors.muted, marginTop: 3 },
-  raw: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 },
-  rawLabel: { fontSize: 11, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 },
+  rowTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  rowTitle: { flex: 1, fontSize: 15, fontWeight: '500', color: colors.muted },
+  rowWhen: { fontSize: 12, color: colors.muted },
+  rowBottom: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  rowAmount: { fontSize: 18, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  sign: { fontSize: 13, fontWeight: '500', color: colors.subtle },
+  catPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.xs, backgroundColor: colors.bg },
+  catText: { fontSize: 11, fontWeight: '700', color: colors.text, textTransform: 'uppercase', letterSpacing: 0.4 },
+  rowMeta: { fontSize: 11.5, color: colors.muted },
+  raw: {
+    marginTop: 6,
+    padding: 12,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: 6,
+  },
+  rawLabel: { fontSize: 10, fontWeight: '700', color: colors.muted, letterSpacing: 0.6 },
   rawText: { fontSize: 13, color: colors.text, lineHeight: 19 },
   empty: { color: colors.muted, marginHorizontal: 16, marginVertical: 12, fontSize: 14, lineHeight: 20 },
   error: { color: colors.debit, marginHorizontal: 16, marginBottom: 8 },

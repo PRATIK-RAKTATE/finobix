@@ -8,7 +8,7 @@ import { CloudTransactionRow } from '../components/CloudTransactionRow';
 import { CategoryPicker, Chip, StateView, categoryName, useCategories } from '../components/ui';
 import { fetchAllTransactions, shareTextFile, transactionsToCsv } from '../export';
 import { PERIOD_LABELS, periodRange, type Period } from '../format';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 type Direction = 'all' | 'debit' | 'credit';
 const PERIODS: Period[] = ['all', 'thisMonth', 'lastMonth', 'last3Months'];
@@ -72,24 +72,30 @@ export function TransactionsScreen({ client, dataVersion, onRescanSms, onOpen }:
     <View style={styles.header}>
       <View style={styles.searchRow}>
         <View style={styles.search}>
-          <Ionicons name="search" size={18} color={colors.muted} />
+          <Ionicons name="search" size={17} color={colors.subtle} />
           <TextInput
             value={searchText}
             onChangeText={setSearchText}
             placeholder="Search payee, note, reference"
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.subtle}
             style={styles.searchInput}
             returnKeyType="search"
             autoCorrect={false}
           />
           {searchText ? (
             <Pressable onPress={() => setSearchText('')} hitSlop={8} accessibilityLabel="Clear search">
-              <Ionicons name="close-circle" size={18} color={colors.muted} />
+              <Ionicons name="close-circle" size={17} color={colors.muted} />
             </Pressable>
           ) : null}
         </View>
-        <Pressable onPress={() => void exportCsv()} disabled={exporting} style={styles.exportBtn} accessibilityRole="button" accessibilityLabel="Export as CSV">
-          {exporting ? <ActivityIndicator color={colors.primary} size="small" /> : <Ionicons name="download-outline" size={22} color={colors.primary} />}
+        <Pressable
+          onPress={() => void exportCsv()}
+          disabled={exporting}
+          style={({ pressed }) => [styles.exportBtn, pressed && { opacity: 0.85 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Export as CSV"
+        >
+          {exporting ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Ionicons name="download-outline" size={19} color="#FFFFFF" />}
         </Pressable>
       </View>
       <View style={styles.chips}>
@@ -128,6 +134,7 @@ export function TransactionsScreen({ client, dataVersion, onRescanSms, onOpen }:
               void list.refresh();
             }}
             colors={[colors.primary]}
+            tintColor={colors.primary}
           />
         }
         onEndReached={list.loadMore}
@@ -166,7 +173,7 @@ export function TransactionsScreen({ client, dataVersion, onRescanSms, onOpen }:
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingBottom: 24 },
-  header: { backgroundColor: colors.bg, paddingTop: 8 },
+  header: { backgroundColor: colors.bg, paddingTop: 8, paddingBottom: 4, borderBottomWidth: 1, borderBottomColor: colors.border },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 10 },
   search: {
     flex: 1,
@@ -174,20 +181,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     backgroundColor: colors.card,
-    borderRadius: radius.md,
+    borderRadius: radius.sm,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     paddingHorizontal: 12,
     height: 44,
+    ...shadows.subtle,
   },
   searchInput: { flex: 1, fontSize: 15, color: colors.text, paddingVertical: 0 },
   exportBtn: {
     width: 44,
     height: 44,
-    borderRadius: radius.md,
-    backgroundColor: colors.primarySoft,
+    borderRadius: radius.sm,
+    backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    ...shadows.control,
   },
   chips: { flexDirection: 'row', gap: 8, marginHorizontal: 16, marginBottom: 8 },
   chipsScroll: { gap: 8, paddingHorizontal: 16, paddingBottom: 8 },

@@ -1,0 +1,197 @@
+@import "tailwindcss";
+
+:root {
+  --color-canvas: #f0f1f5;
+  --color-dot-grid: #b9bdd0;
+  --color-surface: #ffffff;
+  --color-surface-pill: rgba(230, 231, 238, 0.5);
+  --color-surface-subtle: #dddfe9;
+  --color-surface-hover: #f7f8fb;
+  --color-ink-primary: #20294c;
+  --color-ink-secondary: #676b89;
+  --color-ink-soft: #979db5;
+  --color-accent-navy: #0a2d67;
+  --color-border: #c7cbdb;
+  --color-border-faded: #dddfe9;
+  --color-border-focus: #375390;
+  --color-chart-green: #42c251;
+  --color-card-red: #d1383f;
+  --color-card-red-border: #c72e35;
+  --color-card-maroon: #32120b;
+  --color-card-blue: #053375;
+  --color-danger-text: #c72e35;
+
+  --shadow-subtle: 0 1px 4px 0 rgba(32, 41, 76, 0.04);
+  --shadow-control: 0 1px 4px 0 rgba(32, 41, 76, 0.1);
+  --shadow-card: 0 9px 25px 0 rgba(32, 41, 76, 0.12);
+  --shadow-popover: 0 4px 11px 0 rgba(32, 41, 76, 0.07), 0 1px 3px 0 rgba(32, 41, 76, 0.12);
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: #375390;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--color-canvas);
+  color: var(--color-ink-primary);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 17px;
+  line-height: 24px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.dottedBg {
+  background-color: var(--color-canvas);
+  background-image: radial-gradient(var(--color-dot-grid) 5%, transparent 0);
+  background-size: 48px 48px;
+}
+
+body.dark {
+  background-color: #000000;
+  filter: invert(1);
+}
+
+body.dark .chart circle,
+body.dark .chart line,
+body.dark .chart path,
+body.dark .chart rect,
+body.dark img {
+  filter: invert(1);
+}
+
+body.dark.dottedBg {
+  background-image: radial-gradient(#b9bdd020 5%, transparent 0);
+  background-size: 48px 48px;
+}
+
+.font-num {
+  font-family: var(--font-display-num), var(--font-sans), sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.shadow-subtle {
+  box-shadow: var(--shadow-subtle);
+}
+
+.shadow-control {
+  box-shadow: var(--shadow-control);
+}
+
+.shadow-card {
+  box-shadow: var(--shadow-card);
+}
+
+.shadow-popover {
+  box-shadow: var(--shadow-popover);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--color-border-focus);
+}
+
+.kova-container {
+  width: 100%;
+  max-width: 1336px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.placeholders-wrapper {
+  position: absolute;
+  top: 11px;
+  left: 42px;
+  right: 16px;
+  height: 24px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.placeholders-wrapper div {
+  animation-timing-function: ease;
+  bottom: 2px;
+  display: inline-block;
+  opacity: 0;
+  position: absolute;
+  transform: rotateX(-90deg);
+  width: 100%;
+  white-space: nowrap;
+}
+
+.placeholders-wrapper div:first-child,
+.placeholders-wrapper div:nth-child(2) {
+  animation: rollDown 10s infinite forwards;
+}
+
+.placeholders-wrapper div:nth-child(2) {
+  animation-delay: 2s;
+}
+
+.placeholders-wrapper div:nth-child(3) {
+  animation: rollDown 10s infinite forwards;
+  animation-delay: 4s;
+}
+
+.placeholders-wrapper div:nth-child(4) {
+  animation: rollDown 10s infinite forwards;
+  animation-delay: 6s;
+}
+
+.placeholders-wrapper div:nth-child(5) {
+  animation: rollDown 10s infinite forwards;
+  animation-delay: 8s;
+}
+
+@keyframes rollDown {
+  0% {
+    bottom: -60px;
+    transform: rotateX(-90deg);
+  }
+  10% {
+    bottom: 2px;
+    opacity: 1;
+    transform: rotateX(0deg);
+  }
+  20% {
+    bottom: 2px;
+    opacity: 1;
+    transform: rotateX(0deg);
+  }
+  30% {
+    bottom: 50px;
+    opacity: 0;
+    transform: rotateX(30deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-delay: -1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    background-attachment: scroll !important;
+    scroll-behavior: auto !important;
+    transition-delay: 0s !important;
+    transition-duration: 0s !important;
+  }
+  .placeholders-wrapper div:first-child {
+    animation: none !important;
+    opacity: 1 !important;
+    bottom: 2px !important;
+    transform: none !important;
+  }
+}

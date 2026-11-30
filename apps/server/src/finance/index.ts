@@ -1,0 +1,70 @@
+import type { RequestHandler, Router } from 'express';
+import type { Db } from 'mongodb';
+import type { EmailInput } from '@finobix/parsers';
+import type { Brainer } from '../brainer/index.js';
+import type { BlobStore } from '../shared/blob-store.js';
+import type { RateLimits } from '../shared/config.js';
+import type { UserDataProvider } from '../shared/user-data.js';
+import { AiLogService } from './ai-log.service.js';
+import { AiSettingsService } from './ai-settings.service.js';
+import { CapturesService } from './captures.service.js';
+import { EmailLogService } from './email-log.service.js';
+import { BrainerExtractor, type Extractor } from './extraction.service.js';
+import { IngestService, type IngestResult } from './ingest.service.js';
+import { financeCollections } from './models.js';
+import { createFinanceRouter } from './routes.js';
+import { TransactionsService } from './transactions.service.js';
+import { FinanceUserData } from './user-data.service.js';
+import { startFinanceWorker } from './worker.js';
+
+export interface FinanceModule {
+  router: Router;
+  /** Export / deletion of the user's transactions, raw messages, captures and balances. */
+  userData: UserDataProvider;
+  /** Hook for the email module: store financial emails as transactions. */
+  ingestEmails(userId: string, emails: EmailInput[]): Promise<IngestResult>;
+  /** Runs one round of background AI work immediately (used by tests). */
+  runWorkerOnce(): Promise<void>;
+  startWorkers(): void;
+  close(): Promise<void>;
+}
+
+export async function createFinanceModule(options: {
+  db: Db;
+  brainer: Brainer;
+  blobs: BlobStore;
+  requireUser: RequestHandler;
+  requireAdmin: RequestHandler;
+  /** Override AI extraction (tests). Defaults to Brainer. */
+  extractor?: Extractor;
+  rateLimits?: RateLimits;
+}): Promise<FinanceModule> {
+  const collections = await financeCollections(options.db);
+  const transactions = new TransactionsService(collections);
+  const aiLog = new AiLogService(collections);
+  const emailLog = new EmailLogService(collections);
+  const aiSettings = new AiSettingsService(options.db);
+  await aiSettings.init();
+  const ingest = new IngestService(collections, transactions);
+  const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings));
+  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, aiLog, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
+  const userData = new FinanceUserData(collections, options.blobs);
+  let stop: (() => Promise<void>) | undefined;
+
+  return {
+    router,
+    userData,
+    ingestEmails: (userId, emails) => ingest.ingestEmails(userId, emails),
+    async runWorkerOnce() {
+      while (await captures.processNextCapture());
+      while (await captures.processNextRawMessage());
+      while (await captures.categorizeNext().catch(() => false));
+    },
+    startWorkers() {
+      stop ??= startFinanceWorker(captures);
+    },
+    async close() {
+      await stop?.();
+    },
+  };
+}

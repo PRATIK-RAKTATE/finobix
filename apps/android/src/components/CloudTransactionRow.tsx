@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ApiTransaction } from '../cloud/api';
-import { formatINR, formatWhen, maskAccount } from '../format';
-import { colors, radius } from '../theme';
+import { formatTxAmount, formatWhen, maskAccount } from '../format';
+import { colors, radius, shadows } from '../theme';
 import { categoryName, useCategories } from './ui';
 
 export const SOURCE_LABELS: Record<ApiTransaction['source'], string> = {
@@ -22,27 +22,39 @@ export function CloudTransactionRow({ tx, onPress }: { tx: ApiTransaction; onPre
   const isDebit = tx.direction === 'debit';
   const title = txTitle(tx);
   const account = [tx.institution, maskAccount(tx.accountLast4)].filter(Boolean).join(' ');
-  const meta = [categoryName(categories, tx.categoryId), account || SOURCE_LABELS[tx.source]].filter(Boolean).join(' · ');
+  const sub = [account || SOURCE_LABELS[tx.source], formatWhen(tx.occurredAt)].filter(Boolean).join(' · ');
+
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-      <View style={[styles.avatar, { backgroundColor: isDebit ? '#FEF3F2' : '#ECFDF3' }]}>
-        <Text style={[styles.avatarText, { color: isDebit ? colors.debit : colors.credit }]}>{title.charAt(0).toUpperCase()}</Text>
-      </View>
-      <View style={styles.rowText}>
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]}
+      accessibilityRole="button"
+    >
+      <View style={styles.topRow}>
         <Text style={styles.rowTitle} numberOfLines={1}>
           {title}
         </Text>
-        <Text style={styles.rowMeta} numberOfLines={1}>
-          {meta}
-        </Text>
-        {tx.status === 'needs_review' && <Text style={styles.review}>Needs review</Text>}
+        <Text style={styles.rowWhen}>{sub}</Text>
       </View>
-      <View style={styles.rowRight}>
-        <Text style={[styles.rowAmount, { color: isDebit ? colors.debit : colors.credit }]}>
-          {isDebit ? '−' : '+'}
-          {formatINR(tx.amountPaise)}
+
+      <View style={styles.bottomRow}>
+        <Text style={[styles.rowAmount, { color: isDebit ? colors.text : colors.credit }]}>
+          <Text style={styles.sign}>{isDebit ? '− ' : '+ '}</Text>
+          {formatTxAmount(tx)}
         </Text>
-        <Text style={styles.rowWhen}>{formatWhen(tx.occurredAt)}</Text>
+
+        <View style={styles.tags}>
+          {tx.status === 'needs_review' && (
+            <View style={styles.reviewPill}>
+              <Text style={styles.review}>REVIEW</Text>
+            </View>
+          )}
+          <View style={styles.catPill}>
+            <Text style={styles.catText} numberOfLines={1}>
+              {categoryName(categories, tx.categoryId)}
+            </Text>
+          </View>
+        </View>
       </View>
     </Pressable>
   );
@@ -50,21 +62,44 @@ export function CloudTransactionRow({ tx, onPress }: { tx: ApiTransaction; onPre
 
 const styles = StyleSheet.create({
   row: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: colors.card,
     marginHorizontal: 16,
     marginTop: 8,
     borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
     padding: 14,
+    gap: 10,
+    ...shadows.subtle,
   },
-  avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
-  avatarText: { fontSize: 16, fontWeight: '700' },
-  rowText: { flex: 1, marginRight: 8 },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
-  rowMeta: { fontSize: 12, color: colors.muted, marginTop: 3 },
-  review: { fontSize: 11, fontWeight: '700', color: '#B54708', marginTop: 4 },
-  rowRight: { alignItems: 'flex-end' },
-  rowAmount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  rowWhen: { fontSize: 11, color: colors.muted, marginTop: 3 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  rowTitle: { flex: 1, fontSize: 15, fontWeight: '500', color: colors.muted },
+  rowWhen: { fontSize: 12, color: colors.muted },
+  bottomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  rowAmount: { fontSize: 18, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  sign: { fontSize: 13, fontWeight: '500', color: colors.subtle },
+  tags: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  catPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.xs,
+    backgroundColor: colors.bg,
+    maxWidth: 140,
+  },
+  catText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  reviewPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: radius.xs,
+    backgroundColor: colors.warningSoft,
+    borderWidth: 1,
+    borderColor: colors.warningBorder,
+  },
+  review: { fontSize: 10, fontWeight: '700', color: colors.warning, letterSpacing: 0.4 },
 });

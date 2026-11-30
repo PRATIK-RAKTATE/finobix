@@ -160,12 +160,21 @@ export function uploadSmsBatch(token: string, deviceId: string, messages: RawSms
 // ── Finance API ─────────────────────────────────────────────────────────────
 
 /** Mirrors toApi() in apps/server/src/finance/transactions.service.ts. */
+/** Integer minor units of another currency, e.g. USD 6.45 = { amountMinor: 645, decimals: 2 }. */
+export interface ForeignAmount {
+  currency: string;
+  amountMinor: number;
+  decimals: number;
+}
+
 export interface ApiTransaction {
   id: string;
   source: TransactionSource;
   direction: TransactionDirection;
   amountPaise: number;
   currency: 'INR';
+  /** Set for foreign payments; `amountPaise` is 0 until the user enters the rupee amount. Absent on older servers. */
+  foreignAmount?: ForeignAmount | null;
   occurredAt: string;
   institution: string | null;
   accountKind: AccountKind;

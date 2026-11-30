@@ -1,6 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { institutionName } from '@finobix/constants';
+import { formatForeign } from './format';
 import type { ApiCategory, ApiClient, ApiTransaction, TransactionQuery } from './cloud/api';
 
 /** Exact rupee string from integer paise, e.g. 123456 -> "1234.56", -5 -> "-0.05". No float math. */
@@ -36,14 +37,15 @@ const SOURCE: Record<string, string> = { sms: 'SMS', email: 'Email', manual: 'Ma
 
 export function transactionsToCsv(items: ApiTransaction[], categories: ApiCategory[]): string {
   const label = (id: string) => categories.find((c) => c.id === id)?.label ?? id;
-  const header = ['Date', 'Time (IST)', 'Type', 'Amount (INR)', 'Category', 'Payee / Payer', 'Bank', 'Account', 'Channel', 'Source', 'Reference', 'Balance after (INR)', 'Note', 'Status'];
+  const header = ['Date', 'Time (IST)', 'Type', 'Amount (INR)', 'Foreign amount', 'Category', 'Payee / Payer', 'Bank', 'Account', 'Channel', 'Source', 'Reference', 'Balance after (INR)', 'Note', 'Status'];
   const rows = items.map((t) => {
     const when = istDateTime(t.occurredAt);
     return [
       when.date,
       when.time,
       t.direction === 'debit' ? 'Spent' : 'Received',
-      paiseToRupeeString(t.amountPaise),
+      t.foreignAmount && t.amountPaise === 0 ? '' : paiseToRupeeString(t.amountPaise),
+      t.foreignAmount ? formatForeign(t.foreignAmount) : '',
       label(t.categoryId),
       t.counterparty,
       t.institution ? institutionName(t.institution) : '',

@@ -7,7 +7,7 @@ import { useLoadable, useOnChange } from '../cloud/useLoadable';
 import { CloudTransactionRow } from '../components/CloudTransactionRow';
 import { StateView, categoryName, useCategories } from '../components/ui';
 import { formatINR, formatWhen, maskAccount, periodRange } from '../format';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 interface Props {
   client: ApiClient;
@@ -53,7 +53,7 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
   const topCats = s ? s.byCategory.slice(0, 5) : [];
   const maxCat = topCats[0]?.spentPaise ?? 1;
   const totalBalance = balances.data?.reduce((sum, b) => sum + b.balancePaise, 0) ?? 0;
-  const monthName = new Date().toLocaleString('en-IN', { month: 'long' });
+  const monthName = new Date().toLocaleString('en-IN', { month: 'long' }).toUpperCase();
 
   return (
     <ScrollView
@@ -66,34 +66,46 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
             void reloadAll();
           }}
           colors={[colors.primary]}
+          tintColor={colors.primary}
         />
       }
     >
+      {/* Hero Cash Flow Card matching ui_reference */}
       <View style={styles.hero}>
-        <Text style={styles.heroLabel}>{monthName}</Text>
+        <View style={styles.heroTopRow}>
+          <View style={styles.heroEyebrowWrap}>
+            <Ionicons name="swap-vertical" size={14} color={colors.muted} />
+            <Text style={styles.heroLabel}>CASH FLOW · {monthName}</Text>
+          </View>
+          <Pressable onPress={onInsights} hitSlop={8} style={styles.heroActionPill} accessibilityRole="button">
+            <Text style={styles.heroActionText}>INSIGHTS</Text>
+            <Ionicons name="arrow-forward" size={12} color={colors.text} />
+          </Pressable>
+        </View>
+
         {summary.error && !s ? (
           <Text style={styles.heroError}>Couldn't load the summary: {summary.error}</Text>
         ) : (
           <>
-            <Text style={styles.heroCaption}>Net this month</Text>
-            <Text style={[styles.heroNet, s && net < 0 && { color: '#FECDCA' }]}>
+            <Text style={styles.heroCaption}>NET THIS MONTH</Text>
+            <Text style={[styles.heroNet, s && net < 0 && { color: colors.debit }]}>
               {s ? `${net < 0 ? '−' : '+'}${formatINR(Math.abs(net))}` : '…'}
             </Text>
-            <View style={styles.heroRow}>
-              <View style={styles.heroCol}>
-                <View style={styles.heroTag}>
-                  <Ionicons name="arrow-up" size={14} color="#FECDCA" />
-                  <Text style={styles.heroCaption}>Spent</Text>
-                </View>
-                <Text style={styles.heroAmount}>{s ? formatINR(s.spentPaise) : '…'}</Text>
+
+            <View style={styles.heroFlowList}>
+              <View style={styles.heroFlowRow}>
+                <Text style={[styles.heroAmount, { color: colors.credit }]}>
+                  <Text style={styles.heroSign}>+ </Text>
+                  {s ? formatINR(s.receivedPaise) : '…'}
+                </Text>
+                <Text style={styles.heroFlowLabel}>INCOMING</Text>
               </View>
-              <View style={styles.heroDivider} />
-              <View style={styles.heroCol}>
-                <View style={styles.heroTag}>
-                  <Ionicons name="arrow-down" size={14} color="#A6F4C5" />
-                  <Text style={styles.heroCaption}>Received</Text>
-                </View>
-                <Text style={styles.heroAmount}>{s ? formatINR(s.receivedPaise) : '…'}</Text>
+              <View style={[styles.heroFlowRow, styles.heroFlowRowLast]}>
+                <Text style={styles.heroAmount}>
+                  <Text style={styles.heroSign}>− </Text>
+                  {s ? formatINR(s.spentPaise) : '…'}
+                </Text>
+                <Text style={styles.heroFlowLabel}>OUTGOING</Text>
               </View>
             </View>
           </>
@@ -101,17 +113,21 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
       </View>
 
       {reviewCount > 0 && (
-        <Pressable onPress={onReview} style={styles.reviewBanner} accessibilityRole="button">
-          <Ionicons name="alert-circle" size={22} color="#B54708" />
+        <Pressable onPress={onReview} style={({ pressed }) => [styles.reviewBanner, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+          <View style={styles.reviewIcon}>
+            <Ionicons name="alert-circle" size={18} color={colors.warning} />
+          </View>
           <Text style={styles.reviewText}>
-            {review.data?.pagination.hasMore ? `${reviewCount}+` : reviewCount} {reviewCount === 1 ? 'transaction needs' : 'transactions need'} your review
+            {review.data?.pagination.hasMore ? `${reviewCount}+` : reviewCount} {reviewCount === 1 ? 'transaction needs' : 'transactions need'} review
           </Text>
-          <Ionicons name="chevron-forward" size={20} color="#93370D" />
+          <View style={styles.reviewCta}>
+            <Text style={styles.reviewCtaText}>REVIEW</Text>
+          </View>
         </Pressable>
       )}
 
       <View style={styles.sectionRow}>
-        <Text style={styles.section}>Balances</Text>
+        <Text style={styles.section}>BALANCES</Text>
         {balances.data && balances.data.length > 1 && <Text style={styles.sectionMeta}>Total {formatINR(totalBalance)}</Text>}
       </View>
       {balances.loading && !balances.data ? (
@@ -127,7 +143,9 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
             return (
               <View key={`${b.institution}:${b.accountLast4}`} style={styles.balanceCard}>
                 <View style={styles.balanceTop}>
-                  <Ionicons name={b.accountKind === 'card' ? 'card-outline' : 'business-outline'} size={16} color={colors.primary} />
+                  <View style={styles.balanceIconWrap}>
+                    <Ionicons name={b.accountKind === 'card' ? 'card-outline' : 'business-outline'} size={14} color={colors.text} />
+                  </View>
                   <Text style={styles.balanceBank} numberOfLines={1}>
                     {b.institution ? institutionName(b.institution) : 'Account'}
                   </Text>
@@ -137,9 +155,12 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
                   {maskAccount(b.accountLast4) || '—'}
                 </Text>
                 <Text style={styles.balanceAmount}>{formatINR(b.balancePaise)}</Text>
-                <Text style={[styles.balanceWhen, stale && { color: '#B54708' }]}>
-                  {stale ? 'Old · ' : ''}as of {formatWhen(b.reportedAt)}
-                </Text>
+                <View style={styles.balanceFooter}>
+                  <View style={[styles.freshDot, stale && { backgroundColor: colors.warning }]} />
+                  <Text style={[styles.balanceWhen, stale && { color: colors.warning }]}>
+                    {stale ? 'Old · ' : ''}as of {formatWhen(b.reportedAt)}
+                  </Text>
+                </View>
               </View>
             );
           })}
@@ -147,9 +168,9 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
       )}
 
       <View style={styles.sectionRow}>
-        <Text style={styles.section}>Where your money went</Text>
+        <Text style={styles.section}>SPENDING SUMMARY</Text>
         <Pressable onPress={onInsights} hitSlop={8} accessibilityRole="button">
-          <Text style={styles.link}>Insights</Text>
+          <Text style={styles.link}>INSIGHTS</Text>
         </Pressable>
       </View>
       <View style={styles.card}>
@@ -164,7 +185,7 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
                 <Text style={styles.catName} numberOfLines={1}>
                   {categoryName(categories, c.categoryId)}
                 </Text>
-                <Text style={styles.catAmount}>{formatINR(c.spentPaise)}</Text>
+                <Text style={styles.catAmount}>−{formatINR(c.spentPaise)}</Text>
               </View>
               <View style={styles.track}>
                 <View style={[styles.fill, { width: `${Math.max(3, Math.round((c.spentPaise / maxCat) * 100))}%` }]} />
@@ -175,9 +196,9 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
       </View>
 
       <View style={styles.sectionRow}>
-        <Text style={styles.section}>Recent transactions</Text>
+        <Text style={styles.section}>RECENT TRANSACTIONS</Text>
         <Pressable onPress={onSeeAll} hitSlop={8} accessibilityRole="button">
-          <Text style={styles.link}>See all</Text>
+          <Text style={styles.link}>SEE ALL</Text>
         </Pressable>
       </View>
       {recent.loading && !recent.data ? (
@@ -194,48 +215,120 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
 }
 
 const styles = StyleSheet.create({
-  content: { paddingBottom: 32 },
-  hero: { backgroundColor: colors.hero, margin: 16, marginBottom: 12, borderRadius: radius.lg, padding: 20 },
-  heroLabel: { color: colors.heroMuted, fontSize: 13, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', marginBottom: 10 },
-  heroCaption: { color: colors.heroMuted, fontSize: 13 },
-  heroNet: { color: colors.heroText, fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2, marginBottom: 16 },
-  heroRow: { flexDirection: 'row', alignItems: 'center' },
-  heroCol: { flex: 1 },
-  heroTag: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 },
-  heroDivider: { width: 1, alignSelf: 'stretch', backgroundColor: '#1F5A58', marginHorizontal: 16 },
-  heroAmount: { color: colors.heroText, fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  heroError: { color: '#FECDCA', fontSize: 14 },
+  content: { paddingBottom: 28 },
+  hero: {
+    backgroundColor: colors.card,
+    margin: 16,
+    marginBottom: 12,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    ...shadows.card,
+  },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  heroEyebrowWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  heroLabel: { color: colors.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.7 },
+  heroActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.card,
+    ...shadows.subtle,
+  },
+  heroActionText: { color: colors.text, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
+  heroCaption: { color: colors.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  heroNet: { color: colors.text, fontSize: 38, fontWeight: '600', fontVariant: ['tabular-nums'], marginTop: 4, marginBottom: 16, letterSpacing: -0.8 },
+  heroFlowList: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: 12,
+    gap: 10,
+  },
+  heroFlowRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  heroFlowRowLast: { paddingTop: 2 },
+  heroSign: { fontSize: 14, color: colors.subtle, fontWeight: '500' },
+  heroFlowLabel: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.6 },
+  heroAmount: { color: colors.text, fontSize: 20, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  heroError: { color: colors.debit, fontSize: 14 },
   reviewBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     marginHorizontal: 16,
     marginBottom: 8,
-    padding: 14,
+    padding: 12,
     borderRadius: radius.md,
-    backgroundColor: '#FFFAEB',
+    backgroundColor: colors.warningSoft,
     borderWidth: 1,
-    borderColor: '#FEDF89',
+    borderColor: colors.warningBorder,
   },
-  reviewText: { flex: 1, color: '#93370D', fontSize: 14, fontWeight: '600' },
+  reviewIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: radius.sm,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewText: { flex: 1, color: colors.warning, fontSize: 13, fontWeight: '600' },
+  reviewCta: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.xs + 2,
+    backgroundColor: colors.primary,
+  },
+  reviewCtaText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
   sectionRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginHorizontal: 16, marginTop: 18, marginBottom: 10 },
-  section: { fontSize: 17, fontWeight: '700', color: colors.text },
-  sectionMeta: { fontSize: 13, color: colors.muted, fontVariant: ['tabular-nums'] },
-  link: { fontSize: 14, fontWeight: '700', color: colors.primary },
+  section: { fontSize: 12, fontWeight: '700', color: colors.muted, letterSpacing: 0.7 },
+  sectionMeta: { fontSize: 12, color: colors.text, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  link: { fontSize: 11, fontWeight: '700', color: colors.text, letterSpacing: 0.6 },
   balances: { paddingHorizontal: 16, gap: 10 },
-  balanceCard: { width: 190, backgroundColor: colors.card, borderRadius: radius.md, padding: 14, borderWidth: 1, borderColor: colors.border },
-  balanceTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  balanceBank: { flex: 1, fontSize: 13, fontWeight: '600', color: colors.text },
-  balanceAcct: { fontSize: 12, color: colors.muted, marginTop: 4 },
-  balanceAmount: { fontSize: 20, fontWeight: '700', color: colors.text, marginTop: 10, fontVariant: ['tabular-nums'] },
-  balanceWhen: { fontSize: 11, color: colors.muted, marginTop: 4 },
-  card: { backgroundColor: colors.card, borderRadius: radius.md, marginHorizontal: 16, padding: 14, borderWidth: 1, borderColor: colors.border, gap: 12 },
+  balanceCard: {
+    width: 192,
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.subtle,
+  },
+  balanceTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  balanceIconWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  balanceBank: { flex: 1, fontSize: 12, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4 },
+  balanceAcct: { fontSize: 12, color: colors.muted, marginTop: 8 },
+  balanceAmount: { fontSize: 22, fontWeight: '600', color: colors.text, marginTop: 4, fontVariant: ['tabular-nums'] },
+  balanceFooter: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
+  freshDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.creditBright },
+  balanceWhen: { fontSize: 11, color: colors.muted },
+  card: {
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    marginHorizontal: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: 12,
+    ...shadows.subtle,
+  },
   catRow: { gap: 6 },
   catHead: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
-  catName: { flex: 1, fontSize: 14, color: colors.text, fontWeight: '500' },
-  catAmount: { fontSize: 14, color: colors.text, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  track: { height: 8, borderRadius: 4, backgroundColor: colors.primarySoft, overflow: 'hidden' },
-  fill: { height: 8, borderRadius: 4, backgroundColor: colors.primary },
+  catName: { flex: 1, fontSize: 13, color: colors.text, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.3 },
+  catAmount: { fontSize: 13, color: colors.muted, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  track: { height: 6, borderRadius: 3, backgroundColor: colors.bg, overflow: 'hidden' },
+  fill: { height: 6, borderRadius: 3, backgroundColor: colors.creditBright },
   empty: { color: colors.muted, marginHorizontal: 16, marginVertical: 8, fontSize: 14, lineHeight: 20 },
   emptyInCard: { color: colors.muted, fontSize: 14 },
 });

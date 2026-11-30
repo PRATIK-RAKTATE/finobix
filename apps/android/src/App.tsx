@@ -15,7 +15,7 @@ import { ReviewScreen } from './screens/ReviewScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { TransactionScreen } from './screens/TransactionScreen';
 import { TransactionsScreen } from './screens/TransactionsScreen';
-import { colors } from './theme';
+import { colors, radius, shadows } from './theme';
 import { useSmsTransactions } from './useSmsTransactions';
 
 export default function App() {
@@ -202,7 +202,12 @@ function Main() {
       {top ? (
         <AppBar title={TITLES[top.name]} onBack={pop} />
       ) : (
-        <AppBar title={tab === 'dashboard' ? undefined : TAB_TITLES[tab]} onSettings={() => push({ name: 'settings' })} syncing={cloud.syncing} />
+        <AppBar
+          title={tab === 'dashboard' ? undefined : TAB_TITLES[tab]}
+          userName={cloud.session?.name}
+          onSettings={() => push({ name: 'settings' })}
+          syncing={cloud.syncing}
+        />
       )}
       {/* Tabs stay mounted once visited, so filters and scroll position survive switching. */}
       <View style={top ? styles.hidden : styles.flex}>
@@ -220,31 +225,74 @@ function Main() {
   );
 }
 
+function FinobixEmblem() {
+  return (
+    <View style={styles.logoTray}>
+      <View style={styles.logoBadge}>
+        <Text style={styles.logoGlyph}>F</Text>
+        <View style={styles.logoDot} />
+      </View>
+    </View>
+  );
+}
+
 function AppBar({
   title,
+  userName,
   onBack,
   onSettings,
   syncing,
 }: {
   title?: string;
+  userName?: string | null;
   onBack?: () => void;
   onSettings?: () => void;
   syncing?: boolean;
 }) {
+  const showGreeting = !title && !onBack;
+  const firstName = userName?.trim().split(/\s+/)[0]?.toUpperCase();
   return (
     <View style={styles.appBar}>
       {onBack ? (
-        <Pressable onPress={onBack} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back" style={styles.barButton}>
-          <Ionicons name="arrow-back" size={24} color={colors.text} />
-        </Pressable>
+        <View style={styles.circleTray}>
+          <Pressable onPress={onBack} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back" style={styles.circleBtn}>
+            <Ionicons name="chevron-back" size={18} color={colors.text} />
+          </Pressable>
+        </View>
       ) : null}
-      <Text style={title ? styles.title : styles.brand}>{title ?? 'Finobix'}</Text>
+      {showGreeting ? (
+        <View style={styles.brandWrap}>
+          <FinobixEmblem />
+          <View>
+            {firstName ? (
+              <>
+                <Text style={styles.welcomeLabel}>WELCOME BACK,</Text>
+                <Text style={styles.welcomeName}>{firstName}</Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.welcomeLabel}>FINOBIX</Text>
+                <Text style={styles.welcomeName}>PRIVATE LEDGER</Text>
+              </>
+            )}
+          </View>
+        </View>
+      ) : (
+        <Text style={[styles.title, onBack && styles.titleWithBack]}>{title ?? 'Finobix'}</Text>
+      )}
       <View style={styles.spacer} />
-      {syncing ? <Text style={styles.syncing}>Syncing…</Text> : null}
+      {syncing ? (
+        <View style={styles.syncPill}>
+          <View style={styles.syncDot} />
+          <Text style={styles.syncing}>SYNCING</Text>
+        </View>
+      ) : null}
       {onSettings ? (
-        <Pressable onPress={onSettings} hitSlop={12} accessibilityRole="button" accessibilityLabel="Settings" style={styles.barButton}>
-          <Ionicons name="settings-outline" size={24} color={colors.text} />
-        </Pressable>
+        <View style={styles.circleTray}>
+          <Pressable onPress={onSettings} hitSlop={12} accessibilityRole="button" accessibilityLabel="Settings" style={styles.circleBtn}>
+            <Ionicons name="person-circle-outline" size={21} color={colors.text} />
+          </Pressable>
+        </View>
       ) : null}
     </View>
   );
@@ -254,11 +302,75 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   flex: { flex: 1 },
   hidden: { display: 'none' },
-  appBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4, minHeight: 44 },
-  brand: { fontSize: 22, fontWeight: '800', color: colors.primary, letterSpacing: -0.3 },
-  title: { fontSize: 20, fontWeight: '700', color: colors.text },
+  appBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 10,
+    minHeight: 60,
+  },
+  brandWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  logoTray: {
+    padding: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.tray,
+  },
+  logoBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.pill,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.subtle,
+  },
+  logoGlyph: { fontSize: 16, fontWeight: '800', color: colors.text },
+  logoDot: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.creditBright,
+  },
+  welcomeLabel: { fontSize: 10, color: colors.muted, fontWeight: '700', letterSpacing: 0.7 },
+  welcomeName: { fontSize: 15, fontWeight: '700', color: colors.text, letterSpacing: 0.2, marginTop: 1 },
+  title: { fontSize: 18, fontWeight: '700', color: colors.text, letterSpacing: -0.2 },
+  titleWithBack: { marginLeft: 10, fontSize: 17, fontWeight: '700' },
   spacer: { flex: 1 },
-  barButton: { padding: 4, marginRight: 8 },
-  barIcon: { fontSize: 22, color: colors.text },
-  syncing: { fontSize: 12, color: colors.muted, marginRight: 12 },
+  circleTray: {
+    padding: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.tray,
+  },
+  circleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.pill,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.subtle,
+  },
+  syncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    marginRight: 8,
+    ...shadows.subtle,
+  },
+  syncDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.creditBright },
+  syncing: { fontSize: 10, fontWeight: '700', color: colors.text, letterSpacing: 0.6 },
 });

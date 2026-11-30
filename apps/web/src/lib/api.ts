@@ -1,0 +1,770 @@
+import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
+
+const DEFAULT_API_URL = 'http://localhost:4000';
+const TOKEN_STORAGE_KEY = 'finobix_access_token';
+
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || DEFAULT_API_URL).replace(/\/+$/, '');
+
+let memoryToken: string | null = readStoredToken();
+let onUnauthorizedHandler: (() => void) | null = null;
+
+function readStoredToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getToken(): string | null {
+  return memoryToken;
+}
+
+export function setToken(token: string | null): void {
+  memoryToken = token;
+  try {
+    if (typeof window !== 'undefined') {
+      if (token) {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      } else {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors; memoryToken still works.
+  }
+}
+
+export function setUnauthorizedHandler(handler: () => void): void {
+  onUnauthorizedHandler = handler;
+}
+
+// ─── API Types ──────────────────────────────────────────────────────────────
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string | null;
+  createdAt: string;
+  /** Can edit AI prompts and categories (server ADMIN_EMAILS). */
+  isAdmin?: boolean;
+}
+
+export interface ApiCategoryOption {
+  id: string;
+  label: string;
+  description?: string | null;
+  builtIn?: boolean;
+}
+
+export interface AiCategorySetting {
+  id: string;
+  label: string;
+  description: string | null;
+  enabled: boolean;
+  builtIn: boolean;
+}
+
+export interface AiPrompts {
+  extraction: string;
+  categorize: string;
+}
+
+export interface AiSettings {
+  version: number;
+  prompts: AiPrompts;
+  categories: AiCategorySetting[];
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface AiSettingsView {
+  current: AiSettings;
+  defaults: { prompts: AiPrompts; categories: AiCategorySetting[] };
+  placeholder: string;
+  rendered: AiPrompts;
+}
+
+export interface AuthResponse {
+  user: UserProfile;
+  accessToken: string;
+  tokenType?: string;
+  expiresAt: string;
+}
+
+export interface ApiTransaction {
+  id: string;
+  source: TransactionSource;
+  direction: TransactionDirection;
+  amountPaise: number;
+  currency: 'INR';
+  occurredAt: string;
+  institution: string | null;
+  accountKind: AccountKind;
+  accountLast4: string | null;
+  channel: PaymentChannel;
+  counterparty: string | null;
+  reference: string | null;
+  balancePaise: number | null;
+  categoryId: string;
+  categorySource: 'rule' | 'ai' | 'user';
+  status: 'confirmed' | 'needs_review';
+  note: string | null;
+  captureId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaginationMeta {
+  limit: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface ApiBalance {
+  institution: string;
+  accountKind: AccountKind;
+  accountLast4: string | null;
+  balancePaise: number;
+  reportedAt: string;
+  source: TransactionSource;
+}
+
+export interface ApiSummary {
+  spentPaise: number;
+  receivedPaise: number;
+  count: number;
+  byCategory: { categoryId: string; spentPaise: number; count: number }[];
+}
+
+export type CaptureStatus = 'pending' | 'processing' | 'done' | 'no_transaction' | 'failed';
+
+export interface ApiCapture {
+  id: string;
+  kind: 'text' | 'image';
+  status: CaptureStatus;
+  text: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  note: string | null;
+  error: string | null;
+  transactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiEmailAccount {
+  id: string;
+  email: string;
+  displayName: string | null;
+  status: string;
+  syncStatus: 'idle' | 'syncing' | 'error' | string;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  lastSyncResult: { scanned?: number; imported?: number; duplicates?: number } | null;
+  createdAt: string;
+}
+
+export type EmailStatus = 'parsed' | 'duplicate' | 'ignored' | 'pending_ai' | 'ai_done' | 'failed';
+
+export interface EmailCounts {
+  total: number;
+  parsed: number;
+  duplicate: number;
+  ignored: number;
+  pending_ai: number;
+  ai_done: number;
+  failed: number;
+}
+
+export interface ApiEmailTransaction {
+  id: string;
+  direction: TransactionDirection;
+  amountPaise: number;
+  currency: 'INR';
+  counterparty: string | null;
+  categoryId: string;
+  status: 'confirmed' | 'needs_review';
+}
+
+export interface ApiEmail {
+  id: string;
+  sender: string;
+  subject: string | null;
+  receivedAt: string;
+  status: EmailStatus;
+  attempts: number;
+  error: string | null;
+  aiCallId: string | null;
+  transaction: ApiEmailTransaction | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiEmailDetail extends ApiEmail {
+  body: string;
+}
+
+export type AiCallKind = 'capture_text' | 'capture_image' | 'sms' | 'email' | 'categorize';
+
+export interface ApiAiCall {
+  id: string;
+  /** Same id as in the Brainer console. */
+  requestId: string;
+  kind: AiCallKind;
+  subjectType: 'capture' | 'raw_message' | 'transaction';
+  subjectId: string;
+  capability: 'decisions' | 'vision';
+  tier: string;
+  status: 'success' | 'error';
+  errorCode: string | null;
+  errorMessage: string | null;
+  model: string | null;
+  provider: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export interface ApiAiCallDetail extends ApiAiCall {
+  input: unknown;
+  output: { text: string | null; decision: unknown; finishReason: string | null } | null;
+  outcome: { summary: string; transactionId: string | null };
+}
+
+export interface ApiAiSummary {
+  calls: number;
+  errors: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  byKind: { kind: AiCallKind; calls: number; errors: number; inputTokens: number; outputTokens: number; costUsd: number; avgLatencyMs: number }[];
+}
+
+export interface ApiAccountOption {
+  institution: string | null;
+  accountKind: AccountKind;
+  accountLast4: string | null;
+}
+
+export interface ApiCategoryRule {
+  id: string;
+  matchValue: string;
+  categoryId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProblemFieldError {
+  pointer: string;
+  code: string;
+  message: string;
+}
+
+export interface ProblemDetails {
+  type?: string;
+  title?: string;
+  status?: number;
+  detail?: string;
+  code?: string;
+  requestId?: string;
+  errors?: ProblemFieldError[];
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly errors: ProblemFieldError[];
+  readonly fieldErrors: Record<string, string>;
+
+  constructor(status: number, problem: ProblemDetails) {
+    const title = problem.title ?? `Request failed (${status})`;
+    const detail = problem.detail ?? title;
+    super(detail);
+    this.status = status;
+    this.code = problem.code ?? 'INTERNAL_SERVER_ERROR';
+    this.title = title;
+    this.detail = detail;
+    this.errors = problem.errors ?? [];
+    this.fieldErrors = {};
+    for (const err of this.errors) {
+      const key = err.pointer.replace(/^\//, '').split('/')[0] || '_form';
+      if (!this.fieldErrors[key]) {
+        this.fieldErrors[key] = err.message;
+      }
+    }
+  }
+}
+
+interface Envelope<T> {
+  data: T;
+  meta?: {
+    pagination?: PaginationMeta;
+    counts?: EmailCounts;
+  };
+}
+
+interface RequestOptions extends RequestInit {
+  auth?: boolean;
+  skipUnauthorizedRedirect?: boolean;
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiClientError> {
+  let problem: ProblemDetails = {};
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('json')) {
+    try {
+      problem = (await res.json()) as ProblemDetails;
+    } catch {
+      problem = {};
+    }
+  }
+  return new ApiClientError(res.status, problem);
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<Envelope<T>> {
+  const { auth = true, skipUnauthorizedRedirect = false, headers, ...init } = options;
+  const reqHeaders = new Headers(headers);
+  if (!reqHeaders.has('Accept')) {
+    reqHeaders.set('Accept', 'application/json, application/problem+json');
+  }
+  if (init.body && !(init.body instanceof FormData) && !reqHeaders.has('Content-Type')) {
+    reqHeaders.set('Content-Type', 'application/json');
+  }
+  if (auth) {
+    const token = getToken();
+    if (token) {
+      reqHeaders.set('Authorization', `Bearer ${token}`);
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: reqHeaders,
+    });
+  } catch {
+    throw new ApiClientError(0, {
+      code: 'NETWORK_ERROR',
+      title: 'Unable to reach server',
+      detail: `Could not connect to ${API_BASE_URL}. Check that the API server is running.`,
+    });
+  }
+
+  if (!res.ok) {
+    const error = await parseErrorResponse(res);
+    // Only a missing/expired session signs the user out. A wrong password on
+    // change-password or delete-account is also 401 (INVALID_CREDENTIALS).
+    if (res.status === 401 && auth && !skipUnauthorizedRedirect && error.code !== 'INVALID_CREDENTIALS') {
+      setToken(null);
+      onUnauthorizedHandler?.();
+    }
+    throw error;
+  }
+
+  if (res.status === 204) {
+    return { data: undefined as T };
+  }
+
+  return (await res.json()) as Envelope<T>;
+}
+
+// ─── Endpoint Methods ───────────────────────────────────────────────────────
+
+export const api = {
+  async register(input: { email: string; password: string; name?: string }): Promise<AuthResponse> {
+    const payload: { email: string; password: string; name?: string } = {
+      email: input.email,
+      password: input.password,
+    };
+    if (input.name && input.name.trim()) {
+      payload.name = input.name.trim();
+    }
+    const res = await request<AuthResponse>('/v1/auth/register', {
+      method: 'POST',
+      auth: false,
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+
+  async login(input: { email: string; password: string }): Promise<AuthResponse> {
+    const res = await request<AuthResponse>('/v1/auth/login', {
+      method: 'POST',
+      auth: false,
+      skipUnauthorizedRedirect: true,
+      body: JSON.stringify({
+        email: input.email,
+        password: input.password,
+        client: 'web',
+      }),
+    });
+    return res.data;
+  },
+
+  async logout(): Promise<void> {
+    await request<void>('/v1/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true });
+  },
+
+  async getMe(): Promise<UserProfile> {
+    const res = await request<UserProfile>('/v1/me');
+    return res.data;
+  },
+
+  async changePassword(input: { currentPassword: string; newPassword: string }): Promise<void> {
+    await request<void>('/v1/me/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async exportData(): Promise<Record<string, unknown>> {
+    const res = await request<Record<string, unknown>>('/v1/me/export');
+    return res.data;
+  },
+
+  async deleteAccount(password: string): Promise<void> {
+    await request<void>('/v1/me', {
+      method: 'DELETE',
+      body: JSON.stringify({ password }),
+    });
+  },
+
+  async getTransactions(params: {
+    limit?: number;
+    cursor?: string;
+    from?: string;
+    to?: string;
+    direction?: TransactionDirection;
+    categoryId?: string;
+    source?: TransactionSource;
+    status?: 'confirmed' | 'needs_review';
+    search?: string;
+    institution?: string;
+    accountLast4?: string;
+  }): Promise<{ items: ApiTransaction[]; pagination: PaginationMeta }> {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.cursor) sp.set('cursor', params.cursor);
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    if (params.direction) sp.set('direction', params.direction);
+    if (params.categoryId) sp.set('categoryId', params.categoryId);
+    if (params.source) sp.set('source', params.source);
+    if (params.status) sp.set('status', params.status);
+    if (params.search && params.search.trim()) sp.set('search', params.search.trim());
+    if (params.institution) sp.set('institution', params.institution);
+    if (params.accountLast4) sp.set('accountLast4', params.accountLast4);
+
+    const qs = sp.toString();
+    const res = await request<ApiTransaction[]>(`/v1/transactions${qs ? `?${qs}` : ''}`);
+    return {
+      items: res.data,
+      pagination: res.meta?.pagination ?? { limit: params.limit ?? 50, hasMore: false, nextCursor: null },
+    };
+  },
+
+  async getTransaction(id: string): Promise<ApiTransaction> {
+    const res = await request<ApiTransaction>(`/v1/transactions/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+
+  async createTransaction(
+    input: {
+      direction: TransactionDirection;
+      amountPaise: number;
+      occurredAt: string;
+      categoryId?: string;
+      counterparty?: string | null;
+      note?: string | null;
+      channel?: PaymentChannel;
+      accountKind?: AccountKind;
+      accountLast4?: string | null;
+      institution?: string | null;
+    },
+    idempotencyKey: string,
+  ): Promise<ApiTransaction> {
+    const res = await request<ApiTransaction>('/v1/transactions', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  },
+
+  async patchTransaction(
+    id: string,
+    patch: {
+      categoryId?: string;
+      note?: string | null;
+      counterparty?: string | null;
+      direction?: TransactionDirection;
+      amountPaise?: number;
+      occurredAt?: string;
+      status?: 'confirmed';
+    },
+  ): Promise<ApiTransaction> {
+    const res = await request<ApiTransaction>(`/v1/transactions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.data;
+  },
+
+  async deleteTransaction(id: string): Promise<void> {
+    await request<void>(`/v1/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async getBalances(): Promise<ApiBalance[]> {
+    const res = await request<ApiBalance[]>('/v1/balances');
+    return res.data;
+  },
+
+  async getAccounts(): Promise<ApiAccountOption[]> {
+    const res = await request<ApiAccountOption[]>('/v1/accounts');
+    return res.data;
+  },
+
+  async getSummary(params: { from?: string; to?: string }): Promise<ApiSummary> {
+    const sp = new URLSearchParams();
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    const qs = sp.toString();
+    const res = await request<ApiSummary>(`/v1/summary${qs ? `?${qs}` : ''}`);
+    return res.data;
+  },
+
+  async createTextCapture(input: { text: string; note?: string }, idempotencyKey: string): Promise<ApiCapture> {
+    const body: { text: string; note?: string } = { text: input.text };
+    if (input.note && input.note.trim()) body.note = input.note.trim();
+    const res = await request<ApiCapture>('/v1/captures/text', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify(body),
+    });
+    return res.data;
+  },
+
+  uploadImageCapture(
+    file: File,
+    note: string | undefined,
+    idempotencyKey: string,
+    onProgress?: (percent: number) => void,
+  ): Promise<ApiCapture> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}/v1/captures/image`);
+      xhr.setRequestHeader('Accept', 'application/json, application/problem+json');
+      xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
+      const token = getToken();
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(
+          new ApiClientError(0, {
+            code: 'NETWORK_ERROR',
+            title: 'Upload failed',
+            detail: `Could not connect to ${API_BASE_URL}.`,
+          }),
+        );
+      };
+
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          setToken(null);
+          onUnauthorizedHandler?.();
+        }
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve((parsed as unknown as Envelope<ApiCapture>).data);
+        } else {
+          reject(new ApiClientError(xhr.status, parsed as ProblemDetails));
+        }
+      };
+
+      const form = new FormData();
+      form.append('file', file);
+      if (note && note.trim()) {
+        form.append('note', note.trim());
+      }
+      xhr.send(form);
+    });
+  },
+
+  async getCaptures(status?: CaptureStatus): Promise<ApiCapture[]> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await request<ApiCapture[]>(`/v1/captures${qs}`);
+    return res.data;
+  },
+
+  async getAiCalls(params: { limit?: number; cursor?: string; kind?: AiCallKind; status?: 'success' | 'error'; from?: string; to?: string }): Promise<{
+    items: ApiAiCall[];
+    pagination: PaginationMeta;
+  }> {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') sp.set(k, String(v));
+    const qs = sp.toString();
+    const res = await request<ApiAiCall[]>(`/v1/ai/calls${qs ? `?${qs}` : ''}`);
+    return { items: res.data, pagination: res.meta?.pagination ?? { limit: res.data.length, hasMore: false, nextCursor: null } };
+  },
+
+  async getAiCall(id: string): Promise<ApiAiCallDetail> {
+    const res = await request<ApiAiCallDetail>(`/v1/ai/calls/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+
+  async getAiSummary(params: { from?: string; to?: string }): Promise<ApiAiSummary> {
+    const sp = new URLSearchParams();
+    if (params.from) sp.set('from', params.from);
+    if (params.to) sp.set('to', params.to);
+    const qs = sp.toString();
+    const res = await request<ApiAiSummary>(`/v1/ai/summary${qs ? `?${qs}` : ''}`);
+    return res.data;
+  },
+
+  async getCategories(): Promise<ApiCategoryOption[]> {
+    const res = await request<ApiCategoryOption[]>('/v1/categories', { auth: false });
+    return res.data;
+  },
+
+  async getAiSettings(): Promise<AiSettingsView> {
+    const res = await request<AiSettingsView>('/v1/admin/ai-settings');
+    return res.data;
+  },
+
+  async saveAiSettings(input: {
+    expectedVersion: number;
+    prompts: AiPrompts;
+    categories: { id: string; label: string; description: string | null; enabled: boolean }[];
+  }): Promise<AiSettings> {
+    const res = await request<AiSettings>('/v1/admin/ai-settings', { method: 'PUT', body: JSON.stringify(input) });
+    return res.data;
+  },
+
+  async getAiSettingsHistory(): Promise<(Omit<AiSettings, 'updatedAt' | 'updatedBy'> & { updatedAt: string; updatedBy: string })[]> {
+    const res = await request<(Omit<AiSettings, 'updatedAt' | 'updatedBy'> & { updatedAt: string; updatedBy: string })[]>('/v1/admin/ai-settings/history');
+    return res.data;
+  },
+
+  async getCapture(id: string): Promise<ApiCapture> {
+    const res = await request<ApiCapture>(`/v1/captures/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+
+  async getCaptureImageBlob(id: string): Promise<Blob> {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/v1/captures/${encodeURIComponent(id)}/image`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (res.status === 401) {
+      setToken(null);
+      onUnauthorizedHandler?.();
+    }
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+    return res.blob();
+  },
+
+  async getEmailAccounts(): Promise<ApiEmailAccount[]> {
+    const res = await request<ApiEmailAccount[]>('/v1/email/accounts');
+    return res.data;
+  },
+
+  async getEmails(params: {
+    limit?: number;
+    cursor?: string;
+    status?: EmailStatus;
+  }): Promise<{
+    items: ApiEmail[];
+    counts: EmailCounts;
+    pagination: PaginationMeta;
+  }> {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.cursor) sp.set('cursor', params.cursor);
+    if (params.status) sp.set('status', params.status);
+    const qs = sp.toString();
+    const res = await request<ApiEmail[]>(`/v1/emails${qs ? `?${qs}` : ''}`);
+    return {
+      items: res.data,
+      counts: res.meta?.counts ?? {
+        total: res.data.length,
+        parsed: 0,
+        duplicate: 0,
+        ignored: 0,
+        pending_ai: 0,
+        ai_done: 0,
+        failed: 0,
+      },
+      pagination: res.meta?.pagination ?? { limit: params.limit ?? 50, hasMore: false, nextCursor: null },
+    };
+  },
+
+  async getEmail(id: string): Promise<ApiEmailDetail> {
+    const res = await request<ApiEmailDetail>(`/v1/emails/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+
+  async createGmailOauthUrl(returnTo = '/settings'): Promise<{ url: string }> {
+    const res = await request<{ url: string }>('/v1/email/accounts/oauth-url', {
+      method: 'POST',
+      body: JSON.stringify({ returnTo }),
+    });
+    return res.data;
+  },
+
+  async syncEmailAccount(id: string): Promise<ApiEmailAccount> {
+    const res = await request<ApiEmailAccount>(`/v1/email/accounts/${encodeURIComponent(id)}/sync`, {
+      method: 'POST',
+    });
+    return res.data;
+  },
+
+  async disconnectEmailAccount(id: string): Promise<void> {
+    await request<void>(`/v1/email/accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getCategoryRules(): Promise<ApiCategoryRule[]> {
+    const res = await request<ApiCategoryRule[]>('/v1/category-rules');
+    return res.data;
+  },
+
+  async upsertCategoryRule(input: {
+    matchValue: string;
+    categoryId: string;
+    applyToExisting?: boolean;
+  }): Promise<{ rule: ApiCategoryRule; updatedCount: number }> {
+    const res = await request<{ rule: ApiCategoryRule; updatedCount: number }>('/v1/category-rules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  },
+
+  async deleteCategoryRule(id: string): Promise<void> {
+    await request<void>(`/v1/category-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+};

@@ -1,0 +1,20 @@
+# Finobix monorepo
+
+pnpm workspaces + Turborepo. `nodeLinker: hoisted` (in `pnpm-workspace.yaml`) is required by React Native autolinking; don't remove it.
+
+- Shared packages export TypeScript source directly (`main: src/index.ts`); there is no build step for them.
+- Money is always integer **paise** (`amountPaise`, `balancePaise`), never floats.
+- New bank SMS formats: add a real (anonymized) sample as a test in `packages/parsers/src/sms/parseSms.test.ts` first, then adjust the parser.
+- Mobile-specific rules: `apps/android/AGENTS.md`.
+- Scope source of truth: `docs/SOW/sow.md`. Decisions: `docs/decisions/`.
+- Server: `apps/server/src/brainer` and `src/r2store` are copied verbatim from the amailer starter. Don't edit them; build features as separate modules (`auth`, `finance`, `email`). All AI goes through Brainer; all object storage goes through r2store (`node scripts/check-storage-imports.js` enforces it).
+- API responses follow `docs/api/API_ENGINEERING_STANDARD.md` via `apps/server/src/shared/http.ts` (`ok()`, `ApiError`, `parse()`).
+
+## Who is working where (several agents work in parallel — don't touch another agent's area)
+
+| Area | Owner | Notes |
+| --- | --- | --- |
+| `apps/web/**` | **Antigravity** (UI agent) | Brief: `web_ui_work.md`. Other agents must not edit `apps/web`. Backend requests from the UI agent go in `web_ui_work.md` §7 |
+| `apps/server/**` | Claude Code | The UI agent must not edit it |
+| `apps/android/**`, `packages/**` | Claude Code | The UI agent may import from `packages/*` but must not change them |
+| `progress.md`, `AGENTS.md`, `docs/**` | Claude Code | |

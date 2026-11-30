@@ -1,0 +1,469 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { CryptoService } from './crypto.service.js';
+import type { Collection } from 'mongodb';
+import type { EmailAccount, EmailFolder } from '../models.js';
+import { decodeHtmlEntities, htmlToPlainText, sanitizeEmailHtml } from './sanitize.service.js';
+
+export type OAuthCredentials = {
+  accessToken: string;
+  refreshToken?: string;
+  expiryDate: number;
+  scope?: string;
+  tokenType?: string;
+};
+
+export type OAuthClientConfig = {
+  clientId: string;
+  clientSecret: string;
+  redirectUri?: string;
+};
+
+export type ParsedGmailAttachment = {
+  gmailAttachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+};
+
+export type ParsedGmailMessage = {
+  gmailMessageId: string;
+  threadId: string;
+  historyId?: string;
+  labelIds: string[];
+  folders: EmailFolder[];
+  isRead: boolean;
+  isStarred: boolean;
+  isArchived: boolean;
+  isTrash: boolean;
+  from: string;
+  fromEmail: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  snippet: string;
+  textBody: string;
+  htmlBody?: string;
+  messageIdHeader?: string;
+  referencesHeader?: string;
+  date: number;
+  attachments: ParsedGmailAttachment[];
+};
+
+export class HistoryExpiredError extends Error {
+  constructor() {
+    super('Gmail history cursor expired');
+    this.name = 'HistoryExpiredError';
+  }
+}
+
+export class GmailAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GmailAuthError';
+  }
+}
+
+type GmailPart = {
+  partId?: string;
+  mimeType?: string;
+  filename?: string;
+  headers?: { name?: string; value?: string }[];
+  body?: { attachmentId?: string; size?: number; data?: string };
+  parts?: GmailPart[];
+};
+
+type GmailMessageRaw = {
+  id: string;
+  threadId: string;
+  historyId?: string;
+  labelIds?: string[];
+  snippet?: string;
+  internalDate?: string;
+  payload?: GmailPart;
+};
+
+function decodeBase64Url(input?: string): Buffer {
+  if (!input) return Buffer.alloc(0);
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  return Buffer.from(normalized, 'base64');
+}
+
+function splitAddresses(value?: string): string[] {
+  if (!value) return [];
+  return value.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(s => s.trim()).filter(Boolean);
+}
+
+function extractEmailAddress(header: string): string {
+  const match = header.match(/<([^>]+)>/);
+  return (match ? match[1] : header).trim().toLowerCase();
+}
+
+function computeFolders(labelIds: string[]): {
+  folders: EmailFolder[];
+  isRead: boolean;
+  isStarred: boolean;
+  isArchived: boolean;
+  isTrash: boolean;
+} {
+  const set = new Set(labelIds);
+  const isTrash = set.has('TRASH');
+  const isStarred = set.has('STARRED');
+  const isRead = !set.has('UNREAD');
+  const isInbox = set.has('INBOX') && !isTrash;
+  const isSent = set.has('SENT') && !isTrash;
+  const isDraft = set.has('DRAFT') && !isTrash;
+  const isArchived = !isTrash && !isInbox && !isSent && !isDraft;
+
+  const folders: EmailFolder[] = [];
+  if (isInbox) folders.push('inbox');
+  if (isSent) folders.push('sent');
+  if (isDraft) folders.push('drafts');
+  if (isStarred && !isTrash) folders.push('starred');
+  if (isTrash) folders.push('trash');
+  if (isArchived) folders.push('archived');
+
+  return { folders, isRead, isStarred, isArchived, isTrash };
+}
+
+function collectParts(part: GmailPart | undefined, state: { text: string[]; html: string[]; attachments: ParsedGmailAttachment[] }) {
+  if (!part) return;
+  const mime = (part.mimeType ?? '').toLowerCase();
+  const filename = part.filename?.trim() ?? '';
+  const attachmentId = part.body?.attachmentId;
+
+  if (attachmentId && (filename || !mime.startsWith('text/'))) {
+    state.attachments.push({
+      gmailAttachmentId: attachmentId,
+      filename: filename || 'attachment',
+      mimeType: part.mimeType || 'application/octet-stream',
+      size: part.body?.size ?? 0,
+    });
+  } else if (mime === 'text/plain' && part.body?.data) {
+    state.text.push(decodeBase64Url(part.body.data).toString('utf8'));
+  } else if (mime === 'text/html' && part.body?.data) {
+    state.html.push(decodeBase64Url(part.body.data).toString('utf8'));
+  }
+
+  if (Array.isArray(part.parts)) {
+    for (const child of part.parts) collectParts(child, state);
+  }
+}
+
+export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
+  const headers = new Map<string, string>();
+  for (const header of raw.payload?.headers ?? []) {
+    if (header.name && header.value !== undefined) {
+      headers.set(header.name.toLowerCase(), header.value);
+    }
+  }
+
+  const state = { text: [] as string[], html: [] as string[], attachments: [] as ParsedGmailAttachment[] };
+  collectParts(raw.payload, state);
+
+  const maxStoredChars = 4_000_000;
+  const rawHtml = state.html.join('\n').trim();
+  const sanitizedHtml = rawHtml ? sanitizeEmailHtml(rawHtml).slice(0, maxStoredChars) : undefined;
+  const decodedSnippet = decodeHtmlEntities(raw.snippet ?? '');
+  const textBody = (state.text.join('\n').trim() || (sanitizedHtml ? htmlToPlainText(sanitizedHtml) : decodedSnippet)).slice(0, maxStoredChars);
+
+  const labelIds = raw.labelIds ?? [];
+  const folderInfo = computeFolders(labelIds);
+  const from = headers.get('from') ?? '';
+  const dateHeader = headers.get('date');
+  const parsedDate = raw.internalDate
+    ? Number(raw.internalDate)
+    : dateHeader ? Date.parse(dateHeader) : Date.now();
+
+  return {
+    gmailMessageId: raw.id,
+    threadId: raw.threadId,
+    historyId: raw.historyId,
+    labelIds,
+    ...folderInfo,
+    from,
+    fromEmail: extractEmailAddress(from),
+    to: splitAddresses(headers.get('to')),
+    cc: splitAddresses(headers.get('cc')),
+    bcc: splitAddresses(headers.get('bcc')),
+    subject: decodeHtmlEntities(headers.get('subject') ?? '(No subject)'),
+    snippet: decodedSnippet,
+    textBody,
+    htmlBody: sanitizedHtml,
+    messageIdHeader: headers.get('message-id'),
+    referencesHeader: headers.get('references'),
+    date: Number.isFinite(parsedDate) ? parsedDate : Date.now(),
+    attachments: state.attachments,
+  };
+}
+
+/**
+ * Read-only Gmail client, adapted from the amailer email module.
+ * Finobix only reads financial mail, so it requests `gmail.readonly`
+ * (never modify/send) and drops the compose, label and draft APIs.
+ */
+export const GMAIL_SCOPES = 'openid email https://www.googleapis.com/auth/gmail.readonly';
+
+export class GmailService {
+  constructor(
+    private readonly accounts: Collection<EmailAccount>,
+    private readonly crypto: CryptoService,
+    private readonly env: NodeJS.ProcessEnv
+  ) {}
+
+  getOAuthConfig(): OAuthClientConfig | undefined {
+    if (!this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET) return undefined;
+    return {
+      clientId: this.env.GOOGLE_CLIENT_ID,
+      clientSecret: this.env.GOOGLE_CLIENT_SECRET,
+      redirectUri: this.env.GOOGLE_REDIRECT_URI || undefined,
+    };
+  }
+
+  /** OAuth consent URL. The signed state binds the callback to the Finobix user who started it. */
+  buildAuthUrl(userId: string, redirectUri: string, returnTo: string): string {
+    const cfg = this.getOAuthConfig();
+    if (!cfg) throw new GmailAuthError('Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.');
+    const finalRedirect = cfg.redirectUri || redirectUri;
+    const state = this.crypto.signState({
+      iat: Date.now(),
+      nonce: randomUUID(),
+      userId,
+      redirectUri: finalRedirect,
+      returnTo,
+    });
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: finalRedirect,
+      response_type: 'code',
+      scope: GMAIL_SCOPES,
+      access_type: 'offline',
+      prompt: 'consent',
+      include_granted_scopes: 'true',
+      state,
+    });
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
+  async exchangeCode(code: string, redirectUri: string): Promise<{
+    credentials: OAuthCredentials;
+    email: string;
+    displayName?: string;
+    picture?: string;
+  }> {
+    const cfg = this.getOAuthConfig();
+    if (!cfg) throw new Error('Google OAuth is not configured');
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!tokenRes.ok) {
+      const detail = await tokenRes.text();
+      throw new GmailAuthError(`Google OAuth token exchange failed (${tokenRes.status}): ${detail.slice(0, 200)}`);
+    }
+
+    const tokenData = await tokenRes.json() as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      token_type?: string;
+    };
+
+    const credentials: OAuthCredentials = {
+      accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token,
+      expiryDate: Date.now() + ((tokenData.expires_in ?? 3600) * 1000),
+      scope: tokenData.scope,
+      tokenType: tokenData.token_type,
+    };
+
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${credentials.accessToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    let email = '';
+    let displayName: string | undefined;
+    let picture: string | undefined;
+    if (userRes.ok) {
+      const info = await userRes.json() as { email?: string; name?: string; picture?: string };
+      email = (info.email ?? '').toLowerCase();
+      displayName = info.name;
+      picture = info.picture;
+    }
+    if (!email) {
+      const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: `Bearer ${credentials.accessToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!profileRes.ok) throw new GmailAuthError('Failed to fetch Google account profile');
+      const profile = await profileRes.json() as { emailAddress: string };
+      email = profile.emailAddress.toLowerCase();
+    }
+
+    return { credentials, email, displayName, picture };
+  }
+
+
+  async revokeAccountToken(account: EmailAccount): Promise<void> {
+    if (!account.credentials) return;
+    try {
+      const creds = this.crypto.decryptJson<OAuthCredentials>(account.credentials);
+      const token = creds.refreshToken || creds.accessToken;
+      if (!token) return;
+      await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }),
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch {
+      // Best-effort revocation; account is still disconnected locally.
+    }
+  }
+
+
+  private async getValidAccessToken(account: EmailAccount, forceRefresh = false): Promise<string> {
+    if (!account.credentials || account.status === 'disconnected') {
+      throw new GmailAuthError(`Mailbox ${account.email} is disconnected`);
+    }
+    const creds = this.crypto.decryptJson<OAuthCredentials>(account.credentials);
+    if (!forceRefresh && creds.accessToken && creds.expiryDate > Date.now() + 60_000) {
+      return creds.accessToken;
+    }
+    if (!creds.refreshToken) {
+      await this.accounts.updateOne(
+        { _id: account._id },
+        { $set: { status: 'error', lastSyncError: 'Missing refresh token; please reconnect Gmail', updatedAt: Date.now() } }
+      );
+      throw new GmailAuthError('Missing refresh token; please reconnect Gmail');
+    }
+
+    const cfg = this.getOAuthConfig();
+    if (!cfg) throw new GmailAuthError('Google OAuth client config missing');
+
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        refresh_token: creds.refreshToken,
+        grant_type: 'refresh_token',
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      await this.accounts.updateOne(
+        { _id: account._id },
+        { $set: { status: 'error', lastSyncError: `Token refresh failed (${res.status})`, updatedAt: Date.now() } }
+      );
+      throw new GmailAuthError(`Token refresh failed: ${txt.slice(0, 160)}`);
+    }
+
+    const refreshed = await res.json() as { access_token: string; expires_in?: number; scope?: string };
+    const updated: OAuthCredentials = {
+      ...creds,
+      accessToken: refreshed.access_token,
+      expiryDate: Date.now() + ((refreshed.expires_in ?? 3600) * 1000),
+      scope: refreshed.scope ?? creds.scope,
+    };
+    const encrypted = this.crypto.encryptJson(updated);
+    account.credentials = encrypted;
+    account.status = 'connected';
+    await this.accounts.updateOne(
+      { _id: account._id },
+      { $set: { credentials: encrypted, status: 'connected', updatedAt: Date.now() } }
+    );
+    return updated.accessToken;
+  }
+
+
+  private async gmailRequest<T>(
+    account: EmailAccount,
+    path: string,
+    options: { method?: string; body?: unknown; timeoutMs?: number } = {}
+  ): Promise<T> {
+    let token = await this.getValidAccessToken(account, false);
+    const run = async (bearer: string) => fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
+    });
+
+    let res = await run(token);
+    if (res.status === 401) {
+      token = await this.getValidAccessToken(account, true);
+      res = await run(token);
+    }
+    const method = (options.method ?? 'GET').toUpperCase();
+    for (let attempt = 0; attempt < 3 && method === 'GET' && (res.status === 429 || res.status === 403); attempt++) {
+      const txt = await res.clone().text().catch(() => '');
+      if (res.status === 403 && !/quota|rateLimit/i.test(txt)) break;
+      await delay(2000 * (attempt + 1));
+      res = await run(token);
+    }
+    if (res.status === 404 && path.startsWith('/history')) {
+      throw new HistoryExpiredError();
+    }
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Gmail API ${res.status}: ${txt.slice(0, 240)}`);
+    }
+    if (res.status === 204) return undefined as T;
+    return await res.json() as T;
+  }
+
+
+  async getProfile(account: EmailAccount): Promise<{ emailAddress: string; historyId: string }> {
+    return this.gmailRequest(account, '/profile');
+  }
+
+
+  async listMessageIds(account: EmailAccount, options: { query?: string; maxTotal?: number } = {}): Promise<string[]> {
+    const ids: string[] = [];
+    let pageToken: string | undefined;
+    const maxTotal = options.maxTotal ?? 50_000;
+    do {
+      const batch = Math.min(500, maxTotal - ids.length);
+      if (batch <= 0) break;
+      const params = new URLSearchParams({
+        maxResults: String(batch),
+        includeSpamTrash: 'false',
+      });
+      if (options.query) params.set('q', options.query);
+      if (pageToken) params.set('pageToken', pageToken);
+      const page = await this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string }>(
+        account,
+        `/messages?${params.toString()}`
+      );
+      for (const item of page.messages ?? []) ids.push(item.id);
+      pageToken = page.nextPageToken;
+    } while (pageToken && ids.length < maxTotal);
+    return ids;
+  }
+
+
+  async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
+    const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`);
+    return parseGmailMessage(raw);
+  }
+
+}

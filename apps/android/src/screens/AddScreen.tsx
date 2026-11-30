@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { newIdempotencyKey, type ApiCapture, type ApiClient, type ApiTransaction, type ImageFile } from '../cloud/api';
 import { Button, Card, CategoryPicker, Chip, FieldLabel, categoryName, ui, useCategories } from '../components/ui';
 import { fromDateInput, toDateInput } from '../format';
 import { parseRupeesToPaise } from '../money';
-import { colors, radius } from '../theme';
+import { colors, radius, shadows } from '../theme';
 
 type Tab = 'manual' | 'text' | 'image';
 
@@ -23,16 +23,29 @@ export function AddScreen({ client, onCreated, onOpenTransaction }: Props) {
   const [tab, setTab] = useState<Tab>('manual');
   return (
     <KeyboardAvoidingView behavior="height" style={styles.flex}>
-      <View style={styles.tabs}>
-        {(
-          [
-            ['manual', 'Manual'],
-            ['text', 'Paste text'],
-            ['image', 'Receipt'],
-          ] as const
-        ).map(([t, label]) => (
-          <Chip key={t} label={label} active={tab === t} onPress={() => setTab(t)} />
-        ))}
+      <View style={styles.tabWrap}>
+        <View style={styles.tabs}>
+          {(
+            [
+              ['manual', 'MANUAL'],
+              ['text', 'PASTE TEXT'],
+              ['image', 'RECEIPT'],
+            ] as const
+          ).map(([t, label]) => {
+            const on = tab === t;
+            return (
+              <Pressable
+                key={t}
+                onPress={() => setTab(t)}
+                style={[styles.segTab, on && styles.segTabActive]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+              >
+                <Text style={[styles.segTabText, on && styles.segTabTextActive]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* Keep each tab mounted so switching doesn't lose what was typed. */}
@@ -104,7 +117,7 @@ function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: 
         onChangeText={setAmount}
         keyboardType="decimal-pad"
         placeholder="0.00"
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.subtle}
         editable={!busy}
       />
       <FieldLabel>Type</FieldLabel>
@@ -122,7 +135,7 @@ function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: 
         value={date}
         onChangeText={setDate}
         placeholder="YYYY-MM-DD"
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.subtle}
         keyboardType="numbers-and-punctuation"
         editable={!busy}
       />
@@ -138,7 +151,7 @@ function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: 
         value={merchant}
         onChangeText={setMerchant}
         placeholder="e.g. Swiggy"
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.subtle}
         maxLength={120}
         editable={!busy}
       />
@@ -148,7 +161,7 @@ function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: 
         value={note}
         onChangeText={setNote}
         placeholder="Optional"
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.subtle}
         multiline
         maxLength={500}
         editable={!busy}
@@ -277,7 +290,7 @@ function CaptureResult({ state, onOpenTransaction, onReset }: { state: PollState
 
 function Status({ text, spinner, tone, onReset }: { text: string; spinner?: boolean; tone?: 'bad'; onReset?: () => void }) {
   return (
-    <View style={styles.status}>
+    <View style={[styles.status, tone === 'bad' && styles.statusBad]}>
       <View style={styles.statusRow}>
         {spinner && <ActivityIndicator color={colors.primary} style={{ marginRight: 10 }} />}
         <Text style={[styles.statusText, tone === 'bad' && { color: colors.debit }]}>{text}</Text>
@@ -302,13 +315,13 @@ function TextCapture({ client, onOpenTransaction }: { client: ApiClient; onOpenT
         value={text}
         onChangeText={setText}
         placeholder="Paste here"
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.subtle}
         multiline
         maxLength={20_000}
         editable={!cap.busy}
       />
       <FieldLabel>Note</FieldLabel>
-      <TextInput style={ui.input} value={note} onChangeText={setNote} placeholder="Optional" placeholderTextColor={colors.muted} maxLength={500} editable={!cap.busy} />
+      <TextInput style={ui.input} value={note} onChangeText={setNote} placeholder="Optional" placeholderTextColor={colors.subtle} maxLength={500} editable={!cap.busy} />
       {cap.state.phase === 'idle' && (
         <Button
           label="Send"
@@ -367,7 +380,7 @@ function ImageCapture({ client, onOpenTransaction }: { client: ApiClient; onOpen
   return (
     <Card>
       <Text style={ui.muted}>Take a photo of a receipt or pick a screenshot of a payment. AI reads it and adds a transaction for you to review.</Text>
-      <View style={[styles.pickRow]}>
+      <View style={styles.pickRow}>
         <Button label="Gallery" tone="secondary" onPress={() => void pick('gallery')} disabled={cap.busy} style={styles.flex} />
         <Button label="Camera" tone="secondary" onPress={() => void pick('camera')} disabled={cap.busy} style={styles.flex} />
       </View>
@@ -376,7 +389,7 @@ function ImageCapture({ client, onOpenTransaction }: { client: ApiClient; onOpen
       {file && (
         <>
           <FieldLabel>Note</FieldLabel>
-          <TextInput style={ui.input} value={note} onChangeText={setNote} placeholder="Optional" placeholderTextColor={colors.muted} maxLength={500} editable={!cap.busy} />
+          <TextInput style={ui.input} value={note} onChangeText={setNote} placeholder="Optional" placeholderTextColor={colors.subtle} maxLength={500} editable={!cap.busy} />
         </>
       )}
       {file && cap.state.phase === 'idle' && (
@@ -404,14 +417,43 @@ function ImageCapture({ client, onOpenTransaction }: { client: ApiClient; onOpen
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   hidden: { display: 'none' },
-  tabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
+  tabWrap: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
+  tabs: {
+    flexDirection: 'row',
+    backgroundColor: colors.tray,
+    borderRadius: radius.sm + 2,
+    padding: 4,
+    gap: 4,
+  },
+  segTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: radius.xs + 2,
+    backgroundColor: colors.card,
+  },
+  segTabActive: { backgroundColor: colors.primary, ...shadows.control },
+  segTabText: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.5 },
+  segTabTextActive: { color: '#FFFFFF' },
   content: { padding: 16, paddingBottom: 40 },
-  amount: { fontSize: 24, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  multiline: { minHeight: 70, textAlignVertical: 'top' },
+  amount: { fontSize: 26, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  multiline: { minHeight: 74, textAlignVertical: 'top' },
   textBox: { minHeight: 140, textAlignVertical: 'top' },
   pickRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  preview: { width: '100%', height: 260, marginTop: 14, borderRadius: radius.md, backgroundColor: colors.bg },
-  status: { marginTop: 16, padding: 14, borderRadius: radius.md, backgroundColor: colors.primarySoft },
+  preview: { width: '100%', height: 260, marginTop: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  status: {
+    marginTop: 16,
+    padding: 14,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  statusBad: {
+    backgroundColor: colors.debitSoft,
+    borderColor: colors.debitBorder,
+  },
   statusRow: { flexDirection: 'row', alignItems: 'center' },
   statusText: { flex: 1, color: colors.text, fontSize: 14, lineHeight: 20 },
 });

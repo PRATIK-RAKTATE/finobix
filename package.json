@@ -1,0 +1,25 @@
+{
+  "name": "finobix",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "android": "pnpm --filter @finobix/android android",
+    "android:apk": "pnpm --filter @finobix/android build:apk",
+    "server:dev": "pnpm --filter @finobix/server dev",
+    "server:start": "pnpm --filter @finobix/server start",
+    "web:dev": "pnpm --filter @finobix/web dev",
+    "web:build": "pnpm --filter @finobix/web build",
+    "db:up": "docker compose -f infra/docker/docker-compose.yml up -d"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.13",
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,0 +1,631 @@
+import assert from 'node:assert/strict';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { createApp, type FinobixApp } from '../src/app.js';
+import { createBrainer } from '../src/brainer/index.js';
+import { BrainerExtractor, type Extracted, type Extractor } from '../src/finance/extraction.service.js';
+import type { Brainer } from '../src/brainer/index.js';
+import { AiSettingsService } from '../src/finance/ai-settings.service.js';
+import { createBlobStore } from '../src/shared/blob-store.js';
+import { loadConfig } from '../src/shared/config.js';
+import { connectDatabase, type Database } from '../src/shared/db.js';
+
+/**
+ * End-to-end API tests against a real MongoDB.
+ * Run: FINOBIX_TEST_MONGODB_URI=mongodb://127.0.0.1:27027 pnpm --filter @finobix/server test
+ */
+const uri = process.env.FINOBIX_TEST_MONGODB_URI;
+
+/** Deterministic stand-in for Brainer so tests don't call a model. */
+class FakeExtractor implements Extractor {
+  calls: string[] = [];
+  result: Extracted = {
+    isTransaction: true,
+    direction: 'debit',
+    amount: 349.5,
+    currency: 'INR',
+    occurredOn: '2026-11-20',
+    merchant: 'Swiggy',
+    categoryId: 'food',
+    accountLast4: null,
+    institution: null,
+    channel: 'upi',
+  };
+  async fromText(text: string) {
+    this.calls.push(`text:${text.slice(0, 30)}`);
+    return this.result;
+  }
+  async fromImage(image: Buffer, contentType: string) {
+    this.calls.push(`image:${contentType}:${image.length}`);
+    return { ...this.result, merchant: 'DMart', categoryId: 'groceries', amount: 1250 };
+  }
+  async categorize() {
+    this.calls.push('categorize');
+    return 'shopping';
+  }
+}
+
+describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API tests' }, () => {
+  let database: Database;
+  let finobix: FinobixApp;
+  let base: string;
+  let close: () => Promise<void>;
+  const extractor = new FakeExtractor();
+  let uploadDir: string;
+  const dbName = `finobix_test_${Date.now()}`;
+
+  before(async () => {
+    uploadDir = await mkdtemp(join(tmpdir(), 'finobix-test-'));
+    const env = { MONGODB_URI: uri, MONGODB_DATABASE: dbName, LOCAL_STORAGE_DIR: uploadDir, WEB_APP_URL: 'http://localhost:5173', ADMIN_EMAILS: 'boss@example.com' };
+    const config = loadConfig(env);
+    database = await connectDatabase(config.mongoUri, config.mongoDatabase);
+    const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
+    finobix = await createApp({
+      config,
+      env,
+      database,
+      brainer,
+      blobs: createBlobStore(env, { production: false, localDir: uploadDir }),
+      extractor,
+    });
+    const server = finobix.app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = async () => {
+      server.close();
+      await finobix.close();
+      await closeBrainer();
+      await database.db.dropDatabase();
+      await database.close();
+      await rm(uploadDir, { recursive: true, force: true });
+    };
+  });
+
+  after(async () => close?.());
+
+  async function call(method: string, path: string, options: { token?: string; body?: unknown; headers?: Record<string, string>; form?: FormData } = {}) {
+    const res = await fetch(base + path, {
+      method,
+      headers: {
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers,
+      },
+      body: options.form ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
+    });
+    const text = await res.text();
+    return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : undefined };
+  }
+
+  async function register(email: string) {
+    const res = await call('POST', '/v1/auth/register', { body: { email, password: 'correct horse battery', name: 'Test' } });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json.data.accessToken as string;
+  }
+
+  let token: string;
+  const at = Date.parse('2026-11-20T10:30:00+05:30');
+
+  test('register, login, me and errors use problem+json', async () => {
+    token = await register('Asha@Example.com');
+    const dup = await call('POST', '/v1/auth/register', { body: { email: 'asha@example.com', password: 'another password' } });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.json.code, 'USER_ALREADY_EXISTS');
+    assert.match(dup.headers.get('content-type') ?? '', /application\/problem\+json/);
+
+    const bad = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'wrong password' } });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.json.code, 'INVALID_CREDENTIALS');
+
+    const login = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'correct horse battery', client: 'android' } });
+    assert.equal(login.status, 200);
+    assert.match(login.json.data.accessToken, /^fbx_/);
+
+    const me = await call('GET', '/v1/me', { token });
+    assert.equal(me.json.data.email, 'asha@example.com');
+
+    const anon = await call('GET', '/v1/transactions');
+    assert.equal(anon.status, 401);
+    assert.equal(anon.json.code, 'AUTHENTICATION_REQUIRED');
+
+    const invalid = await call('POST', '/v1/auth/register', { body: { email: 'not-an-email', password: 'short' } });
+    assert.equal(invalid.status, 422);
+    assert.deepEqual(invalid.json.errors.map((e: { pointer: string }) => e.pointer).sort(), ['/email', '/password']);
+  });
+
+  test('categories are public', async () => {
+    const res = await call('GET', '/v1/categories');
+    assert.equal(res.status, 200);
+    assert.ok(res.json.data.some((c: { id: string }) => c.id === 'food'));
+  });
+
+  test('SMS batch: parses, de-duplicates, drops OTPs, and is safe to resend', async () => {
+    const messages = [
+      { id: '101', address: 'VM-HDFCBK', body: 'Sent Rs.250.00 From HDFC Bank A/C *4321 To swiggy@ybl On 20/11/26 Ref 432198765432 Avl Bal Rs 9,750.00', date: at },
+      { id: '102', address: 'VM-HDFCBK', body: '123456 is your OTP for txn of Rs 500. Do not share.', date: at },
+      { id: '103', address: 'JM-HDFCBK', body: 'Rs.250.00 debited from A/c XX4321 to swiggy@ybl UPI Ref 432198765432', date: at + 30_000 },
+      { id: '104', address: 'VK-KOTAKB', body: 'Rs 85,000.00 credited to your Kotak A/c XX7788 on 20-11-2026 by NEFT from ACME PVT LTD SALARY NOV. Avl bal Rs 1,02,345.00', date: at + 60_000 },
+    ];
+    const first = await call('POST', '/v1/sms/batch', { token, body: { deviceId: 'device-1', messages } });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.deepEqual(first.json.data, { received: 4, transactions: 2, alreadyReceived: 0, duplicates: 1, ignored: 1, queuedForAi: 0 });
+
+    const again = await call('POST', '/v1/sms/batch', { token, body: { deviceId: 'device-1', messages } });
+    assert.deepEqual(again.json.data, { received: 4, transactions: 0, alreadyReceived: 3, duplicates: 0, ignored: 1, queuedForAi: 0 });
+
+    const balances = await call('GET', '/v1/balances', { token });
+    assert.deepEqual(
+      balances.json.data.map((b: { institution: string; balancePaise: number }) => [b.institution, b.balancePaise]).sort(),
+      [['HDFC', 975000], ['KOTAK', 10234500]],
+    );
+  });
+
+  test('transactions list with cursor pagination and filters', async () => {
+    const page1 = await call('GET', '/v1/transactions?limit=1', { token });
+    assert.equal(page1.json.data.length, 1);
+    assert.equal(page1.json.meta.pagination.hasMore, true);
+    assert.equal(page1.json.data[0].categoryId, 'salary'); // newest first
+
+    const page2 = await call('GET', `/v1/transactions?limit=1&cursor=${page1.json.meta.pagination.nextCursor}`, { token });
+    assert.equal(page2.json.data[0].counterparty, 'swiggy@ybl');
+    assert.equal(page2.json.meta.pagination.hasMore, false);
+
+    const debits = await call('GET', '/v1/transactions?direction=debit&from=2026-11-01&to=2026-12-01', { token });
+    assert.equal(debits.json.data.length, 1);
+    assert.equal(debits.json.data[0].amountPaise, 25000);
+  });
+
+  test('manual entry is idempotent with Idempotency-Key', async () => {
+    const body = { direction: 'debit', amountPaise: 12000, occurredAt: '2026-11-21T09:00:00+05:30', counterparty: 'Chai stall', categoryId: 'food', note: 'cash' };
+    const headers = { 'Idempotency-Key': 'manual-key-0001' };
+    const created = await call('POST', '/v1/transactions', { token, body, headers });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.data.source, 'manual');
+    assert.equal(created.json.data.categorySource, 'user');
+    assert.equal(created.headers.get('location'), `/v1/transactions/${created.json.data.id}`);
+
+    const replay = await call('POST', '/v1/transactions', { token, body, headers });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.json.data.id, created.json.data.id);
+
+    const conflict = await call('POST', '/v1/transactions', { token, body: { ...body, amountPaise: 99 }, headers });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.json.code, 'IDEMPOTENCY_CONFLICT');
+  });
+
+  test('category override; bank amounts are read-only', async () => {
+    const list = await call('GET', '/v1/transactions?source=sms&direction=debit', { token });
+    const id = list.json.data[0].id;
+    const patched = await call('PATCH', `/v1/transactions/${id}`, { token, body: { categoryId: 'groceries', note: 'team lunch' } });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.data.categoryId, 'groceries');
+    assert.equal(patched.json.data.categorySource, 'user');
+
+    const readOnly = await call('PATCH', `/v1/transactions/${id}`, { token, body: { amountPaise: 1 } });
+    assert.equal(readOnly.status, 422);
+  });
+
+  test('text capture goes through AI extraction and needs review', async () => {
+    const res = await call('POST', '/v1/captures/text', { token, body: { text: 'Your Swiggy order total is ₹349.50, paid via UPI' } });
+    assert.equal(res.status, 202);
+    assert.equal(res.json.data.status, 'pending');
+    await finobix.finance.runWorkerOnce();
+
+    const capture = await call('GET', `/v1/captures/${res.json.data.id}`, { token });
+    assert.equal(capture.json.data.status, 'done');
+    const tx = await call('GET', `/v1/transactions/${capture.json.data.transactionId}`, { token });
+    assert.equal(tx.json.data.amountPaise, 34950);
+    assert.equal(tx.json.data.status, 'needs_review');
+    assert.equal(tx.json.data.source, 'text');
+
+    const confirmed = await call('PATCH', `/v1/transactions/${tx.json.data.id}`, { token, body: { status: 'confirmed', amountPaise: 35000 } });
+    assert.equal(confirmed.json.data.status, 'confirmed');
+    assert.equal(confirmed.json.data.amountPaise, 35000);
+  });
+
+  test('image capture is stored and extracted', async () => {
+    const form = new FormData();
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    form.append('file', new Blob([png], { type: 'image/png' }), 'receipt.png');
+    form.append('note', 'grocery run');
+    const res = await call('POST', '/v1/captures/image', { token, form });
+    assert.equal(res.status, 202, JSON.stringify(res.json));
+
+    const img = await fetch(`${base}/v1/captures/${res.json.data.id}/image`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
+
+    await finobix.finance.runWorkerOnce();
+    const capture = await call('GET', `/v1/captures/${res.json.data.id}`, { token });
+    assert.equal(capture.json.data.status, 'done');
+    const tx = await call('GET', `/v1/transactions/${capture.json.data.transactionId}`, { token });
+    assert.equal(tx.json.data.counterparty, 'DMart');
+    assert.equal(tx.json.data.note, 'grocery run');
+
+    const pdf = new FormData();
+    pdf.append('file', new Blob([Buffer.from('%PDF-1.4')], { type: 'application/pdf' }), 'x.pdf');
+    const rejected = await call('POST', '/v1/captures/image', { token, form: pdf });
+    assert.equal(rejected.status, 415);
+  });
+
+  test('emails: bank alerts parse by rules, merchant receipts go to AI', async () => {
+    const me = await call('GET', '/v1/me', { token });
+    const result = await finobix.finance.ingestEmails(me.json.data.id, [
+      {
+        id: 'gmail-1',
+        fromEmail: 'alerts@hdfcbank.net',
+        subject: 'You have done a UPI txn',
+        text: 'Rs.499.00 has been debited from account **4321 to VPA zomato@hdfcbank ZOMATO on 21-11-26. UPI transaction reference number is 499912345678.',
+        date: at + 86_400_000,
+      },
+      { id: 'gmail-2', fromEmail: 'noreply@bigbasket.com', subject: 'Your order receipt', text: 'Order total Rs 640', date: at + 90_000_000 },
+      { id: 'gmail-3', fromEmail: 'friend@gmail.com', subject: 'Weekend plans', text: 'See you Saturday', date: at },
+    ]);
+    assert.deepEqual(result, { received: 3, transactions: 1, alreadyReceived: 0, duplicates: 0, ignored: 1, queuedForAi: 1 });
+    await finobix.finance.runWorkerOnce();
+    const review = await call('GET', '/v1/transactions?status=needs_review&source=email', { token });
+    assert.equal(review.json.data.length, 1);
+
+    const list = await call('GET', '/v1/emails', { token });
+    assert.equal(list.json.meta.counts.total, list.json.data.length);
+    const byRef = Object.fromEntries(list.json.data.map((e: { subject: string }) => [e.subject, e]));
+    assert.equal(byRef['You have done a UPI txn'].status, 'parsed');
+    assert.equal(byRef['You have done a UPI txn'].transaction.amountPaise, 49900);
+    assert.equal(byRef['Your order receipt'].status, 'ai_done');
+    assert.equal(byRef['Your order receipt'].transaction.status, 'needs_review');
+    assert.ok(!('body' in byRef['Your order receipt']));
+
+    const first = await call('GET', '/v1/emails?limit=1', { token });
+    assert.equal(first.json.meta.pagination.hasMore, true);
+    const second = await call('GET', `/v1/emails?limit=1&cursor=${encodeURIComponent(first.json.meta.pagination.nextCursor)}`, { token });
+    assert.notEqual(second.json.data[0].id, first.json.data[0].id);
+
+    const done = await call('GET', '/v1/emails?status=ai_done', { token });
+    assert.deepEqual(done.json.data.map((e: { status: string }) => e.status), ['ai_done']);
+    assert.equal((await call('GET', '/v1/emails?status=nope', { token })).status, 422);
+
+    const detail = await call('GET', `/v1/emails/${done.json.data[0].id}`, { token });
+    assert.equal(detail.json.data.body, 'Order total Rs 640');
+
+    const stranger = await register('email-stranger@example.com');
+    assert.deepEqual((await call('GET', '/v1/emails', { token: stranger })).json.data, []);
+    assert.equal((await call('GET', `/v1/emails/${done.json.data[0].id}`, { token: stranger })).status, 404);
+    assert.equal((await call('GET', '/v1/emails')).status, 401);
+  });
+
+  test('foreign payments keep their own currency and never count as rupees', async () => {
+    const usd = await register('usd@example.com');
+    const me = await call('GET', '/v1/me', { token: usd });
+    const original = extractor.result;
+    extractor.result = { ...original, amount: 26.38, currency: 'USD', merchant: 'OpenRouter', occurredOn: null };
+    const email = (id: string) => ({ id, fromEmail: 'receipts@openrouter.ai', subject: `Your receipt ${id}`, text: 'Amount paid', date: at });
+    try {
+      await finobix.finance.ingestEmails(me.json.data.id, [email('usd-1')]);
+      await finobix.finance.runWorkerOnce();
+      // Same time, different dollar amount: a different payment, not a duplicate.
+      extractor.result = { ...extractor.result, amount: 6.45 };
+      await finobix.finance.ingestEmails(me.json.data.id, [email('usd-2')]);
+      await finobix.finance.runWorkerOnce();
+      // Same amount again is a duplicate.
+      await finobix.finance.ingestEmails(me.json.data.id, [email('usd-3')]);
+      await finobix.finance.runWorkerOnce();
+      extractor.result = { ...extractor.result, currency: '??' };
+      await finobix.finance.ingestEmails(me.json.data.id, [email('usd-4')]);
+      await finobix.finance.runWorkerOnce();
+
+      const list = (await call('GET', '/v1/transactions', { token: usd })).json.data;
+      assert.deepEqual(list.map((t: { foreignAmount: { amountMinor: number } }) => t.foreignAmount.amountMinor).sort(), [2638, 645]);
+      assert.ok(list.every((t: { amountPaise: number; status: string }) => t.amountPaise === 0 && t.status === 'needs_review'));
+      const emails = (await call('GET', '/v1/emails', { token: usd })).json.data;
+      const status = (n: number) => emails.find((e: { subject: string }) => e.subject === `Your receipt usd-${n}`);
+      assert.equal(status(3).status, 'duplicate');
+      assert.equal(status(4).status, 'ignored');
+      assert.match(status(4).error, /Unknown currency/);
+
+      const [a, b] = list;
+      for (const t of [a, b]) assert.equal((await call('PATCH', `/v1/transactions/${t.id}`, { token: usd, body: { status: 'confirmed' } })).status, 200);
+      let sum = (await call('GET', '/v1/summary', { token: usd })).json.data;
+      assert.equal(sum.spentPaise, 0);
+      assert.deepEqual(sum.foreign, [{ currency: 'USD', decimals: 2, direction: 'debit', amountMinor: 3283, count: 2 }]);
+
+      // Entering the rupee amount later, even after confirming, moves it into the rupee totals.
+      const patched = await call('PATCH', `/v1/transactions/${a.id}`, { token: usd, body: { amountPaise: 230000 } });
+      assert.equal(patched.json.data.amountPaise, 230000);
+      assert.ok(patched.json.data.foreignAmount);
+      sum = (await call('GET', '/v1/summary', { token: usd })).json.data;
+      assert.equal(sum.spentPaise, 230000);
+      assert.deepEqual(sum.foreign.map((f: { count: number }) => f.count), [1]);
+    } finally {
+      extractor.result = original;
+    }
+  });
+
+  test('users cannot see each other’s data', async () => {
+    const other = await register('ravi@example.com');
+    const mine = await call('GET', '/v1/transactions?limit=1', { token });
+    const peek = await call('GET', `/v1/transactions/${mine.json.data[0].id}`, { token: other });
+    assert.equal(peek.status, 404);
+    const empty = await call('GET', '/v1/transactions', { token: other });
+    assert.deepEqual(empty.json.data, []);
+  });
+
+  test('summary totals confirmed transactions by category', async () => {
+    const res = await call('GET', '/v1/summary?from=2026-11-01&to=2026-12-01', { token });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.receivedPaise, 8500000);
+    assert.ok(res.json.data.spentPaise > 0);
+    assert.ok(res.json.data.byCategory.length >= 2);
+  });
+
+  test('logout revokes the token', async () => {
+    const login = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'correct horse battery' } });
+    const t = login.json.data.accessToken;
+    assert.equal((await call('POST', '/v1/auth/logout', { token: t })).status, 204);
+    assert.equal((await call('GET', '/v1/me', { token: t })).status, 401);
+  });
+
+  test('accounts lists distinct accounts; transactions filter by institution and account', async () => {
+    const accounts = await call('GET', '/v1/accounts', { token });
+    assert.equal(accounts.status, 200);
+    assert.deepEqual(accounts.json.data, [
+      { institution: 'HDFC', accountKind: 'bank', accountLast4: '4321' },
+      { institution: 'KOTAK', accountKind: 'bank', accountLast4: '7788' },
+    ]);
+
+    const hdfc = await call('GET', '/v1/transactions?institution=HDFC&accountLast4=4321', { token });
+    assert.equal(hdfc.status, 200);
+    assert.ok(hdfc.json.data.length >= 1);
+    assert.ok(hdfc.json.data.every((t: { institution: string; accountLast4: string }) => t.institution === 'HDFC' && t.accountLast4 === '4321'));
+
+    const kotak = await call('GET', '/v1/transactions?accountLast4=7788', { token });
+    assert.deepEqual(kotak.json.data.map((t: { categoryId: string }) => t.categoryId), ['salary']);
+
+    const none = await call('GET', '/v1/transactions?institution=SBI', { token });
+    assert.deepEqual(none.json.data, []);
+
+    const bad = await call('GET', '/v1/transactions?accountLast4=12a4', { token });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.json.errors[0].pointer, '/accountLast4');
+
+    const other = await call('POST', '/v1/auth/login', { body: { email: 'ravi@example.com', password: 'correct horse battery' } });
+    assert.deepEqual((await call('GET', '/v1/accounts', { token: other.json.data.accessToken })).json.data, []);
+  });
+
+  test('export returns the user’s data without secrets', async () => {
+    const me = await call('GET', '/v1/me', { token });
+    const userId = me.json.data.id;
+    await database.db.collection('email_accounts').insertOne({
+      _id: 'mailbox-export-test' as never,
+      userId,
+      email: 'asha@gmail.com',
+      status: 'connected',
+      credentials: { iv: 'aXY', tag: 'dGFn', ciphertext: 'c2VjcmV0LXRva2Vu' },
+      syncStatus: 'idle',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const res = await call('GET', '/v1/me/export', { token });
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts']);
+    assert.equal(res.json.data.user.email, 'asha@example.com');
+    assert.ok(res.json.data.transactions.length >= 4);
+    assert.ok(res.json.data.balances.length >= 2);
+    assert.equal(res.json.data.captures.length, 2);
+    assert.deepEqual(res.json.data.emailAccounts.map((a: { email: string }) => a.email), ['asha@gmail.com']);
+    const text = JSON.stringify(res.json);
+    for (const secret of ['passwordHash', 'scrypt$', 'credentials', 'ciphertext', 'c2VjcmV0LXRva2Vu', 'storageKey', 'captures/', 'requestHash', 'sourceRef', 'userId']) {
+      assert.ok(!text.includes(secret), `export leaks ${secret}`);
+    }
+    assert.equal((await call('GET', '/v1/me/export')).status, 401);
+  });
+
+  test('change password checks the current one and signs out other sessions', async () => {
+    const login = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'correct horse battery', client: 'android' } });
+    const phone = login.json.data.accessToken;
+
+    const wrong = await call('POST', '/v1/me/password', { token, body: { currentPassword: 'nope nope nope', newPassword: 'brand new password' } });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.json.code, 'INVALID_CREDENTIALS');
+    assert.equal((await call('GET', '/v1/me', { token: phone })).status, 200);
+
+    const short = await call('POST', '/v1/me/password', { token, body: { currentPassword: 'correct horse battery', newPassword: 'short' } });
+    assert.equal(short.status, 422);
+    assert.deepEqual(short.json.errors.map((e: { pointer: string }) => e.pointer), ['/newPassword']);
+
+    const extra = await call('POST', '/v1/me/password', { token, body: { currentPassword: 'correct horse battery', newPassword: 'brand new password', x: 1 } });
+    assert.equal(extra.status, 422);
+
+    const changed = await call('POST', '/v1/me/password', { token, body: { currentPassword: 'correct horse battery', newPassword: 'brand new password' } });
+    assert.equal(changed.status, 204);
+    assert.equal((await call('GET', '/v1/me', { token })).status, 200);
+    assert.equal((await call('GET', '/v1/me', { token: phone })).status, 401);
+
+    const old = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'correct horse battery' } });
+    assert.equal(old.status, 401);
+    const fresh = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'brand new password' } });
+    assert.equal(fresh.status, 200);
+  });
+
+  test('delete account removes every record and stored image', async () => {
+    const me = await call('GET', '/v1/me', { token });
+    const userId = me.json.data.id;
+    const ravi = (await call('POST', '/v1/auth/login', { body: { email: 'ravi@example.com', password: 'correct horse battery' } })).json.data.accessToken;
+    const imageCapture = await database.db.collection('captures').findOne({ userId, kind: 'image' });
+    assert.ok(imageCapture?.storageKey);
+    const imagePath = join(uploadDir, userId, imageCapture.storageKey);
+    await access(imagePath);
+
+    const wrong = await call('DELETE', '/v1/me', { token, body: { password: 'correct horse battery' } });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.json.code, 'INVALID_CREDENTIALS');
+    const missing = await call('DELETE', '/v1/me', { token, body: {} });
+    assert.equal(missing.status, 422);
+    assert.equal((await call('GET', '/v1/me', { token })).status, 200);
+
+    const deleted = await call('DELETE', '/v1/me', { token, body: { password: 'brand new password' } });
+    assert.equal(deleted.status, 204);
+    assert.equal(deleted.json, undefined);
+
+    assert.equal((await call('GET', '/v1/me', { token })).status, 401);
+    const login = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'brand new password' } });
+    assert.equal(login.status, 401);
+    await assert.rejects(access(imagePath));
+
+    assert.equal(await database.db.collection('users').countDocuments({ _id: userId }), 0);
+    for (const name of ['sessions', 'transactions', 'raw_messages', 'captures', 'balances', 'email_accounts']) {
+      assert.equal(await database.db.collection(name).countDocuments({ userId }), 0, `${name} still has rows`);
+    }
+
+    // Other users are untouched, and the email can be registered again.
+    assert.equal((await call('GET', '/v1/me', { token: ravi })).status, 200);
+    await register('asha@example.com');
+  });
+
+  test('AI activity: calls are recorded with input/output, images redacted, and only visible to their owner', async () => {
+    const owner = await register('ai-owner@example.com');
+    const other = await register('ai-other@example.com');
+    const ownerId = (await call('GET', '/v1/me', { token: owner })).json.data.id as string;
+
+    // A real BrainerExtractor over a fake Brainer, recording into the app's ai_calls collection.
+    const fakeBrainer = {
+      decisions: { low: async () => ({ output: { text: '{"categoryId":"food"}', decision: { categoryId: 'food' } }, model: 'test/model', provider: 'Test', usage: { inputTokens: 12, outputTokens: 3, reportedUsd: 0.0001 } }) },
+      vision: { low: async () => ({ output: { text: 'not json' }, model: 'test/vision', provider: 'Test', usage: { inputTokens: 50, outputTokens: 2 } }) },
+    } as unknown as Brainer;
+    const calls = database.db.collection('ai_calls');
+    const recorder = async (c: object) => {
+      await calls.insertOne({ ...c, _id: crypto.randomUUID(), createdAt: new Date() } as never);
+    };
+    const ai = new BrainerExtractor(fakeBrainer, recorder);
+    const cat = await ai.categorize(
+      { counterparty: 'DHONE CANTEEN', channel: 'upi', direction: 'debit', amountPaise: 4500, text: 'Rs 45 debited' },
+      { userId: ownerId, kind: 'categorize', subjectType: 'transaction', subjectId: 'tx-1' },
+    );
+    assert.equal(cat, 'food');
+    await assert.rejects(
+      ai.fromImage(Buffer.from('fake-image-bytes'), 'image/png', undefined, { userId: ownerId, kind: 'capture_image', subjectType: 'capture', subjectId: 'cap-1' }),
+    );
+
+    const list = await call('GET', '/v1/ai/calls', { token: owner });
+    assert.equal(list.status, 200);
+    assert.equal(list.json.data.length, 2);
+    assert.equal(list.json.data[0].input, undefined, 'list rows leave out the payloads');
+    const image = list.json.data.find((c: { kind: string }) => c.kind === 'capture_image');
+    assert.equal(image.status, 'error');
+    assert.equal(image.errorCode, 'INVALID_OUTPUT');
+
+    const catRow = list.json.data.find((c: { kind: string }) => c.kind === 'categorize');
+    const detail = await call('GET', `/v1/ai/calls/${catRow.id}`, { token: owner });
+    assert.equal(detail.json.data.model, 'test/model');
+    assert.equal(detail.json.data.inputTokens, 12);
+    assert.deepEqual(detail.json.data.output.decision, { categoryId: 'food' });
+    assert.match(JSON.stringify(detail.json.data.input), /DHONE CANTEEN/);
+
+    const imageDetail = await call('GET', `/v1/ai/calls/${image.id}`, { token: owner });
+    const stored = JSON.stringify(imageDetail.json.data.input);
+    assert.doesNotMatch(stored, /base64,/, 'image bytes are never stored');
+    assert.match(stored, /\[image image\/png/);
+
+    const summary = await call('GET', '/v1/ai/summary', { token: owner });
+    assert.equal(summary.json.data.calls, 2);
+    assert.equal(summary.json.data.errors, 1);
+
+    // Another user sees nothing and cannot open the owner's calls.
+    assert.deepEqual((await call('GET', '/v1/ai/calls', { token: other })).json.data, []);
+    assert.equal((await call('GET', `/v1/ai/calls/${catRow.id}`, { token: other })).status, 404);
+  });
+
+  test('AI settings: only admins edit prompts and categories; changes reach the AI and category checks', async () => {
+    const boss = await register('boss@example.com');
+    const user = await register('plain@example.com');
+    assert.equal((await call('GET', '/v1/me', { token: boss })).json.data.isAdmin, true);
+    assert.equal((await call('GET', '/v1/me', { token: user })).json.data.isAdmin, false);
+    assert.equal((await call('GET', '/v1/admin/ai-settings', { token: user })).status, 403);
+
+    const got = await call('GET', '/v1/admin/ai-settings', { token: boss });
+    assert.equal(got.status, 200);
+    const cur = got.json.data.current;
+    assert.equal(cur.version, 0);
+    assert.match(got.json.data.rendered.categorize, /food \(Food & Dining\)/);
+
+    const categories = [
+      ...cur.categories.map((c: { id: string; label: string; description: string | null; enabled: boolean }) => ({
+        id: c.id,
+        label: c.id === 'food' ? 'Eating out' : c.label,
+        description: c.id === 'food' ? 'Swiggy, Zomato, restaurants' : c.description,
+        enabled: c.id !== 'emi',
+      })),
+      { id: 'pets', label: 'Pets', description: 'Vet, pet food', enabled: true },
+    ];
+    const prompts = { extraction: cur.prompts.extraction, categorize: 'Pick the category for this Indian bank spend. Options: {{categories}}.' };
+    const saved = await call('PUT', '/v1/admin/ai-settings', { token: boss, body: { expectedVersion: 0, prompts, categories } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal(saved.json.data.version, 1);
+
+    // Stale version, removed built-in and disabled "uncategorized" are rejected.
+    assert.equal((await call('PUT', '/v1/admin/ai-settings', { token: boss, body: { expectedVersion: 0, prompts, categories } })).status, 409);
+    const noFood = categories.filter((c) => c.id !== 'food');
+    assert.equal((await call('PUT', '/v1/admin/ai-settings', { token: boss, body: { expectedVersion: 1, prompts, categories: noFood } })).status, 422);
+    assert.equal((await call('PUT', '/v1/admin/ai-settings', { token: user, body: { expectedVersion: 1, prompts, categories } })).status, 403);
+
+    // Public list: renamed, new category present, disabled one hidden.
+    const pub = (await call('GET', '/v1/categories')).json.data as { id: string; label: string }[];
+    assert.equal(pub.find((c) => c.id === 'food')?.label, 'Eating out');
+    assert.ok(pub.find((c) => c.id === 'pets'));
+    assert.equal(pub.find((c) => c.id === 'emi'), undefined);
+
+    // Custom category can be assigned; disabled one can't.
+    const body = (categoryId: string) => ({ direction: 'debit', amountPaise: 50000, occurredAt: '2026-11-20T10:00:00+05:30', categoryId });
+    assert.equal((await call('POST', '/v1/transactions', { token: user, body: body('pets') })).status, 201);
+    assert.equal((await call('POST', '/v1/transactions', { token: user, body: body('emi') })).status, 422);
+
+    // The AI receives the edited prompt with the live category list.
+    const seen: unknown[] = [];
+    const fakeBrainer = {
+      decisions: {
+        low: async (req: { input: unknown }) => {
+          seen.push(req.input);
+          return { output: { text: '{"categoryId":"pets"}', decision: { categoryId: 'pets' } }, usage: {} };
+        },
+      },
+    } as unknown as Brainer;
+    const settings = new AiSettingsService(database.db);
+    const ai = new BrainerExtractor(fakeBrainer, undefined, settings);
+    assert.equal(await ai.categorize({ counterparty: 'HEADS UP FOR TAILS', channel: 'upi', direction: 'debit', amountPaise: 90000, text: null }), 'pets');
+    const sent = JSON.stringify(seen[0]);
+    assert.match(sent, /Pick the category for this Indian bank spend/);
+    assert.match(sent, /food \(Eating out: Swiggy, Zomato, restaurants\)/);
+    assert.match(sent, /pets \(Pets: Vet, pet food\)/);
+    assert.doesNotMatch(sent, /"emi"/);
+
+    const history = await call('GET', '/v1/admin/ai-settings/history', { token: boss });
+    assert.equal(history.json.data[0].version, 1);
+    assert.equal(history.json.data[0].updatedBy, 'boss@example.com');
+  });
+
+  test('SMS from a mobile number: only strict bank alerts, held for review, never change balances', async () => {
+    const t = await register('phone-sender@example.com');
+    const at = Date.parse('2026-11-28T19:09:53+05:30');
+    const res = await call('POST', '/v1/sms/batch', {
+      token: t,
+      body: {
+        deviceId: 'dev-phone',
+        messages: [
+          { id: 'p1', address: '+919512345678', date: at, body: 'A/c X4321 debited by Rs. 11.00 for UPI payment to Tea Stall on 28-Nov-26 RRN: 371040260009. Avl Bal Rs. 999999.00 -Bank of Maharashtra' },
+          { id: 'p2', address: '+919512345678', date: at, body: 'Bhai Rs 500 bhej de, kal wapas karta hu' },
+        ],
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.data.transactions, 1);
+    assert.equal(res.json.data.ignored, 1);
+    const list = await call('GET', '/v1/transactions', { token: t });
+    assert.equal(list.json.data.length, 1);
+    assert.equal(list.json.data[0].status, 'needs_review');
+    assert.equal(list.json.data[0].institution, 'BOM');
+    assert.deepEqual((await call('GET', '/v1/balances', { token: t })).json.data, [], 'a spoofable sender must not set a balance');
+  });
+});

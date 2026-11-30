@@ -1,0 +1,12 @@
+name: demo-fold-money
+urls:
+  - https://demo.fold.money/
+mode: reference            # authorized | reference
+permission: "None (third-party site; user selected reference mode on 2026-11-30)"
+allowed_origins:
+  - https://demo.fold.money
+routes_in_scope: all       # all four tabs/pages of demo.fold.money
+auth: none                 # none | test-account
+stack: default             # Next.js, React, TypeScript, Tailwind CSS
+dev_port: 3001
+max_requests_per_minute: 30

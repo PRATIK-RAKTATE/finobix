@@ -1,0 +1,31 @@
+{
+  "name": "@finobix/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5173",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@finobix/constants": "workspace:*",
+    "@finobix/contracts": "workspace:*",
+    "@tanstack/react-query": "^5.108.4",
+    "lucide-react": "^1.82.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-router": "^8.5.3",
+    "recharts": "^3.11.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "~19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.0"
+  }
+}

@@ -1,0 +1,101 @@
+import { z } from 'zod';
+
+const optional = z
+  .string()
+  .optional()
+  .transform((v) => (v === undefined || v.trim() === '' ? undefined : v.trim()));
+
+const schema = z.object({
+  NODE_ENV: optional,
+  HOST: optional,
+  PORT: optional,
+  /** Finobix's own database. Falls back to the Brainer connection string. */
+  MONGODB_URI: optional,
+  MONGODB_DATABASE: optional,
+  BRAINER_MONGODB_URI: optional,
+  BRAINER_MODE: optional,
+  /** Origins allowed to call the API from a browser (comma separated), e.g. the web dashboard. */
+  WEB_APP_ORIGINS: optional,
+  /** Where the Gmail OAuth callback sends the browser afterwards. */
+  WEB_APP_URL: optional,
+  /** Encrypts Gmail OAuth tokens at rest. Falls back to BRAINER_PAYLOAD_SECRET. */
+  EMAIL_ENCRYPTION_SECRET: optional,
+  BRAINER_PAYLOAD_SECRET: optional,
+  /** HTTP Basic password for the Brainer console at /internal/brainer. */
+  ADMIN_PASSWORD: optional,
+  /** Comma-separated emails of Finobix admins (can edit AI prompts and categories). */
+  ADMIN_EMAILS: optional,
+  /** Local folder for uploads when R2 is not configured (development only). */
+  LOCAL_STORAGE_DIR: optional,
+  SESSION_TTL_DAYS: optional,
+  WORKERS_ENABLED: optional,
+  /** Per-user upload quotas (requests per minute). */
+  RATE_LIMIT_SMS_BATCH_PER_MIN: optional,
+  RATE_LIMIT_CAPTURES_PER_MIN: optional,
+  RATE_LIMIT_MANUAL_PER_MIN: optional,
+});
+
+/** Per-user, per-minute request limits on the upload endpoints. */
+export interface RateLimits {
+  smsBatchPerMin: number;
+  capturesPerMin: number;
+  manualPerMin: number;
+}
+
+export const DEFAULT_RATE_LIMITS: RateLimits = { smsBatchPerMin: 60, capturesPerMin: 30, manualPerMin: 120 };
+
+function positiveInt(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive integer`);
+  return n;
+}
+
+export interface Config {
+  production: boolean;
+  host: string;
+  port: number;
+  mongoUri: string;
+  mongoDatabase: string;
+  webAppOrigins: string[];
+  webAppUrl: string;
+  encryptionSecret: string;
+  adminPassword: string | undefined;
+  /** Lower-cased emails of Finobix admins. */
+  adminEmails: string[];
+  localStorageDir: string;
+  sessionTtlMs: number;
+  workersEnabled: boolean;
+  rateLimits: RateLimits;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const e = schema.parse(env);
+  const production = e.NODE_ENV === 'production';
+  const mongoUri = e.MONGODB_URI ?? e.BRAINER_MONGODB_URI;
+  if (!mongoUri) throw new Error('Set MONGODB_URI (see .env.example)');
+
+  const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
+  if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
+
+  return {
+    production,
+    host: e.HOST ?? '127.0.0.1',
+    port: Number(e.PORT ?? 4000),
+    mongoUri,
+    mongoDatabase: e.MONGODB_DATABASE ?? 'finobix',
+    webAppOrigins: (e.WEB_APP_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    webAppUrl: e.WEB_APP_URL ?? 'http://localhost:5173',
+    encryptionSecret,
+    adminPassword: e.ADMIN_PASSWORD,
+    adminEmails: (e.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    localStorageDir: e.LOCAL_STORAGE_DIR ?? '.data/uploads',
+    sessionTtlMs: Number(e.SESSION_TTL_DAYS ?? 90) * 86_400_000,
+    workersEnabled: e.WORKERS_ENABLED !== 'false',
+    rateLimits: {
+      smsBatchPerMin: positiveInt(e.RATE_LIMIT_SMS_BATCH_PER_MIN, DEFAULT_RATE_LIMITS.smsBatchPerMin, 'RATE_LIMIT_SMS_BATCH_PER_MIN'),
+      capturesPerMin: positiveInt(e.RATE_LIMIT_CAPTURES_PER_MIN, DEFAULT_RATE_LIMITS.capturesPerMin, 'RATE_LIMIT_CAPTURES_PER_MIN'),
+      manualPerMin: positiveInt(e.RATE_LIMIT_MANUAL_PER_MIN, DEFAULT_RATE_LIMITS.manualPerMin, 'RATE_LIMIT_MANUAL_PER_MIN'),
+    },
+  };
+}

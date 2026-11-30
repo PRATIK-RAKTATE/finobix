@@ -1,0 +1,171 @@
+import type { Collection, Db } from 'mongodb';
+import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
+
+/** An amount paid in another currency, as integer minor units (USD 6.45 = 645, decimals 2). Never converted. */
+export interface ForeignAmount {
+  currency: string;
+  amountMinor: number;
+  decimals: number;
+}
+
+/** A stored transaction. Amounts are integer paise. */
+export interface TransactionDoc {
+  _id: string;
+  userId: string;
+  source: TransactionSource;
+  /** Unique per user + source: SMS "<deviceId>:<smsId>", Gmail message id, capture id, idempotency key. */
+  sourceRef: string;
+  direction: TransactionDirection;
+  amountPaise: number;
+  currency: 'INR';
+  /** Set for foreign payments. `amountPaise` stays 0 until the user enters the rupee amount. */
+  foreignAmount?: ForeignAmount | null;
+  occurredAt: Date;
+  institution: string | null;
+  accountKind: AccountKind;
+  accountLast4: string | null;
+  channel: PaymentChannel;
+  counterparty: string | null;
+  reference: string | null;
+  balancePaise: number | null;
+  categoryId: string;
+  /** Who chose the category. User choices are never overwritten. */
+  categorySource: 'rule' | 'ai' | 'user';
+  /** AI-extracted records (images, free text) wait for the user to confirm. */
+  status: 'confirmed' | 'needs_review';
+  note: string | null;
+  rawMessageId: string | null;
+  captureId: string | null;
+  /** Fingerprint of the request body, for idempotent manual creates. */
+  requestHash: string | null;
+  aiCategorizedAt: Date | null;
+  deletedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** A bank SMS or financial email as received, kept so it can be re-parsed later. */
+export interface RawMessageDoc {
+  _id: string;
+  userId: string;
+  source: 'sms' | 'email';
+  sourceRef: string;
+  deviceId: string | null;
+  sender: string;
+  subject: string | null;
+  body: string;
+  receivedAt: Date;
+  /**
+   * parsed: rules produced a transaction / balance. duplicate: same spend already stored.
+   * ignored: not a transaction. pending_ai: rules failed, waiting for AI extraction.
+   */
+  status: 'parsed' | 'duplicate' | 'ignored' | 'pending_ai' | 'ai_done' | 'failed';
+  transactionId: string | null;
+  attempts: number;
+  claimUntil: Date | null;
+  error: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Something the user dropped into the app: a receipt image or pasted text. */
+export interface CaptureDoc {
+  _id: string;
+  userId: string;
+  kind: 'image' | 'text';
+  status: 'pending' | 'processing' | 'done' | 'no_transaction' | 'failed';
+  text: string | null;
+  storageKey: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  note: string | null;
+  requestHash: string | null;
+  idempotencyKey: string | null;
+  attempts: number;
+  claimUntil: Date | null;
+  error: string | null;
+  transactionId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface BalanceDoc {
+  _id: string;
+  userId: string;
+  institution: string;
+  accountKind: AccountKind;
+  accountLast4: string | null;
+  balancePaise: number;
+  reportedAt: Date;
+  source: TransactionSource;
+  sourceRef: string;
+}
+
+export type AiCallKind = 'capture_text' | 'capture_image' | 'sms' | 'email' | 'categorize';
+
+/**
+ * One AI call made for a user, for the "AI activity" view. Brainer keeps its own
+ * global log; this one is per user so a user only ever sees their own calls.
+ * Image bytes are never stored here (replaced by a placeholder).
+ */
+export interface AiCallDoc {
+  _id: string;
+  userId: string;
+  /** Brainer request id, to find the same call in the Brainer console. */
+  requestId: string;
+  kind: AiCallKind;
+  subjectType: 'capture' | 'raw_message' | 'transaction';
+  subjectId: string;
+  capability: 'decisions' | 'vision';
+  tier: 'low';
+  status: 'success' | 'error';
+  errorCode: string | null;
+  errorMessage: string | null;
+  model: string | null;
+  provider: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  latencyMs: number;
+  /** What was sent to the model (messages + response schema). */
+  input: unknown;
+  /** What came back: the model's text and the parsed decision. */
+  output: unknown;
+  createdAt: Date;
+}
+
+export interface FinanceCollections {
+  transactions: Collection<TransactionDoc>;
+  rawMessages: Collection<RawMessageDoc>;
+  captures: Collection<CaptureDoc>;
+  balances: Collection<BalanceDoc>;
+  aiCalls: Collection<AiCallDoc>;
+}
+
+export async function financeCollections(db: Db): Promise<FinanceCollections> {
+  const c: FinanceCollections = {
+    transactions: db.collection('transactions'),
+    rawMessages: db.collection('raw_messages'),
+    captures: db.collection('captures'),
+    balances: db.collection('balances'),
+    aiCalls: db.collection('ai_calls'),
+  };
+  await Promise.all([
+    c.transactions.createIndex({ userId: 1, source: 1, sourceRef: 1 }, { unique: true }),
+    c.transactions.createIndex({ userId: 1, deletedAt: 1, occurredAt: -1, _id: -1 }),
+    c.transactions.createIndex({ userId: 1, reference: 1 }, { partialFilterExpression: { reference: { $type: 'string' } } }),
+    c.transactions.createIndex({ categoryId: 1, categorySource: 1, aiCategorizedAt: 1 }),
+    c.aiCalls.createIndex({ userId: 1, createdAt: -1, _id: -1 }),
+    // AI inputs contain message text; keep the activity log for 90 days.
+    c.aiCalls.createIndex({ createdAt: 1 }, { expireAfterSeconds: 90 * 86_400 }),
+    c.rawMessages.createIndex({ userId: 1, source: 1, sourceRef: 1 }, { unique: true }),
+    c.rawMessages.createIndex({ status: 1, claimUntil: 1 }),
+    c.rawMessages.createIndex({ userId: 1, source: 1, receivedAt: -1, _id: -1 }),
+    c.captures.createIndex({ userId: 1, createdAt: -1 }),
+    c.captures.createIndex({ userId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }),
+    c.captures.createIndex({ status: 1, claimUntil: 1 }),
+    c.balances.createIndex({ userId: 1, source: 1, sourceRef: 1 }, { unique: true }),
+    c.balances.createIndex({ userId: 1, institution: 1, accountLast4: 1, reportedAt: -1 }),
+  ]);
+  return c;
+}

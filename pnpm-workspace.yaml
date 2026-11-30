@@ -1,0 +1,13 @@
+packages:
+  - apps/*
+  - packages/*
+  # r2store is a self-contained package copied from the amailer starter.
+  - apps/server/src/r2store
+
+# React Native / Gradle autolinking expect a flat node_modules layout.
+nodeLinker: hoisted
+
+# Packages allowed to run install scripts (pnpm blocks them by default).
+allowBuilds:
+  esbuild: true
+  protobufjs: true

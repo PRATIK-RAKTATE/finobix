@@ -1,0 +1,163 @@
+import { randomUUID } from 'node:crypto';
+import express, { type RequestHandler, type Router } from 'express';
+import type { Db } from 'mongodb';
+import { z } from 'zod';
+import { logger } from '../brainer/observe.js';
+import { ApiError, ok, parse } from '../shared/http.js';
+import type { UserDataProvider } from '../shared/user-data.js';
+import { emailAccounts, type EmailAccount } from './models.js';
+import { CryptoService } from './services/crypto.service.js';
+import { GmailAuthError, GmailService, type OAuthCredentials } from './services/gmail.service.js';
+import { EmailSyncService, type EmailSink } from './services/sync.service.js';
+
+const SYNC_INTERVAL_MS = 2 * 60_000;
+
+export interface EmailModule {
+  /** Authenticated routes; mount at /v1/email. */
+  router: Router;
+  /** Public OAuth callback route (Google redirects the browser here). */
+  callbackRouter: Router;
+  /** Export / deletion of the user's connected mailboxes (tokens are revoked on delete). */
+  userData: UserDataProvider;
+  startWorkers(): void;
+  close(): Promise<void>;
+}
+
+function accountToApi(a: EmailAccount, syncing: boolean) {
+  return {
+    id: a._id,
+    email: a.email,
+    displayName: a.displayName ?? null,
+    status: a.status,
+    syncStatus: syncing ? 'syncing' : a.syncStatus,
+    lastSyncedAt: a.lastSyncedAt ? new Date(a.lastSyncedAt).toISOString() : null,
+    lastSyncError: a.lastSyncError ?? null,
+    lastSyncResult: a.lastSyncResult ?? null,
+    createdAt: new Date(a.createdAt).toISOString(),
+  };
+}
+
+/**
+ * Gmail connection for the web dashboard (SOW: email reading is web-only).
+ * Reused from amailer: OAuth flow, encrypted token storage, token refresh,
+ * Gmail parsing and the 2-minute sync worker. Removed: compose, drafts,
+ * labels, projects and the AI assistant.
+ */
+export async function createEmailModule(options: {
+  db: Db;
+  env: NodeJS.ProcessEnv;
+  encryptionSecret: string;
+  webAppUrl: string;
+  requireUser: RequestHandler;
+  sink: EmailSink;
+}): Promise<EmailModule> {
+  const accounts = await emailAccounts(options.db);
+  const crypto = new CryptoService(options.encryptionSecret);
+  const gmail = new GmailService(accounts, crypto, options.env);
+  const sync = new EmailSyncService(accounts, gmail, options.sink);
+
+  const returnUrl = (path: string, params: Record<string, string>) => {
+    const url = new URL(path, options.webAppUrl);
+    if (url.origin !== new URL(options.webAppUrl).origin) throw new Error('Invalid return path');
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return url.toString();
+  };
+
+  const router = express.Router();
+  router.use(options.requireUser);
+  const userId = (res: express.Response) => res.locals.user!.id;
+
+  router.get('/accounts', async (_req, res) => {
+    const list = await accounts.find({ userId: userId(res) }, { projection: { credentials: 0 } }).sort({ createdAt: 1 }).toArray();
+    ok(res, list.map((a) => accountToApi(a, sync.isSyncing(a._id))));
+  });
+
+  router.post('/accounts/oauth-url', express.json({ limit: '8kb' }), (req, res) => {
+    const body = parse(z.object({ returnTo: z.string().regex(/^\/[A-Za-z0-9/_-]*$/).default('/settings') }).strict(), req.body ?? {});
+    if (!gmail.getOAuthConfig()) throw new ApiError('EMAIL_NOT_CONFIGURED');
+    const redirectUri = `${req.protocol}://${req.get('host')}/v1/email/oauth/callback`;
+    ok(res, { url: gmail.buildAuthUrl(userId(res), redirectUri, body.returnTo) });
+  });
+
+  router.post('/accounts/:id/sync', async (req, res) => {
+    const account = await accounts.findOne({ _id: req.params.id, userId: userId(res) });
+    if (!account) throw new ApiError('RESOURCE_NOT_FOUND', 'Mailbox not found.');
+    if (sync.isSyncing(account._id)) throw new ApiError('RESOURCE_CONFLICT', 'A sync is already running for this mailbox.');
+    void sync.syncAccount(account._id).catch(() => undefined);
+    res.status(202);
+    ok(res, accountToApi(account, true), undefined, 202);
+  });
+
+  router.delete('/accounts/:id', async (req, res) => {
+    const account = await accounts.findOne({ _id: req.params.id, userId: userId(res) });
+    if (!account) throw new ApiError('RESOURCE_NOT_FOUND', 'Mailbox not found.');
+    await gmail.revokeAccountToken(account);
+    await accounts.deleteOne({ _id: account._id });
+    res.status(204).end();
+  });
+
+  // Google redirects the browser here; it carries no bearer token, so identity comes from the signed state.
+  const callbackRouter = express.Router();
+  callbackRouter.get('/email/oauth/callback', async (req, res) => {
+    const q = z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }).safeParse(req.query);
+    let returnTo = '/settings';
+    try {
+      if (!q.success || !q.data.state) throw new GmailAuthError('Missing OAuth state');
+      const state = crypto.verifyState<{ userId: string; redirectUri: string; returnTo: string }>(q.data.state);
+      returnTo = state.returnTo;
+      if (q.data.error || !q.data.code) throw new GmailAuthError(q.data.error ?? 'Missing authorization code');
+      const { credentials, email, displayName } = await gmail.exchangeCode(q.data.code, state.redirectUri);
+      if (!credentials.scope?.includes('gmail.readonly')) throw new GmailAuthError('Gmail read access was not granted');
+      const now = Date.now();
+      const encrypted = crypto.encryptJson<OAuthCredentials>(credentials);
+      const result = await accounts.findOneAndUpdate(
+        { userId: state.userId, email },
+        {
+          $set: { credentials: encrypted, status: 'connected', displayName, updatedAt: now },
+          $setOnInsert: { _id: randomUUID(), userId: state.userId, email, syncStatus: 'idle', createdAt: now },
+        },
+        { upsert: true, returnDocument: 'after' },
+      );
+      if (result) void sync.syncAccount(result._id).catch(() => undefined);
+      res.redirect(303, returnUrl(returnTo, { gmail: 'connected' }));
+    } catch (error) {
+      logger.warn({ event: 'gmail_oauth_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' });
+      res.redirect(303, returnUrl(returnTo, { gmail: 'error' }));
+    }
+  });
+
+  const userData: UserDataProvider = {
+    async export(userId) {
+      const list = await accounts.find({ userId }, { projection: { credentials: 0 } }).sort({ createdAt: 1 }).toArray();
+      return { emailAccounts: list.map((a) => accountToApi(a, sync.isSyncing(a._id))) };
+    },
+    async delete(userId) {
+      // Same as disconnect: revoke at Google (best-effort), then forget the mailbox.
+      for (const account of await accounts.find({ userId }).toArray()) {
+        await gmail.revokeAccountToken(account);
+        await accounts.deleteOne({ _id: account._id });
+      }
+    },
+  };
+
+  let timer: NodeJS.Timeout | undefined;
+  let running: Promise<void> | undefined;
+  return {
+    router,
+    callbackRouter,
+    userData,
+    startWorkers() {
+      if (timer) return;
+      timer = setInterval(() => {
+        running ??= sync.syncAll().finally(() => {
+          running = undefined;
+        });
+      }, SYNC_INTERVAL_MS);
+      timer.unref();
+    },
+    async close() {
+      if (timer) clearInterval(timer);
+      await running;
+    },
+  };
+}
