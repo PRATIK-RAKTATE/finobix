@@ -10,6 +10,9 @@ const LOOKBACK_DAYS = 180;
 /** Inbox page size when reading oldest first. Must be < the native limit. */
 const PAGE_SIZE = 1000;
 
+/** The server processes SMS sequentially. Keep batches small enough for the request timeout. */
+const SMS_BATCH_SIZE = 25;
+
 /**
  * Next page of inbox messages strictly after `since`, oldest first. When the
  * page is full, messages sharing the last timestamp are held back to the next
@@ -134,8 +137,9 @@ export function useCloud() {
         const toSend = messages.filter((m) => shouldIngestSms(m));
         const filtered = messages.length - toSend.length;
 
-        for (let i = 0; i < toSend.length; i += api.SMS_BATCH_LIMIT) {
-          const batch = toSend.slice(i, i + api.SMS_BATCH_LIMIT);
+        for (let i = 0; i < toSend.length; i += SMS_BATCH_SIZE) {
+          const end = i + SMS_BATCH_SIZE;
+          const batch = toSend.slice(i, end);
           let result: api.IngestResult;
           try {
             result = await api.uploadSmsBatch(session.accessToken, state.deviceId, batch);
@@ -162,7 +166,9 @@ export function useCloud() {
             lastBatch: { ...result, at },
             lastError: null,
           };
-          await store.setWatermark(batch[batch.length - 1].date);
+          const lastDate = batch[batch.length - 1].date;
+          // Inbox reads resume strictly after the watermark, so finish uploading every SMS at this timestamp first.
+          if (toSend[end]?.date !== lastDate) await store.setWatermark(lastDate);
           await saveStats(stats);
           pending = Math.max(0, pending - batch.length);
           setState((s) => ({ ...s, pending }));

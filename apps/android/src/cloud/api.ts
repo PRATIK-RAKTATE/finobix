@@ -9,9 +9,6 @@ import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSour
  */
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
 
-/** The server accepts at most 500 messages per /v1/sms/batch call. */
-export const SMS_BATCH_LIMIT = 500;
-
 const TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 90_000;
 
