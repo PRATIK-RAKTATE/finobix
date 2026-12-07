@@ -95,7 +95,7 @@ export function cors(origins: string[]): RequestHandler {
       res.set({
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key, X-Request-ID',
-        'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': 'X-Request-ID, Location',
         'Access-Control-Max-Age': '600',
         Vary: 'Origin',
@@ -151,10 +151,12 @@ export function notFoundHandler(): RequestHandler {
 }
 
 export function errorHandler(): ErrorRequestHandler {
-  return (err, req, res, _next) => {
+  return (err, req, res, next) => {
+    if (res.headersSent) return next(err);
     let error: ApiError;
     if (err instanceof ApiError) error = err;
     else if (err?.type === 'entity.too.large' || err?.code === 'LIMIT_FILE_SIZE') error = new ApiError('PAYLOAD_TOO_LARGE');
+    else if (typeof err?.code === 'string' && err?.name === 'MulterError') error = new ApiError('VALIDATION_ERROR', 'Invalid multipart upload.');
     else if (err?.type === 'entity.parse.failed') error = new ApiError('INVALID_REQUEST', 'Request body is not valid JSON.');
     else {
       error = new ApiError('INTERNAL_SERVER_ERROR', 'The request could not be completed.');

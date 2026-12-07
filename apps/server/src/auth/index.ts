@@ -11,6 +11,7 @@ export interface User {
   email: string;
   name: string | null;
   passwordHash: string;
+  deletingAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -105,7 +106,9 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
     const session = await sessions.findOne({ _id: id, expiresAt: { $gt: now } });
     if (!session) return next(new ApiError('AUTHENTICATION_REQUIRED', 'Session expired or invalid. Log in again.'));
     const user = await users.findOne({ _id: session.userId }, { projection: { passwordHash: 0 } });
-    if (!user) return next(new ApiError('AUTHENTICATION_REQUIRED'));
+    if (!user || (user.deletingAt && !(req.method === 'DELETE' && req.path === '/me'))) {
+      return next(new ApiError('AUTHENTICATION_REQUIRED'));
+    }
     // Sliding expiry, written at most once an hour.
     if (now.getTime() - session.lastUsedAt.getTime() > 3_600_000) {
       await sessions.updateOne({ _id: id }, { $set: { lastUsedAt: now, expiresAt: new Date(now.getTime() + options.sessionTtlMs) } });
@@ -158,7 +161,7 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
     const body = parse(loginBody, req.body);
     const user = await users.findOne({ email: body.email });
     const valid = await verifyPassword(body.password, user?.passwordHash ?? DUMMY_HASH);
-    if (!user || !valid) throw new ApiError('INVALID_CREDENTIALS');
+    if (!user || !valid || user.deletingAt) throw new ApiError('INVALID_CREDENTIALS');
     const session = await issueSession(user._id, body.client, body.deviceName ?? null);
     ok(res, { user: publicUser(user, adminEmails), ...session });
   });
@@ -206,6 +209,7 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
   router.delete('/me', requireUser, passwordLimiter, json, async (req, res) => {
     const body = parse(deleteAccountBody, req.body);
     const user = await userWithPassword(res.locals.user!.id, body.password);
+    await users.updateOne({ _id: user._id }, { $set: { deletingAt: new Date() } });
     // Stop other devices from uploading while we delete. The current session stays
     // until the end, so a failed deletion can simply be retried.
     await sessions.deleteMany({ userId: user._id, _id: { $ne: res.locals.sessionId! } });

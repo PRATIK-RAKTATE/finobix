@@ -133,9 +133,10 @@ function collectParts(part: GmailPart | undefined, state: { text: string[]; html
   const filename = part.filename?.trim() ?? '';
   const attachmentId = part.body?.attachmentId;
 
-  if (attachmentId && (filename || !mime.startsWith('text/'))) {
+  const inlineFile = filename && part.partId && part.body?.data ? `inline:${part.partId}` : undefined;
+  if ((attachmentId || inlineFile) && (filename || !mime.startsWith('text/'))) {
     state.attachments.push({
-      gmailAttachmentId: attachmentId,
+      gmailAttachmentId: (attachmentId || inlineFile)!,
       filename: filename || 'attachment',
       mimeType: part.mimeType || 'application/octet-stream',
       size: part.body?.size ?? 0,
@@ -444,16 +445,7 @@ export class GmailService {
     do {
       const batch = Math.min(500, maxTotal - ids.length);
       if (batch <= 0) break;
-      const params = new URLSearchParams({
-        maxResults: String(batch),
-        includeSpamTrash: 'false',
-      });
-      if (options.query) params.set('q', options.query);
-      if (pageToken) params.set('pageToken', pageToken);
-      const page = await this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string }>(
-        account,
-        `/messages?${params.toString()}`
-      );
+      const page = await this.listMessagePage(account, options.query, batch, pageToken);
       for (const item of page.messages ?? []) ids.push(item.id);
       pageToken = page.nextPageToken;
     } while (pageToken && ids.length < maxTotal);
@@ -464,6 +456,40 @@ export class GmailService {
   async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
     const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`);
     return parseGmailMessage(raw);
+  }
+
+  private listMessagePage(account: EmailAccount, query: string | undefined, batch: number, pageToken?: string) {
+    const params = new URLSearchParams({ maxResults: String(batch), includeSpamTrash: 'false' });
+    if (query) params.set('q', query);
+    if (pageToken) params.set('pageToken', pageToken);
+    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string }>(account, `/messages?${params}`);
+  }
+
+  async *searchRemoteMessageIds(account: EmailAccount, query: string): AsyncGenerator<string> {
+    let pageToken: string | undefined;
+    do {
+      if (!(await this.accounts.findOne({ userId: account.userId, _id: account._id, status: { $ne: 'disconnected' } }, { projection: { _id: 1 } }))) return;
+      const page = await this.listMessagePage(account, query, 500, pageToken);
+      for (const item of page.messages ?? []) yield item.id;
+      if (pageToken && pageToken === page.nextPageToken) throw new Error('Gmail returned a repeated page token');
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+  }
+
+  async getAttachmentBytes(account: EmailAccount, messageId: string, attachmentId: string): Promise<Buffer> {
+    if (attachmentId.startsWith('inline:')) {
+      const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(messageId)}?format=full`);
+      const partId = attachmentId.slice('inline:'.length);
+      const parts = raw.payload ? [raw.payload] : [];
+      for (const part of parts) {
+        if (part.partId === partId && part.filename) return decodeBase64Url(part.body?.data);
+        parts.push(...(part.parts ?? []));
+      }
+      return Buffer.alloc(0);
+    }
+    const path = `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+    const attachment = await this.gmailRequest<{ data?: string }>(account, path);
+    return decodeBase64Url(attachment.data);
   }
 
 }

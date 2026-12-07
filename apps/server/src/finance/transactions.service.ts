@@ -1,3 +1,5 @@
+import { INSTITUTIONS } from '@finobix/constants';
+import { dedupeTransactions } from '@finobix/parsers';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import type { AccountBalance, AccountKind, Transaction } from '@finobix/contracts';
@@ -5,6 +7,11 @@ import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
 import type { BalanceDoc, FinanceCollections, TransactionDoc } from './models.js';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+
+export function institutionKey(value: string): string {
+  const normalized = value.trim().toUpperCase();
+  return INSTITUTIONS.find(({ code, name }) => code === normalized || name.toUpperCase() === normalized)?.code ?? normalized;
+}
 
 export function requestHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
@@ -121,6 +128,27 @@ export class TransactionsService {
     };
     if (tx.accountLast4) filter.accountLast4 = { $in: [tx.accountLast4, null] };
     return this.c.transactions.findOne(filter);
+  }
+
+  /** Statement rows carry a date rather than a timestamp, so require a matching account or reference. */
+  async findStatementDuplicate(userId: string, tx: NewTransaction): Promise<TransactionDoc | null> {
+    if (tx.reference) {
+      const exact = await this.c.transactions.findOne({ userId, deletedAt: null, direction: tx.direction, reference: tx.reference });
+      if (exact) return exact;
+    }
+    if (!tx.accountLast4 || !tx.institution) return null;
+    const candidates = await this.c.transactions.find({
+      userId, deletedAt: null, source: { $in: ['sms', 'email', 'manual'] },
+      amountPaise: tx.amountPaise, direction: tx.direction, accountLast4: tx.accountLast4,
+      occurredAt: { $gte: tx.occurredAt, $lt: new Date(tx.occurredAt.getTime() + 86_400_000) },
+      ...(tx.balancePaise === null ? {} : { balancePaise: { $in: [tx.balancePaise, null] } }),
+    }).toArray();
+    const institution = institutionKey(tx.institution);
+    const day = tx.occurredAt.toISOString();
+    // A statement row supplies the date without a time. Compare both records at that date.
+    return candidates.find(candidate => candidate.institution && institutionKey(candidate.institution) === institution
+      && (!tx.reference || !candidate.reference || tx.reference === candidate.reference)
+      && dedupeTransactions([{ ...candidate, occurredAt: day }, { ...tx, occurredAt: day }]).length === 1) ?? null;
   }
 
   /**

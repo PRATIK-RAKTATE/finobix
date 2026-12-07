@@ -175,6 +175,20 @@ Also: a capture with `status: 'no_transaction'` can now carry an `error` (unknow
 - `GET /v1/summary` adds `foreign: [{ currency, decimals, direction, amountMinor, count }]`: confirmed foreign payments without a rupee amount. They are in no rupee total. Show them separately ("+ $32.83 in foreign payments").
 - `Email.transaction` (6c) has the same field. CSV export: add a "Foreign amount" column and leave INR blank.
 
+## 6e. ITR documents and statement reconciliation
+
+The internal ITR API is enabled with `ITR_ENABLED=true`. The web app can request `GET /v1/itr/consent` to discover availability and display the Gmail and retention notice before a scan. Keep the existing Finobix theme and use shared schemas from `@finobix/contracts`. [ITR OpenAPI](docs/api/itr.openapi.yaml)
+
+- Add **ITR** navigation with **Bills**, **Statements** and **Settings** tabs. Let the user choose a financial year and optionally select connected mailboxes. Starting a scan requires `consent: true`.
+- Poll `GET /v1/itr/scan/status?fy=…` for counts, progress, ETA and cost. Offer Scan FY, Pause, Resume, Stop and Retry according to run state.
+- Page bills with `meta.pagination.nextCursor`. Filters cover status, section and duplicates. The bill drawer shows the source file, effective fields, extracted quotes, validation reasons and payment links. Allow field edits and Approve, Reject, Unlock and Re-extract. Suggested ITR sections should say **Confirm with your CA**.
+- Show the section totals from the scan status response. Download the ZIP from `GET /v1/itr/export?fy=…` with a bearer token. The ZIP contains approved originals, the ledger and summary, plus a CSV identifying documents still awaiting review.
+- Statements support multipart upload with `file` and `fy`, import from an email bill, row context and editable column mapping. Present balance check results, locked PDF and mapping states, and actions for match review and explicit row import into Finobix.
+- The transaction detail response includes `bill` when ITR is enabled. Use its status and linked bill IDs for the drawer label and link. Use `/v1/itr/transactions/{source}/{id}` for review and Find in email.
+- All INR amounts are paise. Show foreign values as returned in `foreignAmount` with the precision in `decimals`.
+- Matching runs by itself when a scan completes and when a statement finishes parsing. Offer **Match again** (`POST /v1/itr/reconcile`) for after bill edits.
+- Bill edit, approve and reject and the ZIP export work while a scan runs. A bill edit that returns `409` means the bill changed since it was loaded: reload it and let the user retry. Other actions can take up to about 20 s during a scan while the current document finishes, so show a pending state. A `409` after that means "try again shortly".
+
 ## 7. Requests to the backend (UI agent: add here)
 
 <!-- Format: METHOD /path — body — response — why the UI needs it -->

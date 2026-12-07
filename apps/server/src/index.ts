@@ -16,12 +16,14 @@ try {
   const management = await createBrainerManagement({ env: process.env });
   try {
     const blobs = createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir });
+    const itrBlobs = blobs.kind === 'r2' ? createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir, caller: 'itr' }) : blobs;
     const finobix = await createApp({
       config,
       env: process.env,
       database,
       brainer: management.brainer,
       blobs,
+      itrBlobs,
       brainerConsole: management.app,
     });
 

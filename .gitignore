@@ -52,6 +52,7 @@ local.properties
 # ── Server (apps/server) ────────────────────────────────────
 # Local uploads when R2 isn't configured.
 .data/
+/mail-itr/
 
 # ── Logs ─────────────────────────────────────────────────────
 *.log

@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createStorageModule } from '#r2store';
 import { logger } from '../brainer/observe.js';
@@ -40,11 +41,11 @@ class R2BlobStore implements BlobStore {
   readonly kind = 'r2' as const;
   private readonly storage;
 
-  constructor(env: NodeJS.ProcessEnv) {
+  constructor(env: NodeJS.ProcessEnv, caller: 'finance' | 'itr') {
     this.storage = createStorageModule({
       env,
-      grants: { finance: { files: ['upload', 'get', 'head', 'delete'] } },
-    }).finance.files;
+      grants: { [caller]: { files: ['upload', 'get', 'head', 'delete'] } },
+    })[caller].files;
   }
 
   async put(userId: string, key: string, body: Buffer, contentType: string) {
@@ -72,15 +73,22 @@ class LocalBlobStore implements BlobStore {
   }
 
   private path(userId: string, key: string) {
-    const target = resolve(this.root, userId, key);
-    if (!target.startsWith(this.root + sep) || !/^[A-Za-z0-9_-]+$/.test(userId)) throw new Error('Invalid storage key');
+    const tenantRoot = resolve(this.root, userId);
+    const target = resolve(tenantRoot, key);
+    if (!target.startsWith(tenantRoot + sep) || !/^[A-Za-z0-9_-]+$/.test(userId)) throw new Error('Invalid storage key');
     return target;
   }
 
   async put(userId: string, key: string, body: Buffer) {
     const target = this.path(userId, key);
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, body, { flag: 'wx' });
+    const temp = target + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(temp, body, { flag: 'wx', mode: 0o600 });
+      await link(temp, target);
+    } finally {
+      await rm(temp, { force: true });
+    }
   }
 
   get(userId: string, key: string) {
@@ -92,9 +100,20 @@ class LocalBlobStore implements BlobStore {
   }
 }
 
-export function createBlobStore(env: NodeJS.ProcessEnv, options: { production: boolean; localDir: string }): BlobStore {
+/** Stores an immutable object. Retries of a content-addressed write reuse its bytes. */
+export async function putImmutable(blobs: BlobStore, userId: string, key: string, body: Buffer, contentType: string) {
+  try {
+    await blobs.put(userId, key, body, contentType);
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code !== 'EEXIST' && code !== 'CONFLICT') throw error;
+    if (!(await blobs.get(userId, key)).equals(body)) throw error;
+  }
+}
+
+export function createBlobStore(env: NodeJS.ProcessEnv, options: { production: boolean; localDir: string; caller?: 'finance' | 'itr' }): BlobStore {
   const r2Env = resolveR2FilesEnv(env);
-  if (r2Env) return new R2BlobStore(r2Env);
+  if (r2Env) return new R2BlobStore(r2Env, options.caller ?? 'finance');
   if (options.production) throw new Error('R2 credentials (R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) are required in production');
   logger.warn({ event: 'blob_store_local', dir: join(options.localDir) });
   return new LocalBlobStore(options.localDir);

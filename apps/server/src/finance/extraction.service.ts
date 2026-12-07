@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { PaymentChannel, TransactionDirection } from '@finobix/contracts';
 import { BrainerError, type Brainer } from '../brainer/index.js';
+import type { AiRate } from '../shared/ai-rate.js';
 import type { AiCallDoc, AiCallKind, ForeignAmount } from './models.js';
 import { AiSettingsService, DEFAULT_CATEGORIES, DEFAULT_PROMPTS, type AiCategory, type AiSettings } from './ai-settings.service.js';
 
@@ -143,6 +144,7 @@ export class BrainerExtractor implements Extractor {
     private readonly brainer: Brainer,
     private readonly record?: AiCallRecorder,
     private readonly settings?: AiSettingsService,
+    private readonly rate?: AiRate,
   ) {}
 
   /** Current prompts and enabled categories (admin-editable), or the built-in defaults. */
@@ -174,6 +176,7 @@ export class BrainerExtractor implements Extractor {
     };
     let res;
     try {
+      await this.rate?.take('finance');
       res =
         capability === 'vision'
           ? await this.brainer.vision.low({ requestId, input: input as never })

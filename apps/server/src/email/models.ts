@@ -35,3 +35,25 @@ export async function emailAccounts(db: Db): Promise<Collection<EmailAccount>> {
   ]);
   return accounts;
 }
+
+export type EmailMessageLite = {
+  _id: string;
+  userId: string;
+  accountId: string;
+  gmailMessageId: string;
+  fromEmail: string;
+  subject: string;
+  date: number;
+  textBody: string;
+};
+
+export type EmailAttachment = {
+  _id: string;
+  userId: string;
+  messageId: string;
+  gmailAttachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  storageKey: string;
+};

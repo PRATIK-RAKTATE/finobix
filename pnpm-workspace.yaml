@@ -11,3 +11,6 @@ nodeLinker: hoisted
 allowBuilds:
   esbuild: true
   protobufjs: true
+
+minimumReleaseAgeExclude:
+  - mammoth@1.13.1

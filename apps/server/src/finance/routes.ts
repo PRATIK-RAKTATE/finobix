@@ -93,7 +93,7 @@ const aiListQuery = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     cursor: z.string().max(500).optional(),
-    kind: z.enum(['capture_text', 'capture_image', 'sms', 'email', 'categorize']).optional(),
+    kind: z.enum(['capture_text', 'capture_image', 'sms', 'email', 'categorize', 'itr_extract', 'itr_statement', 'itr_tiebreak']).optional(),
     status: z.enum(['success', 'error']).optional(),
     from: dateOrDateTime.optional(),
     to: dateOrDateTime.optional(),
@@ -126,6 +126,7 @@ export function createFinanceRouter(deps: {
   aiSettings: AiSettingsService;
   requireAdmin: RequestHandler;
   rateLimits?: RateLimits;
+  transactionBill?: (userId: string, id: string) => Promise<unknown>;
 }) {
   const { transactions, ingest, captures, aiLog, emailLog, aiSettings } = deps;
   const assertCategory = async (id: string | undefined) => {
@@ -230,7 +231,9 @@ export function createFinanceRouter(deps: {
   });
 
   router.get('/transactions/:id', async (req, res) => {
-    ok(res, toApi(await transactions.get(userId(res), req.params.id)));
+    const transaction = toApi(await transactions.get(userId(res), req.params.id));
+    if (!deps.transactionBill) { ok(res, transaction); return; }
+    ok(res, { ...transaction, bill: await deps.transactionBill(userId(res), req.params.id) });
   });
 
   router.patch('/transactions/:id', json('16kb'), async (req, res) => {

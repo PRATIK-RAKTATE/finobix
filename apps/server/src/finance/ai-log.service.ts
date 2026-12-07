@@ -81,6 +81,7 @@ export class AiLogService {
   /** Current state of the thing the call was about, described for the user. */
   private async outcome(d: AiCallDoc): Promise<{ summary: string; transactionId: string | null }> {
     if (d.status === 'error') return { summary: `Failed: ${d.errorCode ?? 'error'}. Rules stayed in place.`, transactionId: null };
+    if (d.kind.startsWith('itr_')) return { summary: 'ITR processing call completed.', transactionId: null };
     if (d.subjectType === 'transaction') {
       const tx = await this.c.transactions.findOne({ _id: d.subjectId, userId: d.userId });
       if (!tx) return { summary: 'Transaction no longer exists.', transactionId: null };

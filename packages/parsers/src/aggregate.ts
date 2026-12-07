@@ -2,6 +2,8 @@ import type { AccountBalance, Transaction } from '@finobix/contracts';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
+type DedupeFields = Pick<Transaction, 'amountPaise' | 'direction' | 'accountLast4' | 'reference' | 'occurredAt'>;
+
 /**
  * Removes the same transaction reported twice (e.g. bank SMS plus a UPI app
  * SMS, or later the same spend from SMS and email). Two records are treated
@@ -9,9 +11,9 @@ const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
  * direction and account match within a 10 minute window.
  * Input order does not matter; output is newest first.
  */
-export function dedupeTransactions(transactions: readonly Transaction[]): Transaction[] {
+export function dedupeTransactions<T extends DedupeFields>(transactions: readonly T[]): T[] {
   const sorted = [...transactions].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-  const kept: Transaction[] = [];
+  const kept: T[] = [];
   const seenRefs = new Set<string>();
 
   for (const tx of sorted) {

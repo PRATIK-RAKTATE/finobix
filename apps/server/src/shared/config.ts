@@ -29,6 +29,9 @@ const schema = z.object({
   LOCAL_STORAGE_DIR: optional,
   SESSION_TTL_DAYS: optional,
   WORKERS_ENABLED: optional,
+  ITR_ENABLED: optional,
+  ITR_AI_MONTHLY_USD: optional,
+  AI_GLOBAL_RPM: optional,
   /** Per-user upload quotas (requests per minute). */
   RATE_LIMIT_SMS_BATCH_PER_MIN: optional,
   RATE_LIMIT_CAPTURES_PER_MIN: optional,
@@ -67,6 +70,7 @@ export interface Config {
   sessionTtlMs: number;
   workersEnabled: boolean;
   rateLimits: RateLimits;
+  itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -78,8 +82,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
   if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
 
+  const itrUsd = Number(e.ITR_AI_MONTHLY_USD ?? 5);
+  if (!Number.isFinite(itrUsd) || itrUsd <= 0 || !Number.isSafeInteger(Math.round(itrUsd * 1_000_000))) {
+    throw new Error('ITR_AI_MONTHLY_USD must be a positive USD amount');
+  }
+  const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 60, 'AI_GLOBAL_RPM');
+  if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
+
   return {
     production,
+    itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
     host: e.HOST ?? '127.0.0.1',
     port: Number(e.PORT ?? 4000),
     mongoUri,

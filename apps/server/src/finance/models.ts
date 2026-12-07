@@ -101,7 +101,7 @@ export interface BalanceDoc {
   sourceRef: string;
 }
 
-export type AiCallKind = 'capture_text' | 'capture_image' | 'sms' | 'email' | 'categorize';
+export type AiCallKind = 'capture_text' | 'capture_image' | 'sms' | 'email' | 'categorize' | 'itr_extract' | 'itr_statement' | 'itr_tiebreak';
 
 /**
  * One AI call made for a user, for the "AI activity" view. Brainer keeps its own
@@ -114,10 +114,10 @@ export interface AiCallDoc {
   /** Brainer request id, to find the same call in the Brainer console. */
   requestId: string;
   kind: AiCallKind;
-  subjectType: 'capture' | 'raw_message' | 'transaction';
+  subjectType: 'capture' | 'raw_message' | 'transaction' | 'itr_bill' | 'itr_statement' | 'itr_match';
   subjectId: string;
-  capability: 'decisions' | 'vision';
-  tier: 'low';
+  capability: 'decisions' | 'vision' | 'text';
+  tier: 'low' | 'medium' | 'high';
   status: 'success' | 'error';
   errorCode: string | null;
   errorMessage: string | null;

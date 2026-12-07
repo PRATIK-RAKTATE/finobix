@@ -5,6 +5,8 @@ import type { Brainer } from './brainer/index.js';
 import { createEmailModule, type EmailModule } from './email/index.js';
 import { createFinanceModule, type FinanceModule } from './finance/index.js';
 import type { Extractor } from './finance/extraction.service.js';
+import { createItrModule } from './itr/index.js';
+import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
 import type { Database } from './shared/db.js';
@@ -14,6 +16,7 @@ export interface FinobixApp {
   app: Express;
   finance: FinanceModule;
   email: EmailModule;
+  itr?: Awaited<ReturnType<typeof createItrModule>>;
   startWorkers(): void;
   close(): Promise<void>;
 }
@@ -40,12 +43,15 @@ export async function createApp(options: {
   database: Database;
   brainer: Brainer;
   blobs: BlobStore;
+  itrBlobs?: BlobStore;
   /** Brainer's management Express app, mounted at /internal/brainer when an admin password is set. */
   brainerConsole?: Express;
   extractor?: Extractor;
 }): Promise<FinobixApp> {
   const { config, database } = options;
   const auth = await createAuthModule({ db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails });
+  const rate = new AiRate(database.db.collection('ai_rate'), config.itr.aiRpm);
+  let itr: FinobixApp['itr'];
   const finance = await createFinanceModule({
     db: database.db,
     brainer: options.brainer,
@@ -54,7 +60,13 @@ export async function createApp(options: {
     requireAdmin: auth.requireAdmin,
     extractor: options.extractor,
     rateLimits: config.rateLimits,
+    aiRate: config.itr.enabled ? rate : undefined,
+    ...(config.itr.enabled ? { transactionBill: (userId: string, id: string) => itr!.transactionBill(userId, id) } : {}),
   });
+  // Existing prototype records remain eligible for account export/deletion while the API is disabled.
+  const itrDataExists = config.itr.enabled
+    || await database.db.listCollections({ name: 'itr_bills' }, { nameOnly: true }).hasNext();
+  const itrBlobs = options.itrBlobs ?? options.blobs;
   const email = await createEmailModule({
     db: database.db,
     env: options.env,
@@ -62,10 +74,15 @@ export async function createApp(options: {
     webAppUrl: config.webAppUrl,
     requireUser: auth.requireUser,
     sink: finance.ingestEmails,
+    itrBlobs: itrDataExists ? itrBlobs : undefined,
   });
-  // Export order: transactions, balances, captures, then emailAccounts. Deletion runs
-  // in reverse, so mailboxes are disconnected before finance data is removed.
+  if (email.source) itr = await createItrModule({
+    db: database.db, email: email.source, blobs: itrBlobs, brainer: options.brainer, rate,
+    monthlyMicros: config.itr.monthlyMicros, encryptionSecret: config.encryptionSecret,
+    requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions,
+  });
   auth.addUserDataProvider(finance.userData);
+  if (itr) auth.addUserDataProvider(itr.userData);
   auth.addUserDataProvider(email.userData);
 
   const app = express();
@@ -96,6 +113,7 @@ export async function createApp(options: {
   v1.use(email.callbackRouter);
   v1.use(auth.router);
   v1.use('/email', email.router);
+  if (config.itr.enabled && itr) v1.use('/itr', itr.router);
   v1.use(finance.router);
   app.use('/v1', v1);
 
@@ -106,12 +124,14 @@ export async function createApp(options: {
     app,
     finance,
     email,
+    itr,
     startWorkers() {
       finance.startWorkers();
       email.startWorkers();
+      if (config.itr.enabled) itr?.work.start();
     },
     async close() {
-      await Promise.all([finance.close(), email.close()]);
+      await Promise.all([finance.close(), email.close(), itr?.work.close()]);
     },
   };
 }

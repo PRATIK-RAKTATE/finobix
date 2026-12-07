@@ -4,11 +4,38 @@ for now dont do this Infra / CI/CD / monitoring / backups	🔴 Not started	Only 
 QA / UAT	🔴 Not started	
 Google Play & Google OAuth approvals	🔴 Not started	These are the critical-path external dependencies
 
-Last updated: 30 Nov 2026
+Last updated: 7 Dec 2026
 
 **Scope source of truth:** [`docs/SOW/sow.md`](docs/SOW/sow.md) v1.1.0 (draft). Stage 1 gets its data from **bank SMS on Android**, **Gmail on the web dashboard**, **manual entries**, and **receipt images or text that users drop in**. The Account Aggregator / bank API route is moved to Stage 2.
 
 **Legend:** `[x]` done and verified · `[~]` partly done or unverified · `[ ]` not started
+
+---
+
+## Internal ITR prototype · 6 Dec 2026
+
+- [x] Phase 0. Recorded scope and architecture decisions. The SOW change request is pending and `ITR_ENABLED` defaults to `false`. The imported reference directory stays local and git-ignored.
+- [x] Phases 1–2. Added tenant-scoped Gmail discovery and attachment storage, bill scans and review, encrypted password settings, paise and foreign amounts, per-user Brainer usage, and a shared worker rate limit.
+- [x] Phases 3–4. Added the streamed ZIP, matching against Finobix transactions, and manual decisions that survive reconciliation.
+- [x] Phases 5–6. Added statement upload, email import, spreadsheet mapping, PDF parsing and balance checks. Local OCR feeds redacted images to Brainer vision when Tesseract and canvas are available. Added Find in email and explicit statement-row import.
+- [~] Phase 7. The [web handoff](web_ui_work.md#6e-itr-documents-and-statement-reconciliation) and [API contract](docs/api/itr.openapi.yaml) are ready. Antigravity acknowledgement, a live FY scan on a consented mailbox, the labelled-document accuracy run and release approvals remain pending.
+- Verified against local MongoDB with Gmail and Brainer test doubles. Coverage includes two users with identical Gmail object IDs, ZIP integrity and paise totals, preserved match decisions, HDFC and ICICI XLS fixtures, a locked card PDF, real local OCR, SMS deduplication, and deletion of only the authenticated user's records and blobs.
+- Review fixes (7 Dec): during a scan, user requests no longer get a `409` while the worker holds the per-user lease. The worker now yields after its current document, and bill edit / approve / reject and the ZIP export don't need the lease at all; review uses an optimistic check instead. Matching now runs automatically when a scan completes or a statement is parsed. Regression tests are in `apps/server/test/itr/work.test.ts`.
+- Verification (7 Dec): server, contracts and Android typechecks, the storage import check, 115 server tests (2 skipped: the Brainer replica-set test needing `BRAINER_TEST_MONGODB_URI`, with a known legacy-index failure, and the OCR test needing `tesseract`) and 33 parser tests all pass. Run the API tests with `pnpm db:up`, then `FINOBIX_TEST_MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true' pnpm --filter @finobix/server test`; without the variable they skip silently. `infra/docker/docker-compose.yml` raises `nofile` to 64000 because parallel test runs made local MongoDB crash with "Too many open files".
+- Code: `apps/server/src/itr/`, `email/services/attachment.service.ts`, `shared/ai-rate.ts`, `packages/contracts/src/itr.ts`, tests in `apps/server/test/itr*`. Decisions D1–D10: `docs/decisions/itr-module.md`. Plan: `docs/plans/email-itr-integration.md`.
+
+Remaining:
+
+| Item | Owner |
+| --- | --- |
+| ITR screens (Bills / Statements / Settings) per `web_ui_work.md` §6e | Antigravity |
+| Seed Brainer routes (`node --env-file-if-exists=.env apps/server/scripts/seed-itr-routes.mjs`), raise the Brainer budget / OpenRouter key limit, set `ITR_AI_MONTHLY_USD`. This writes to the live Brainer DB, so it waits for the owner. | Owner + Claude Code |
+| Live FY scan on a consented test mailbox; accuracy check on ~50 labelled documents | Owner + Claude Code |
+| Install `tesseract` (and check `@napi-rs/canvas`) on the deploy image for scanned documents | Infra |
+| SOW change request for ITR; Gmail consent / privacy-policy update for attachment reading | Client / owner |
+| Open questions in plan §7: FY, tax regime, income documents, storing PDF passwords | Client |
+
+Known limits (acceptable for the prototype): bill de-duplication re-reads all of the user's bills for the FY after each document (O(n²) per scan); one Gmail discovery job per server process; statement actions can still `409` while a long document processes, so the UI should retry; uploaded statements without an account mask de-duplicate only within the same file; `mail-itr/` is git-ignored reference code, to delete once the port is accepted.
 
 ---
 
