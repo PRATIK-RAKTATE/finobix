@@ -31,6 +31,7 @@ export interface TransactionDoc {
   categoryId: string;
   /** Who chose the category. User choices are never overwritten. */
   categorySource: 'rule' | 'ai' | 'user';
+  categoryRuleId?: string | null;
   /** AI-extracted records (images, free text) wait for the user to confirm. */
   status: 'confirmed' | 'needs_review';
   note: string | null;
@@ -53,7 +54,8 @@ export interface RawMessageDoc {
   deviceId: string | null;
   sender: string;
   subject: string | null;
-  body: string;
+  body?: string;
+  transactionPurged?: boolean;
   receivedAt: Date;
   /**
    * parsed: rules produced a transaction / balance. duplicate: same spend already stored.
@@ -134,7 +136,18 @@ export interface AiCallDoc {
   createdAt: Date;
 }
 
+export interface CategoryRuleDoc {
+  _id: string;
+  userId: string;
+  matchKey: string;
+  matchValue: string;
+  categoryId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface FinanceCollections {
+  categoryRules: Collection<CategoryRuleDoc>;
   transactions: Collection<TransactionDoc>;
   rawMessages: Collection<RawMessageDoc>;
   captures: Collection<CaptureDoc>;
@@ -144,6 +157,7 @@ export interface FinanceCollections {
 
 export async function financeCollections(db: Db): Promise<FinanceCollections> {
   const c: FinanceCollections = {
+    categoryRules: db.collection('category_rules'),
     transactions: db.collection('transactions'),
     rawMessages: db.collection('raw_messages'),
     captures: db.collection('captures'),
@@ -151,6 +165,8 @@ export async function financeCollections(db: Db): Promise<FinanceCollections> {
     aiCalls: db.collection('ai_calls'),
   };
   await Promise.all([
+    c.categoryRules.createIndex({ userId: 1, matchKey: 1 }, { unique: true }),
+    c.transactions.createIndex({ deletedAt: 1 }, { partialFilterExpression: { deletedAt: { $type: 'date' } } }),
     c.transactions.createIndex({ userId: 1, source: 1, sourceRef: 1 }, { unique: true }),
     c.transactions.createIndex({ userId: 1, deletedAt: 1, occurredAt: -1, _id: -1 }),
     c.transactions.createIndex({ userId: 1, reference: 1 }, { partialFilterExpression: { reference: { $type: 'string' } } }),

@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Ionicons } from '@expo/vector-icons';
+import { clearSharedPayloads, getSharedPayloads } from 'expo-sharing';
 import { StatusBar } from 'expo-status-bar';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, BackHandler, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCloud } from './cloud/useCloud';
-import { AddScreen } from './screens/AddScreen';
+import { AddScreen, type InitialCapture } from './screens/AddScreen';
+import { newIdempotencyKey } from './cloud/api';
+import { useAppLock } from './cloud/useAppLock';
+import { Button, Card, ui } from './components/ui';
 import { TabBar, type Tab } from './components/TabBar';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { InsightsScreen } from './screens/InsightsScreen';
@@ -29,7 +33,7 @@ export default function App() {
   );
 }
 
-type Route = { name: 'settings' } | { name: 'add' } | { name: 'tx'; id: string };
+type Route = { name: 'settings' } | { name: 'add'; key: string; initial?: InitialCapture } | { name: 'tx'; id: string };
 
 const TITLES: Record<Route['name'], string> = {
   settings: 'Settings',
@@ -46,6 +50,8 @@ const TAB_TITLES: Record<Tab, string> = {
 
 function Main() {
   const cloud = useCloud();
+  const lock = useAppLock();
+  const [pendingShare, setPendingShare] = useState<InitialCapture | null>(null);
   const sms = useSmsTransactions();
   /** Screens above Home; empty means Home is showing. */
   const [stack, setStack] = useState<Route[]>([]);
@@ -78,6 +84,37 @@ function Main() {
     if (cloud.auth !== 'signedIn') setStack([]);
   }, [cloud.auth]);
 
+  useEffect(() => {
+    const readShare = () => {
+      try {
+        const [payload] = getSharedPayloads();
+        if (!payload) return;
+        clearSharedPayloads();
+        if (payload.mimeType === 'text/plain') {
+          setPendingShare({ kind: 'text', text: payload.value });
+        } else if (payload.value.startsWith('content://')) {
+          const type = payload.mimeType ?? 'application/octet-stream';
+          setPendingShare({ kind: 'image', file: { uri: payload.value, type, name: `receipt.${type.split('/')[1] ?? 'img'}` } });
+        } else {
+          Alert.alert('Cannot open this share', 'Share a receipt image or plain text.');
+        }
+      } catch {
+        Alert.alert('Cannot open this share', 'The shared file could not be read.');
+      }
+    };
+    readShare();
+    const link = Linking.addEventListener('url', readShare);
+    const foreground = AppState.addEventListener('change', state => { if (state === 'active') readShare(); });
+    return () => { link.remove(); foreground.remove(); };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingShare || !signedIn || lock.locked) return;
+    const route = { name: 'add' as const, key: newIdempotencyKey(), initial: pendingShare };
+    setStack(s => [...(s.at(-1)?.name === 'add' ? s.slice(0, -1) : s), route]);
+    setPendingShare(null);
+  }, [pendingShare, signedIn, lock.locked]);
+
   // Back closes the top screen; on another tab it returns to the Dashboard.
   useEffect(() => {
     if (!top && tab === 'dashboard') return;
@@ -89,16 +126,41 @@ function Main() {
     return () => sub.remove();
   }, [top, tab]);
 
-  if (cloud.auth === 'none') {
+  if (lock.locked) {
     return (
       <>
-        <AppBar />
-        <LoginScreen serverUrl={cloud.serverUrl} onSubmit={cloud.authenticate} onSkip={() => void cloud.skip()} notice={cloud.notice} />
+        <AppBar title="Finobix is locked" />
+        <View style={styles.lockContent}>
+          <Card>
+            <Button label="Unlock Finobix" onPress={() => void lock.unlock()} busy={lock.busy} />
+            {lock.error && <Text style={ui.error}>{lock.error}</Text>}
+            <Button label="Can't unlock? Sign out" tone="secondary" disabled={lock.busy} onPress={() => {
+              void lock.recover(cloud.signOut);
+            }} />
+          </Card>
+        </View>
       </>
     );
   }
 
-  if (sms.permission !== 'granted') {
+  if (cloud.auth === 'none' || (!signedIn && (pendingShare || lock.recovery))) {
+    return (
+      <>
+        <AppBar />
+        <LoginScreen
+          serverUrl={cloud.serverUrl}
+          onSubmit={async (...args) => {
+            await cloud.authenticate(...args);
+            await lock.finishRecovery();
+          }}
+          onSkip={lock.recovery ? undefined : () => { setPendingShare(null); void cloud.skip(); }}
+          notice={lock.recovery ? 'Sign in to reset the app lock.' : pendingShare ? 'Sign in to add the shared receipt or text.' : cloud.notice}
+        />
+      </>
+    );
+  }
+
+  if (sms.permission !== 'granted' && !pendingShare && top?.name !== 'add') {
     return (
       <>
         <AppBar />
@@ -116,6 +178,7 @@ function Main() {
     overlay = (
       <SettingsScreen
         cloud={cloud}
+        lock={lock}
         scannedCount={sms.scannedCount}
         transactionCount={sms.transactions.length}
         lastScanAt={sms.lastScanAt}
@@ -124,7 +187,10 @@ function Main() {
   } else if (signedIn && top?.name === 'add') {
     overlay = (
       <AddScreen
+        key={top.key}
         client={cloud.client}
+        initial={top.initial}
+        submit={cloud.outbox.submit}
         onCreated={() => {
           changed();
           pop();
@@ -157,7 +223,7 @@ function Main() {
         return (
           <DashboardScreen
             client={cloud.client}
-            dataVersion={dataVersion}
+            dataVersion={dataVersion + cloud.outbox.version}
             syncing={cloud.syncing}
             onRescanSms={() => void sms.scan()}
             onOpen={openTx}
@@ -220,7 +286,7 @@ function Main() {
         )}
       </View>
       {overlay}
-      {!top && <TabBar active={tab} onChange={selectTab} onAdd={() => push({ name: 'add' })} reviewCount={reviewCount} />}
+      {!top && <TabBar active={tab} onChange={selectTab} onAdd={() => push({ name: 'add', key: newIdempotencyKey() })} reviewCount={reviewCount} />}
     </>
   );
 }
@@ -300,6 +366,7 @@ function AppBar({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  lockContent: { padding: 16, gap: 12 },
   flex: { flex: 1 },
   hidden: { display: 'none' },
   appBar: {

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { shouldIngestSms, type RawSms } from '@finobix/parsers';
 import * as SmsReader from '../../modules/sms-reader';
 import * as api from './api';
+import { clearOutbox } from './outbox';
+import { clearReceiptCache } from './receipt-cache';
+import { useOutbox } from './useOutbox';
 import { store, type UploadStats } from './store';
 
 /** First upload covers the same window the app shows. */
@@ -75,7 +78,7 @@ export function useCloud() {
   });
   const busy = useRef(false);
   const sessionRef = useRef(state.session);
-  sessionRef.current = state.session;
+  const getSession = useCallback(() => sessionRef.current, []);
 
   const saveStats = useCallback(async (stats: UploadStats) => {
     await store.setStats(stats);
@@ -85,14 +88,20 @@ export function useCloud() {
   /** Forgets the session on this phone. `expired` shows the "session expired" notice on the login screen. */
   const signOutLocally = useCallback(async (expired = false) => {
     sessionRef.current = null;
-    await Promise.all([store.setSession(null), store.clearUploadState()]);
+    const cleanup = await Promise.allSettled([
+      store.setSession(null),
+      store.clearUploadState(),
+      Promise.resolve().then(clearOutbox),
+      Promise.resolve().then(clearReceiptCache),
+    ]);
+    const cleanupFailed = cleanup.some(result => result.status === 'rejected');
     setState((s) => ({
       ...s,
       auth: 'none',
       session: null,
       stats: store.getStats(),
       pending: null,
-      notice: expired ? SESSION_EXPIRED_NOTICE : null,
+      notice: cleanupFailed ? 'Signed out. Local cleanup could not finish.' : expired ? SESSION_EXPIRED_NOTICE : null,
     }));
   }, []);
 
@@ -107,6 +116,8 @@ export function useCloud() {
       ),
     [signOutLocally],
   );
+
+  const outbox = useOutbox(state.session, getSession, client);
 
   // A session stored on the phone may have expired while the app was closed.
   useEffect(() => {
@@ -225,8 +236,8 @@ export function useCloud() {
 
   const signOut = useCallback(async () => {
     const token = sessionRef.current?.accessToken;
-    if (token) await api.logout(token).catch(() => undefined); // Local sign-out still happens offline.
     await signOutLocally();
+    if (token) void api.logout(token).catch(() => undefined);
   }, [signOutLocally]);
 
   // Upload whenever we become signed in (app start, after login).
@@ -249,5 +260,5 @@ export function useCloud() {
     };
   }, [state.auth, sync]);
 
-  return { ...state, client, sync, refreshPending, authenticate, skip, showLogin, signOut, serverUrl: api.API_URL };
+  return { ...state, client, outbox, sync, refreshPending, authenticate, skip, showLogin, signOut, serverUrl: api.API_URL };
 }

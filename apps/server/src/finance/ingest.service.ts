@@ -140,6 +140,7 @@ export class IngestService {
     const result: ReparseResult = { scanned: 0, updated: 0, created: 0, removed: 0, unchanged: 0 };
     const cursor = this.c.rawMessages.find({ source: 'sms', status: { $ne: 'ai_done' }, ...(userId ? { userId } : {}) });
     for await (const raw of cursor) {
+      if (raw.body === undefined || raw.transactionPurged) continue;
       result.scanned++;
       const sms: RawSms = { id: raw.sourceRef, address: raw.sender, body: raw.body, date: raw.receivedAt.getTime() };
       const parsed = parseSms(sms);
@@ -168,6 +169,7 @@ export class IngestService {
       }
       const fresh = fromParsed(parsed.transaction, raw.sourceRef);
       if (tx && tx.source === 'sms') {
+        const rule = tx.categorySource === 'user' ? null : await this.transactions.matchCategoryRule(raw.userId, fresh.counterparty);
         const $set: Partial<TransactionDoc> = {
           direction: fresh.direction,
           amountPaise: fresh.amountPaise,
@@ -178,14 +180,22 @@ export class IngestService {
           counterparty: fresh.counterparty,
           reference: fresh.reference,
           balancePaise: fresh.balancePaise,
-          ...(tx.categorySource === 'rule' ? { categoryId: fresh.categoryId } : {}),
+          ...(rule ? { categoryId: rule.categoryId, categorySource: 'rule' as const, categoryRuleId: rule._id }
+            : tx.categorySource === 'rule' && !tx.categoryRuleId ? { categoryId: fresh.categoryId } : {}),
           updatedAt: now,
         };
-        await this.c.transactions.updateOne({ _id: tx._id }, { $set });
+        // Preserve a concurrent category edit while refreshing the parsed fields.
+        const write = await this.c.transactions.updateOne({ _id: tx._id, updatedAt: tx.updatedAt, categorySource: tx.categorySource }, { $set });
+        if (!write.matchedCount) {
+          const { categoryId, categorySource, categoryRuleId, ...parsedFields } = $set;
+          await this.c.transactions.updateOne({ _id: tx._id }, { $set: parsedFields });
+        }
         result.updated++;
         continue;
       }
       if (!tx) {
+        // A purge may have completed after the cursor read this message.
+        if (raw.transactionId && await this.c.rawMessages.findOne({ _id: raw._id, transactionPurged: true })) continue;
         const stored = await this.transactions.insert(
           raw.userId,
           { ...fresh, ...(unverified ? { status: 'needs_review' as const } : {}), rawMessageId: raw._id },

@@ -6,6 +6,7 @@ import { DEFAULT_RATE_LIMITS, type RateLimits } from '../shared/config.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import type { AiLogService } from './ai-log.service.js';
 import { AiSettingsInput, AiSettingsService, CATEGORIES_PLACEHOLDER, DEFAULT_CATEGORIES, DEFAULT_PROMPTS } from './ai-settings.service.js';
+import { categoryRuleToApi, type CategoryRulesService } from './category-rules.service.js';
 import { captureToApi, type CapturesService } from './captures.service.js';
 import { EMAIL_STATUSES, type EmailLogService } from './email-log.service.js';
 import type { IngestService } from './ingest.service.js';
@@ -15,6 +16,12 @@ import type { TransactionDoc } from './models.js';
 /** Shape only; whether the category exists and is enabled is checked against the admin's list (see assertCategory). */
 const CategoryId = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
 const IdempotencyKey = z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/, 'Idempotency-Key must be 8-128 URL-safe characters');
+
+const categoryRuleBody = z.object({
+  matchValue: z.string().trim().min(1).max(120),
+  categoryId: CategoryId,
+  applyToExisting: z.boolean().optional(),
+}).strict();
 
 const smsBatch = z
   .object({
@@ -124,6 +131,7 @@ export function createFinanceRouter(deps: {
   aiLog: AiLogService;
   emailLog: EmailLogService;
   aiSettings: AiSettingsService;
+  categoryRules: CategoryRulesService;
   requireAdmin: RequestHandler;
   rateLimits?: RateLimits;
   transactionBill?: (userId: string, id: string) => Promise<unknown>;
@@ -152,6 +160,23 @@ export function createFinanceRouter(deps: {
   const smsLimiter = perUser(limits.smsBatchPerMin, 'SMS uploads');
   const capturesLimiter = perUser(limits.capturesPerMin, 'captures');
   const manualLimiter = perUser(limits.manualPerMin, 'manual entries');
+
+  const ruleLimiter = perUser(limits.manualPerMin, 'rule changes');
+  router.get('/category-rules', async (_req, res) => {
+    ok(res, (await deps.categoryRules.list(userId(res))).map(categoryRuleToApi));
+  });
+  router.post('/category-rules', ruleLimiter, json('16kb'), async (req, res) => {
+    const body = parse(categoryRuleBody, req.body);
+    await assertCategory(body.categoryId);
+    const id = userId(res);
+    const rule = await deps.categoryRules.upsert(id, body.matchValue, body.categoryId);
+    const updatedCount = body.applyToExisting ? await deps.categoryRules.applyToExisting(id, rule) : 0;
+    ok(res, { rule: categoryRuleToApi(rule), updatedCount });
+  });
+  router.delete('/category-rules/:id', ruleLimiter, async (req, res) => {
+    await deps.categoryRules.remove(userId(res), String(req.params.id));
+    res.status(204).end();
+  });
 
   // ── Ingestion ──────────────────────────────────────────────────────────
   router.post('/sms/batch', smsLimiter, json('3mb'), async (req, res) => {

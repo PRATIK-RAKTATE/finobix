@@ -1,3 +1,5 @@
+import { File } from 'expo-file-system';
+import { downloadReceipt } from './receipt-cache';
 import { Platform } from 'react-native';
 import type { RawSms } from '@finobix/parsers';
 import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
@@ -7,7 +9,8 @@ import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSour
  * EXPO_PUBLIC_API_URL in apps/android/.env before building; Expo inlines it
  * into the bundle. Empty means this build has no server and can't sign in.
  */
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
+const configuredUrl = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
+export const API_URL = __DEV__ || /^https:\/\//i.test(configuredUrl) ? configuredUrl : '';
 
 const TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 90_000;
@@ -63,6 +66,7 @@ async function send<T>(path: string, init: RequestInit_): Promise<{ data: T; met
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), init.form ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
   let res: Response;
+  let text: string;
   try {
     res = await fetch(API_URL + path, {
       method: init.method,
@@ -76,6 +80,10 @@ async function send<T>(path: string, init: RequestInit_): Promise<{ data: T; met
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined),
       signal: controller.signal,
     });
+    text = await res.text().catch(error => {
+      if (!res.ok) return '';
+      throw error;
+    });
   } catch (e) {
     const aborted = e instanceof Error && e.name === 'AbortError';
     throw new ApiError(aborted ? 'The server took too long to respond.' : `Couldn't reach the server (${API_URL}).`, 0);
@@ -83,7 +91,6 @@ async function send<T>(path: string, init: RequestInit_): Promise<{ data: T; met
     clearTimeout(timer);
   }
 
-  const text = await res.text();
   let json: unknown = null;
   try {
     json = text ? JSON.parse(text) : null;
@@ -317,7 +324,7 @@ export function createClient(getToken: () => string | null, onUnauthorized: () =
       return await send<T>(path, { ...init, token });
     } catch (e) {
       // A wrong password (change password / delete account) is also 401; it must not sign the user out.
-      if (e instanceof ApiError && e.status === 401 && e.code !== 'INVALID_CREDENTIALS') onUnauthorized();
+      if (e instanceof ApiError && e.status === 401 && e.code !== 'INVALID_CREDENTIALS' && getToken() === token) onUnauthorized();
       throw e;
     }
   }
@@ -350,6 +357,20 @@ export function createClient(getToken: () => string | null, onUnauthorized: () =
       form.append('file', file as unknown as Blob);
       if (note) form.append('note', note);
       return data<ApiCapture>('/v1/captures/image', { method: 'POST', form, headers: { 'Idempotency-Key': idempotencyKey } });
+    },
+    async captureImageUri(id: string) {
+      const token = getToken();
+      if (!token || !API_URL) throw new ApiError('Image unavailable.', 401);
+      const path = `/v1/captures/${encodeURIComponent(id)}/image`;
+      const result = await downloadReceipt(API_URL + path, token, newIdempotencyKey());
+      if (getToken() !== token) {
+        const file = new File(result.uri);
+        if (file.exists) file.delete();
+        throw new ApiError('Image unavailable.', 401);
+      }
+      if (result.status === 401) onUnauthorized();
+      if (result.status !== 200) throw new ApiError('Image unavailable.', result.status);
+      return result.uri;
     },
     getCapture: (id: string) => data<ApiCapture>(`/v1/captures/${encodeURIComponent(id)}`, { method: 'GET' }),
     changePassword: (currentPassword: string, newPassword: string) =>

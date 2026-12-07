@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
+import { parse as parseYaml } from 'yaml';
 import { createApp, type FinobixApp } from '../src/app.js';
 import { createBrainer } from '../src/brainer/index.js';
 import { BrainerExtractor, type Extracted, type Extractor } from '../src/finance/extraction.service.js';
 import type { Brainer } from '../src/brainer/index.js';
 import { AiSettingsService } from '../src/finance/ai-settings.service.js';
+import { IngestService } from '../src/finance/ingest.service.js';
+import { financeCollections } from '../src/finance/models.js';
+import { RetentionService } from '../src/finance/retention.service.js';
 import { createBlobStore } from '../src/shared/blob-store.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase, type Database } from '../src/shared/db.js';
@@ -108,6 +113,35 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
   let token: string;
   const at = Date.parse('2026-11-20T10:30:00+05:30');
+
+  test('live responses match the OpenAPI contract', async () => {
+    const spec = parseYaml(await readFile(new URL('../../../docs/api/finobix.openapi.yaml', import.meta.url), 'utf8'));
+    const validator = new Ajv2020({ strict: false, validateFormats: false });
+    const registered = await call('POST', '/v1/auth/register', { body: { email: 'contract@example.com', password: 'correct horse battery' } });
+    const token = registered.json.data.accessToken;
+    const check = (method: string, path: string, response: Awaited<ReturnType<typeof call>>, status: number) => {
+      assert.equal(response.status, status);
+      const operation = spec.paths[path][method.toLowerCase()];
+      const responseSpec = operation.responses[status];
+      const documented = responseSpec.$ref ? spec.components.responses.Problem : responseSpec;
+      const mediaType = response.headers.get('content-type')?.split(';')[0];
+      assert.ok(mediaType && documented.content[mediaType], `Undocumented response type for ${method} ${path}`);
+      const schema = documented.content[mediaType].schema;
+      const validate = validator.compile({ ...schema, components: { schemas: spec.components.schemas } });
+      assert.ok(validate(response.json), validator.errorsText(validate.errors));
+    };
+    check('POST', '/auth/register', registered, 201);
+    check('GET', '/categories', await call('GET', '/v1/categories'), 200);
+    check('GET', '/transactions', await call('GET', '/v1/transactions', { token }), 200);
+    check('GET', '/transactions', await call('GET', '/v1/transactions'), 401);
+    check('POST', '/category-rules', await call('POST', '/v1/category-rules', {
+      token, body: { matchValue: 'A payee', categoryId: 'food' },
+    }), 200);
+    check('POST', '/category-rules', await call('POST', '/v1/category-rules', {
+      token, body: { matchValue: '', categoryId: 'food' },
+    }), 422);
+    check('GET', '/me/export', await call('GET', '/v1/me/export', { token }), 200);
+  });
 
   test('register, login, me and errors use problem+json', async () => {
     token = await register('Asha@Example.com');
@@ -410,7 +444,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const res = await call('GET', '/v1/me/export', { token });
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.json.data), ['user', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts']);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts']);
     assert.equal(res.json.data.user.email, 'asha@example.com');
     assert.ok(res.json.data.transactions.length >= 4);
     assert.ok(res.json.data.balances.length >= 2);
@@ -448,6 +482,134 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(old.status, 401);
     const fresh = await call('POST', '/v1/auth/login', { body: { email: 'asha@example.com', password: 'brand new password' } });
     assert.equal(fresh.status, 200);
+  });
+
+  test('payee rules validate, upsert case-insensitively, and protect user categories', async () => {
+    const owner = await register('rules@example.com');
+    const other = await register('rules-other@example.com');
+    const userId = (await call('GET', '/v1/me', { token: owner })).json.data.id;
+    const rulePath = '/v1/category-rules';
+    const upsert = (matchValue: string, categoryId: string, applyToExisting?: boolean) =>
+      call('POST', rulePath, { token: owner, body: { matchValue, categoryId, applyToExisting } });
+    const manual = async (counterparty: string, categoryId?: string) => {
+      const res = await call('POST', '/v1/transactions', { token: owner, body: {
+        counterparty, categoryId, direction: 'debit', amountPaise: 500, occurredAt: new Date(at).toISOString(),
+      } });
+      assert.equal(res.status, 201);
+      return res.json.data;
+    };
+
+    for (const value of [' ', 'x'.repeat(121)]) assert.equal((await upsert(value, 'food')).status, 422);
+    const unknown = await upsert('Swiggy', 'nonexistent');
+    assert.equal(unknown.status, 422);
+    assert.equal(unknown.json.code, 'VALIDATION_ERROR');
+    assert.equal(unknown.json.errors[0].pointer, '/categoryId');
+
+    const match = await manual('SWIGGY@YBL');
+    const userChoice = await manual('swiggy@ybl', 'food');
+    const similar = await manual('swiggy@ybl later');
+    const deleted = await manual('swiggy@ybl');
+    assert.equal((await call('DELETE', `/v1/transactions/${deleted.id}`, { token: owner })).status, 204);
+
+    const first = await upsert(' Swiggy@ybl ', 'food');
+    assert.equal(first.status, 200);
+    assert.equal(first.json.data.rule.matchValue, 'Swiggy@ybl');
+    assert.equal(first.json.data.updatedCount, 0);
+    const update = await upsert(' swiggy@YBL ', 'groceries', true);
+    assert.equal(update.status, 200);
+    assert.equal(update.json.data.rule.id, first.json.data.rule.id);
+    assert.equal(update.json.data.updatedCount, 1);
+    assert.deepEqual((await call('GET', rulePath, { token: owner })).json.data, [update.json.data.rule]);
+    assert.deepEqual((await call('GET', rulePath, { token: other })).json.data, []);
+    const missing = await call('DELETE', `${rulePath}/${first.json.data.rule.id}`, { token: other });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.json.code, 'NOT_FOUND');
+
+    const c = await financeCollections(database.db);
+    for (const [id, categoryId] of [[match.id, 'groceries'], [userChoice.id, 'food'], [similar.id, 'uncategorized'], [deleted.id, 'uncategorized']]) {
+      assert.equal((await c.transactions.findOne({ _id: id }))?.categoryId, categoryId);
+    }
+    assert.equal((await manual('swiggy@ybl')).categoryId, 'groceries');
+    assert.equal((await manual('swiggy@ybl', 'food')).categoryId, 'food');
+
+    const sms = await call('POST', '/v1/sms/batch', { token: owner, body: { deviceId: 'rule-device', messages: [
+      { id: 'rule-101', address: 'VM-HDFCBK', body: 'Sent Rs.250.00 From HDFC Bank A/C *4321 To swiggy@ybl On 20/11/26 Ref 432198765432 Avl Bal Rs 9,750.00', date: at },
+    ] } });
+    assert.equal(sms.json.data.transactions, 1);
+    const smsQuery = { userId, source: 'sms' as const };
+    assert.equal((await c.transactions.findOne(smsQuery))?.categoryId, 'groceries');
+    assert.equal((await upsert('swiggy@ybl', 'uncategorized')).status, 200);
+    await new IngestService(c, finobix.finance.transactions).reparseSms(userId);
+    await finobix.finance.runWorkerOnce();
+    const reparsed = await c.transactions.findOne(smsQuery);
+    assert.equal(reparsed?.categoryId, 'uncategorized');
+    assert.equal(reparsed?.categorySource, 'rule');
+    assert.equal(reparsed?.aiCategorizedAt, null);
+
+    assert.equal((await upsert('Swiggy', 'food')).status, 200);
+    const extraction = extractor.result;
+    extractor.result = { ...extraction, institution: 'Bank of Maharashtra', categoryId: 'groceries' };
+    try {
+      const capture = await call('POST', '/v1/captures/text', { token: owner, body: { text: 'Receipt for this test' } });
+      assert.equal(capture.status, 202);
+      await finobix.finance.runWorkerOnce();
+      const captured = await c.transactions.findOne({ userId, captureId: capture.json.data.id });
+      assert.equal(captured?.institution, 'BOM');
+      assert.equal(captured?.categoryId, 'food');
+      assert.equal(captured?.categorySource, 'rule');
+    } finally {
+      extractor.result = extraction;
+    }
+
+    const exported = await call('GET', '/v1/me/export', { token: owner });
+    assert.equal(exported.json.data.categoryRules[0].id, first.json.data.rule.id);
+    assert.equal((await upsert('Another payee', 'food')).status, 200);
+    const otherRule = (await call('GET', rulePath, { token: owner })).json.data.find((rule: { matchValue: string }) => rule.matchValue === 'Another payee');
+    assert.equal((await call('DELETE', `${rulePath}/${otherRule.id}`, { token: owner })).status, 204);
+    assert.equal((await call('DELETE', '/v1/me', { token: owner, body: { password: 'correct horse battery' } })).status, 204);
+    assert.equal(await c.categoryRules.countDocuments({ userId }), 0);
+  });
+
+  test('retention purges old soft deletes and receipt blobs, with opt-in message body removal', async () => {
+    const owner = await register('retention@example.com');
+    const userId = (await call('GET', '/v1/me', { token: owner })).json.data.id;
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), 'receipt.png');
+    const upload = await call('POST', '/v1/captures/image', { token: owner, form });
+    assert.equal(upload.status, 202);
+    await finobix.finance.runWorkerOnce();
+    const c = await financeCollections(database.db);
+    const capture = await c.captures.findOne({ userId, _id: upload.json.data.id });
+    assert.ok(capture?.transactionId && capture.storageKey);
+    const blobPath = join(uploadDir, userId, capture.storageKey);
+    await access(blobPath);
+
+    const now = new Date();
+    const before = new Date(now.getTime() - 31 * 86_400_000);
+    const recent = await call('POST', '/v1/transactions', { token: owner, body: { direction: 'debit', amountPaise: 700, occurredAt: now.toISOString() } });
+    assert.equal((await call('DELETE', `/v1/transactions/${recent.json.data.id}`, { token: owner })).status, 204);
+    await c.transactions.updateOne({ _id: capture.transactionId }, { $set: { deletedAt: before } });
+    const raw = await c.rawMessages.insertOne({
+      _id: 'retention-test-email', userId, body: 'raw content', sender: 'test@example.com', subject: 'Receipt',
+      source: 'email', sourceRef: 'retention-test', deviceId: null, receivedAt: before, status: 'parsed',
+      transactionId: capture.transactionId, attempts: 0, claimUntil: null, error: null, createdAt: before, updatedAt: before,
+    });
+
+    await finobix.finance.runWorkerOnce();
+    await assert.rejects(access(blobPath));
+    assert.equal(await c.transactions.findOne({ _id: capture.transactionId }), null);
+    assert.ok(await c.transactions.findOne({ _id: recent.json.data.id }));
+    assert.equal((await c.rawMessages.findOne({ _id: raw.insertedId }))?.body, 'raw content');
+    assert.equal((await call('GET', `/v1/captures/${capture._id}/image`, { token: owner })).status, 404);
+
+    const retention = new RetentionService(c, createBlobStore({}, { production: false, localDir: uploadDir }), 30);
+    await retention.run(now);
+    const retained = await c.rawMessages.findOne({ _id: raw.insertedId });
+    assert.ok(retained?.transactionPurged);
+    assert.ok(!Object.hasOwn(retained, 'body'));
+    assert.equal(retained.transactionId, capture.transactionId);
+    const email = await call('GET', `/v1/emails/${raw.insertedId}`, { token: owner });
+    assert.equal(email.json.data.body, null);
   });
 
   test('delete account removes every record and stored image', async () => {

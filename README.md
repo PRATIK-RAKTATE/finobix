@@ -53,4 +53,10 @@ pnpm android:apk
 adb install -r apps/android/android/app/build/outputs/apk/release/app-release.apk
 ```
 
-Or copy the APK to the phone and open it (allow "Install unknown apps" for your file manager). The release APK is signed with the debug key and is for testing only.
+Or copy the APK to the phone and open it using your file manager. Android may ask you to allow APK installation from that app.
+
+### Signed Android release
+
+Set `EXPO_PUBLIC_API_URL` in `apps/android/.env` to the production HTTPS origin. Supply the owner’s keystore by absolute path in `FINOBIX_ANDROID_RELEASE_KEYSTORE`. Set `FINOBIX_ANDROID_RELEASE_KEY_ALIAS`, `FINOBIX_ANDROID_RELEASE_STORE_PASSWORD`, and `FINOBIX_ANDROID_RELEASE_KEY_PASSWORD` in the build environment.
+
+Run `pnpm --filter @finobix/android build:release` to put the signed Play bundle and universal APK in `dist/`. The `pnpm android:apk` command uses debug signing when owner credentials are absent.

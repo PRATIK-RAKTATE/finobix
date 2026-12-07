@@ -6,7 +6,7 @@ import { colors, radius, shadows } from '../theme';
 interface Props {
   serverUrl: string;
   onSubmit: (mode: 'login' | 'register', email: string, password: string, name?: string) => Promise<void>;
-  onSkip: () => void;
+  onSkip?: () => void;
   /** Why the app signed out on its own, e.g. "Your session expired, sign in again." */
   notice?: string | null;
 }
@@ -136,11 +136,15 @@ export function LoginScreen({ serverUrl, onSubmit, onSkip, notice }: Props) {
           </Pressable>
         </View>
 
-        <View style={styles.divider} />
-        <Pressable onPress={onSkip} disabled={busy} style={({ pressed }) => [styles.skip, pressed && styles.pressed]} accessibilityRole="button">
-          <Text style={styles.skipText}>Skip for now</Text>
-        </Pressable>
-        <Text style={styles.hint}>Nothing is uploaded until you sign in. You can sign in later from Settings.</Text>
+        {onSkip && (
+          <>
+            <View style={styles.divider} />
+            <Pressable onPress={onSkip} disabled={busy} style={({ pressed }) => [styles.skip, pressed && styles.pressed]} accessibilityRole="button">
+              <Text style={styles.skipText}>Skip for now</Text>
+            </Pressable>
+            <Text style={styles.hint}>Nothing is uploaded until you sign in. You can sign in later from Settings.</Text>
+          </>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );

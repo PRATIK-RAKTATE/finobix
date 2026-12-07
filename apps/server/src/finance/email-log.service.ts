@@ -46,7 +46,7 @@ export class EmailLogService {
     const doc = await this.c.rawMessages.findOne({ _id: id, userId, source: 'email' });
     if (!doc) throw new ApiError('RESOURCE_NOT_FOUND', 'Email not found.');
     const [item] = await this.toApi(userId, [doc]);
-    return { ...item!, body: doc.body };
+    return { ...item!, body: doc.body ?? null };
   }
 
   private async counts(userId: string) {

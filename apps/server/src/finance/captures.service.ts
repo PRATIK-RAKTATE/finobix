@@ -4,7 +4,7 @@ import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError } from '../shared/http.js';
 import { currencyProblem, foreignAmount, isRetryable, type Extracted, type Extractor } from './extraction.service.js';
 import type { CaptureDoc, FinanceCollections, RawMessageDoc } from './models.js';
-import { requestHash, type NewTransaction, type TransactionsService } from './transactions.service.js';
+import { institutionKey, requestHash, type NewTransaction, type TransactionsService } from './transactions.service.js';
 
 const MAX_ATTEMPTS = 5;
 const CLAIM_MS = 2 * 60_000;
@@ -39,7 +39,7 @@ function fromExtracted(e: Extracted, fallbackDate: Date): Omit<NewTransaction, '
     currency: 'INR',
     foreignAmount: foreign,
     occurredAt,
-    institution: e.institution,
+    institution: e.institution?.trim() ? institutionKey(e.institution) : null,
     accountKind: e.accountLast4 ? (e.channel === 'card' ? 'card' : 'bank') : 'unknown',
     accountLast4: e.accountLast4 ? e.accountLast4.slice(-4) : null,
     channel: e.channel,
@@ -135,7 +135,17 @@ export class CapturesService {
     }
     doc.storageKey = `captures/${doc._id}`;
     await this.blobs.put(userId, doc.storageKey, file.buffer, file.contentType);
-    return this.createIdempotent(doc);
+    try {
+      const result = await this.createIdempotent(doc);
+      if (!result.created) await this.blobs.delete(userId, doc.storageKey);
+      return result;
+    } catch (error) {
+      // A conflict confirms this upload did not own the idempotency key.
+      if (error instanceof ApiError && error.code === 'IDEMPOTENCY_CONFLICT') {
+        await this.blobs.delete(userId, doc.storageKey);
+      }
+      throw error;
+    }
   }
 
   async get(userId: string, id: string) {
@@ -217,7 +227,7 @@ export class CapturesService {
   async processNextRawMessage(): Promise<boolean> {
     const now = new Date();
     const doc = await this.c.rawMessages.findOneAndUpdate(
-      { status: 'pending_ai', $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }] },
+      { status: 'pending_ai', body: { $exists: true }, $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }] },
       { $set: { claimUntil: new Date(now.getTime() + CLAIM_MS), updatedAt: now }, $inc: { attempts: 1 } },
       { sort: { createdAt: 1 }, returnDocument: 'after' },
     );
@@ -282,7 +292,7 @@ export class CapturesService {
    */
   async categorizeNext(): Promise<boolean> {
     const doc = await this.c.transactions.findOneAndUpdate(
-      { categoryId: 'uncategorized', categorySource: 'rule', aiCategorizedAt: null, deletedAt: null },
+      { categoryId: 'uncategorized', categorySource: 'rule', categoryRuleId: null, aiCategorizedAt: null, deletedAt: null },
       { $set: { aiCategorizedAt: new Date() } },
       { sort: { createdAt: 1 } },
     );
@@ -302,7 +312,7 @@ export class CapturesService {
       if (categoryId !== 'uncategorized') {
         // Only apply if the user hasn't changed it meanwhile.
         await this.c.transactions.updateOne(
-          { _id: doc._id, categorySource: 'rule' },
+          { _id: doc._id, categoryId: 'uncategorized', categorySource: 'rule', categoryRuleId: null, deletedAt: null },
           { $set: { categoryId, categorySource: 'ai', updatedAt: new Date() } },
         );
       }

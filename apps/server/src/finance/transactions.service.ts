@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import type { AccountBalance, AccountKind, Transaction } from '@finobix/contracts';
 import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
+import { CategoryRulesService } from './category-rules.service.js';
 import type { BalanceDoc, FinanceCollections, TransactionDoc } from './models.js';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
@@ -103,7 +104,11 @@ export interface ListQuery {
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export class TransactionsService {
-  constructor(private readonly c: FinanceCollections) {}
+  constructor(private readonly c: FinanceCollections, private readonly rules = new CategoryRulesService(c)) {}
+
+  matchCategoryRule(userId: string, counterparty: string | null) {
+    return this.rules.match(userId, counterparty);
+  }
 
   /**
    * The same spend often arrives twice: bank SMS + UPI app SMS, or SMS + email.
@@ -176,11 +181,13 @@ export class TransactionsService {
       }
     }
     const now = new Date();
+    const rule = tx.categorySource === 'user' ? null : await this.matchCategoryRule(userId, tx.counterparty);
     const doc: TransactionDoc = {
       rawMessageId: null,
       captureId: null,
       requestHash: null,
       ...tx,
+      ...(rule && { categoryId: rule.categoryId, categorySource: 'rule', categoryRuleId: rule._id }),
       _id: randomUUID(),
       userId,
       aiCategorizedAt: null,

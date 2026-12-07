@@ -2,25 +2,29 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { newIdempotencyKey, type ApiCapture, type ApiClient, type ApiTransaction, type ImageFile } from '../cloud/api';
+import type { Submission } from '../cloud/outbox';
 import { Button, Card, CategoryPicker, Chip, FieldLabel, categoryName, ui, useCategories } from '../components/ui';
 import { fromDateInput, toDateInput } from '../format';
 import { parseRupeesToPaise } from '../money';
 import { colors, radius, shadows } from '../theme';
 
 type Tab = 'manual' | 'text' | 'image';
+export type InitialCapture = { kind: 'image'; file: ImageFile } | { kind: 'text'; text: string };
+type Submit = (item: Submission, key: string) => Promise<ApiCapture | ApiTransaction | null>;
 
 interface Props {
   client: ApiClient;
-  /** A manual entry was saved. */
-  onCreated: (tx: ApiTransaction) => void;
+  initial?: InitialCapture;
+  submit: Submit;
+  onCreated: () => void;
   /** A capture produced a transaction to review. */
   onOpenTransaction: (id: string) => void;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function AddScreen({ client, onCreated, onOpenTransaction }: Props) {
-  const [tab, setTab] = useState<Tab>('manual');
+export function AddScreen({ client, initial, submit, onCreated, onOpenTransaction }: Props) {
+  const [tab, setTab] = useState<Tab>(initial?.kind ?? 'manual');
   return (
     <KeyboardAvoidingView behavior="height" style={styles.flex}>
       <View style={styles.tabWrap}>
@@ -50,13 +54,13 @@ export function AddScreen({ client, onCreated, onOpenTransaction }: Props) {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* Keep each tab mounted so switching doesn't lose what was typed. */}
         <View style={tab === 'manual' ? undefined : styles.hidden}>
-          <ManualForm client={client} onCreated={onCreated} />
+          <ManualForm submitItem={submit} onCreated={onCreated} />
         </View>
         <View style={tab === 'text' ? undefined : styles.hidden}>
-          <TextCapture client={client} onOpenTransaction={onOpenTransaction} />
+          <TextCapture client={client} submitItem={submit} initial={initial?.kind === 'text' ? initial.text : ''} onOpenTransaction={onOpenTransaction} />
         </View>
         <View style={tab === 'image' ? undefined : styles.hidden}>
-          <ImageCapture client={client} onOpenTransaction={onOpenTransaction} />
+          <ImageCapture client={client} submitItem={submit} initial={initial?.kind === 'image' ? initial.file : null} onOpenTransaction={onOpenTransaction} />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -65,10 +69,11 @@ export function AddScreen({ client, onCreated, onOpenTransaction }: Props) {
 
 // ── Manual entry ───────────────────────────────────────────────────────────
 
-function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: ApiTransaction) => void }) {
+function ManualForm({ submitItem, onCreated }: { submitItem: Submit; onCreated: () => void }) {
   const categories = useCategories();
-  // One key per form open: a retry after a lost response never creates a second entry.
-  const [idempotencyKey] = useState(newIdempotencyKey);
+  const [queued, setQueued] = useState(false);
+  const [key] = useState(newIdempotencyKey);
+  const [openedAt] = useState(() => new Date());
   const [amount, setAmount] = useState('');
   const [direction, setDirection] = useState<'debit' | 'credit'>('debit');
   const [date, setDate] = useState(() => toDateInput(new Date()));
@@ -86,27 +91,30 @@ function ManualForm({ client, onCreated }: { client: ApiClient; onCreated: (tx: 
     setError(null);
     const amountPaise = parseRupeesToPaise(amount);
     if (amountPaise === null) return setError('Enter a valid amount, e.g. 249.50');
-    const when = date === today ? new Date() : fromDateInput(date, new Date(2000, 0, 1, 12, 0, 0));
+    const when = date === toDateInput(openedAt) ? openedAt : fromDateInput(date, new Date(2000, 0, 1, 12, 0, 0));
     if (!when) return setError('Enter the date as YYYY-MM-DD (not in the future).');
     setBusy(true);
     try {
-      const tx = await client.createTransaction(
-        {
+      const tx = await submitItem({ kind: 'manual', body: {
           direction,
           amountPaise,
           occurredAt: when.toISOString(),
           ...(categoryId ? { categoryId } : {}),
           counterparty: merchant.trim() || null,
           note: note.trim() || null,
-        },
-        idempotencyKey,
-      );
-      onCreated(tx);
+      } }, key);
+      if (tx) onCreated();
+      else {
+        setQueued(true);
+        setBusy(false);
+      }
     } catch (e) {
       setError(message(e));
       setBusy(false);
     }
   };
+
+  if (queued) return <Card><Status text="Saved — will sync when online" /><Button label="Done" onPress={onCreated} /></Card>;
 
   return (
     <Card>
@@ -190,6 +198,7 @@ const POLL_GIVE_UP_MS = 3 * 60_000;
 type PollState =
   | { phase: 'idle' }
   | { phase: 'uploading' }
+  | { phase: 'queued' }
   | { phase: 'polling'; capture: ApiCapture }
   | { phase: 'finished'; capture: ApiCapture }
   | { phase: 'timeout' }
@@ -198,17 +207,17 @@ type PollState =
 /** Submits a capture and polls GET /v1/captures/:id every 2 s until it's no longer pending or processing. */
 function useCapture(client: ApiClient, onOpenTransaction: (id: string) => void) {
   const [state, setState] = useState<PollState>({ phase: 'idle' });
-  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const alive = useRef(true);
+  const [key, setKey] = useState(newIdempotencyKey);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
       clearTimeout(timer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const poll = (id: string, startedAt: number) => {
     timer.current = setTimeout(async () => {
@@ -229,13 +238,14 @@ function useCapture(client: ApiClient, onOpenTransaction: (id: string) => void) 
     }, POLL_MS);
   };
 
-  const submit = async (create: (key: string) => Promise<ApiCapture>) => {
+  const submit = async (create: (key: string) => ReturnType<Submit>) => {
     setState({ phase: 'uploading' });
     try {
-      const capture = await create(idempotencyKey);
+      const capture = await create(key);
       if (!alive.current) return;
-      // A fresh key for the next capture; a retry of this one already succeeded.
-      setIdempotencyKey(newIdempotencyKey());
+      setKey(newIdempotencyKey());
+      if (!capture) return setState({ phase: 'queued' });
+      if (!('kind' in capture)) throw new Error('Unexpected capture response.');
       if (capture.status === 'pending' || capture.status === 'processing') {
         setState({ phase: 'polling', capture });
         poll(capture.id, Date.now());
@@ -264,6 +274,8 @@ function CaptureResult({ state, onOpenTransaction, onReset }: { state: PollState
       return <Status spinner text="Uploading…" />;
     case 'polling':
       return <Status spinner text={state.capture.status === 'processing' ? 'Reading it with AI…' : 'Waiting to be read…'} />;
+    case 'queued':
+      return <Status text="Saved — will sync when online" />;
     case 'timeout':
       return (
         <Status text="This is taking longer than usual. It keeps processing on the server; check Needs review in a few minutes." onReset={onReset} />
@@ -300,8 +312,10 @@ function Status({ text, spinner, tone, onReset }: { text: string; spinner?: bool
   );
 }
 
-function TextCapture({ client, onOpenTransaction }: { client: ApiClient; onOpenTransaction: (id: string) => void }) {
-  const [text, setText] = useState('');
+function TextCapture({ client, submitItem, initial, onOpenTransaction }: {
+  client: ApiClient; submitItem: Submit; initial: string; onOpenTransaction: (id: string) => void;
+}) {
+  const [text, setText] = useState(initial);
   const [note, setNote] = useState('');
   const cap = useCapture(client, onOpenTransaction);
   const canSend = text.trim().length >= 3 && !cap.busy;
@@ -325,7 +339,7 @@ function TextCapture({ client, onOpenTransaction }: { client: ApiClient; onOpenT
       {cap.state.phase === 'idle' && (
         <Button
           label="Send"
-          onPress={() => void cap.submit((key) => client.captureText(text.trim(), note.trim() || undefined, key))}
+          onPress={() => void cap.submit(key => submitItem({ kind: 'text', text: text.trim(), note: note.trim() || undefined }, key))}
           disabled={!canSend}
           style={{ marginTop: 16 }}
         />
@@ -347,8 +361,10 @@ function TextCapture({ client, onOpenTransaction }: { client: ApiClient; onOpenT
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-function ImageCapture({ client, onOpenTransaction }: { client: ApiClient; onOpenTransaction: (id: string) => void }) {
-  const [file, setFile] = useState<ImageFile | null>(null);
+function ImageCapture({ client, submitItem, initial, onOpenTransaction }: {
+  client: ApiClient; submitItem: Submit; initial: ImageFile | null; onOpenTransaction: (id: string) => void;
+}) {
+  const [file, setFile] = useState(initial);
   const [note, setNote] = useState('');
   const [pickError, setPickError] = useState<string | null>(null);
   const cap = useCapture(client, onOpenTransaction);
@@ -395,7 +411,7 @@ function ImageCapture({ client, onOpenTransaction }: { client: ApiClient; onOpen
       {file && cap.state.phase === 'idle' && (
         <Button
           label="Upload"
-          onPress={() => void cap.submit((key) => client.captureImage(file, note.trim() || undefined, key))}
+          onPress={() => void cap.submit(key => submitItem({ kind: 'image', file, note: note.trim() || undefined }, key))}
           style={{ marginTop: 16 }}
         />
       )}

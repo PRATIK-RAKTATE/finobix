@@ -192,6 +192,17 @@ Redesigned all UI across **web (`apps/web`)** and **Android (`apps/android`)** t
 - [x] **Android native screens (all 10 screens):** Restyled `LoginScreen`, `PermissionScreen`, `DashboardScreen`, `HomeScreen`, `InsightsScreen`, `ReviewScreen`, `AddScreen`, `SettingsScreen`, `TransactionScreen`, and `TransactionsScreen` preserving SMS/API/navigation/export logic intact; `@finobix/android` typecheck passes.
 - [~] **Android physical device / APK UI verification:** Pending on-device visual pass after rebuilding the dev client with the new light minimal theme.
 
+## 2.8 Update 7 Dec 2026 — payee rules, retention, and Android
+
+- [x] Payee categories now apply to new transactions and eligible historical matches. SMS re-parsing and AI leave user-selected categories intact. Existing web Settings and transaction drawer passed local Playwright verification.
+- [x] Finance retention purges 30-day soft deletes and their receipt images. Raw message body expiry is configurable and defaults to keeping bodies. Client approval is pending for the retention period.
+- [x] The Finobix OpenAPI contract covers the public non-ITR API and validates live responses in MongoDB-backed tests.
+- [~] Android share intake, SQLite offline queue, biometric lock, authenticated receipt viewer, and release hardening are implemented. The native manifest and production JavaScript bundle were checked. Gallery, Messages, airplane mode, biometrics, and receipt viewing still need device QA.
+- [~] Android 1.1.0 uses version code `2`. Gradle produced debug and standalone QA APKs. The QA APK is `dist/finobix-v1.1.0-qa-universal.apk`, signed with the existing debug key. Production signing, Play listing work, and live login verification need the owner.
+- [x] New AI-extracted bank names are normalized to institution codes. The existing login mode switch already clears stale errors. Merchant SMS deduplication still needs an anonymized payment SMS sample.
+- [x] Workspace typecheck, parser tests, storage import check, and MongoDB-backed Finobix server tests passed.
+- [ ] The separate optional Brainer replica-set test failed because the legacy TTL index remained. The copied Brainer module needs owner follow-up.
+
 ## 3. Known issues (fix next)
 
 - [x] **Android — logout throws.** Fixed: an empty body returns `undefined`.

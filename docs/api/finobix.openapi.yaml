@@ -1,0 +1,2691 @@
+openapi: 3.1.2
+info:
+  title: Finobix API
+  version: 1.0.0
+  description: Finobix account, ingestion and finance operations. The optional ITR module has a separate OpenAPI contract.
+servers:
+  - url: /v1
+security:
+  - bearerAuth: []
+paths:
+  /auth/register:
+    post:
+      tags:
+        - Auth
+      operationId: register
+      summary: Create an account and session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Register"
+      responses:
+        "201":
+          description: Account created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AuthSession"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /auth/login:
+    post:
+      tags:
+        - Auth
+      operationId: login
+      summary: Create a session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Login"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AuthSession"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /auth/logout:
+    post:
+      tags:
+        - Auth
+      operationId: logout
+      summary: Revoke the current session
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /me:
+    get:
+      tags:
+        - Auth
+      operationId: getCurrentUser
+      summary: Read the signed-in account
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags:
+        - Auth
+      operationId: deleteCurrentUser
+      summary: Delete the account and its stored data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountDelete"
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /me/password:
+    post:
+      tags:
+        - Auth
+      operationId: changePassword
+      summary: Change the password and revoke other sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChange"
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /me/export:
+    get:
+      tags:
+        - Auth
+      operationId: exportCurrentUser
+      summary: Export the account and its finance records
+      responses:
+        "200":
+          description: Account data
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AccountExport"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /sms/batch:
+    post:
+      tags:
+        - Finance
+      operationId: uploadSmsBatch
+      summary: Ingest a batch of bank messages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SmsBatch"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/IngestResult"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /categories:
+    get:
+      tags:
+        - Finance
+      operationId: listCategories
+      summary: List enabled categories
+      security: []
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Category"
+        default:
+          $ref: "#/components/responses/Problem"
+  /category-rules:
+    get:
+      tags:
+        - Finance
+      operationId: listCategoryRules
+      summary: List the signed-in user’s payee rules
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CategoryRule"
+        "401":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags:
+        - Finance
+      operationId: upsertCategoryRule
+      summary: Save one rule per normalized payee and optionally recategorize matching entries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CategoryRuleInput"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/CategoryRuleResult"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /category-rules/{id}:
+    delete:
+      tags:
+        - Finance
+      operationId: deleteCategoryRule
+      summary: Delete the signed-in user’s rule
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /transactions:
+    get:
+      tags:
+        - Finance
+      operationId: listTransactions
+      summary: List active transactions
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 500
+        - name: from
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+        - name: to
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+            description: Exclusive end.
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum:
+              - debit
+              - credit
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]{1,30}$
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum:
+              - sms
+              - email
+              - csv
+              - manual
+              - text
+              - image
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - confirmed
+              - needs_review
+        - name: search
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: institution
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 60
+        - name: accountLast4
+          in: query
+          schema:
+            type: string
+            pattern: ^[0-9]{4}$
+      responses:
+        "200":
+          description: Page of results
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transaction"
+                  meta:
+                    type: object
+                    required:
+                      - pagination
+                    properties:
+                      pagination:
+                        $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags:
+        - Finance
+      operationId: createTransaction
+      summary: Save a manual transaction
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransactionCreate"
+      responses:
+        "200":
+          description: Idempotent replay
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transaction"
+        "201":
+          description: Transaction created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transaction"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /transactions/{id}:
+    get:
+      tags:
+        - Finance
+      operationId: getTransaction
+      summary: Read an active transaction
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transaction"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    patch:
+      tags:
+        - Finance
+      operationId: updateTransaction
+      summary: Edit or confirm a transaction
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransactionPatch"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transaction"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags:
+        - Finance
+      operationId: deleteTransaction
+      summary: Soft delete a transaction
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /captures/text:
+    post:
+      tags:
+        - Finance
+      operationId: createTextCapture
+      summary: Queue a text capture
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TextCapture"
+      responses:
+        "200":
+          description: Idempotent replay
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Capture"
+        "202":
+          description: Capture queued
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Capture"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /captures/image:
+    post:
+      tags:
+        - Finance
+      operationId: createImageCapture
+      summary: Queue a image capture
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/ImageCapture"
+      responses:
+        "200":
+          description: Idempotent replay
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Capture"
+        "202":
+          description: Capture queued
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Capture"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "415":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /captures:
+    get:
+      tags:
+        - Finance
+      operationId: listCaptures
+      summary: List recent captures
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - pending
+              - processing
+              - done
+              - no_transaction
+              - failed
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Capture"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /captures/{id}:
+    get:
+      tags:
+        - Finance
+      operationId: getCapture
+      summary: Read the current state of a capture
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Capture"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /captures/{id}/image:
+    get:
+      tags:
+        - Finance
+      operationId: getCaptureImage
+      summary: Download a private receipt image
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Receipt image bytes
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            image/heic:
+              schema:
+                type: string
+                format: binary
+            image/heif:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /balances:
+    get:
+      tags:
+        - Finance
+      operationId: listBalances
+      summary: List the latest reported account balances
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Balance"
+        "401":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /accounts:
+    get:
+      tags:
+        - Finance
+      operationId: listAccounts
+      summary: List known bank and card accounts
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /summary:
+    get:
+      tags:
+        - Finance
+      operationId: getFinanceSummary
+      summary: Summarize transactions in a date range
+      parameters:
+        - name: from
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+        - name: to
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+            description: Exclusive end.
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Summary"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /emails:
+    get:
+      tags:
+        - Gmail
+      operationId: listEmails
+      summary: List ingested financial emails
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 500
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - parsed
+              - duplicate
+              - ignored
+              - pending_ai
+              - ai_done
+              - failed
+      responses:
+        "200":
+          description: Page of results
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Email"
+                  meta:
+                    type: object
+                    required:
+                      - pagination
+                      - counts
+                    properties:
+                      pagination:
+                        $ref: "#/components/schemas/Pagination"
+                      counts:
+                        type: object
+                        required:
+                          - total
+                          - parsed
+                          - duplicate
+                          - ignored
+                          - pending_ai
+                          - ai_done
+                          - failed
+                        properties:
+                          total:
+                            type: integer
+                            minimum: 0
+                          parsed:
+                            type: integer
+                            minimum: 0
+                          duplicate:
+                            type: integer
+                            minimum: 0
+                          ignored:
+                            type: integer
+                            minimum: 0
+                          pending_ai:
+                            type: integer
+                            minimum: 0
+                          ai_done:
+                            type: integer
+                            minimum: 0
+                          failed:
+                            type: integer
+                            minimum: 0
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /emails/{id}:
+    get:
+      tags:
+        - Gmail
+      operationId: getEmail
+      summary: Read a financial email and available text
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EmailDetail"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /email/accounts:
+    get:
+      tags:
+        - Gmail
+      operationId: listEmailAccounts
+      summary: List connected mailboxes
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EmailAccount"
+        "401":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /email/accounts/oauth-url:
+    post:
+      tags:
+        - Gmail
+      operationId: getGmailAuthorizationUrl
+      summary: Create a Gmail authorization URL
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                returnTo:
+                  type: string
+                  pattern: ^/[A-Za-z0-9/_-]*$
+                  default: /settings
+              additionalProperties: false
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                      - url
+                    properties:
+                      url:
+                        type: string
+                        format: uri
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /email/accounts/{id}/sync:
+    post:
+      tags:
+        - Gmail
+      operationId: syncEmailAccount
+      summary: Queue a mailbox sync
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "202":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/EmailAccount"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /email/accounts/{id}:
+    delete:
+      tags:
+        - Gmail
+      operationId: disconnectEmailAccount
+      summary: Disconnect a mailbox
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: No content
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /email/oauth/callback:
+    get:
+      tags:
+        - Gmail
+      operationId: receiveGmailAuthorization
+      summary: Complete Gmail OAuth using signed state
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+      responses:
+        "303":
+          description: Redirect to the web app with a connected or error status.
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Problem"
+  /ai/calls:
+    get:
+      tags:
+        - AI
+      operationId: listAiCalls
+      summary: List the signed-in user’s AI calls
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 500
+        - name: from
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+        - name: to
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+            description: Exclusive end.
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum:
+              - capture_text
+              - capture_image
+              - sms
+              - email
+              - categorize
+              - itr_extract
+              - itr_statement
+              - itr_tiebreak
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - success
+              - error
+      responses:
+        "200":
+          description: Page of results
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AiCall"
+                  meta:
+                    type: object
+                    required:
+                      - pagination
+                    properties:
+                      pagination:
+                        $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /ai/calls/{id}:
+    get:
+      tags:
+        - AI
+      operationId: getAiCall
+      summary: Read an AI call and its outcome
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiCallDetail"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /ai/summary:
+    get:
+      tags:
+        - AI
+      operationId: getAiSummary
+      summary: Summarize AI usage in a date range
+      parameters:
+        - name: from
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+        - name: to
+          in: query
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: string
+                format: date-time
+            description: Exclusive end.
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiSummary"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /admin/ai-settings:
+    get:
+      tags:
+        - AI
+      operationId: getAiSettings
+      summary: Read global AI settings as an administrator
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiSettingsView"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      tags:
+        - AI
+      operationId: updateAiSettings
+      summary: Save global AI settings with optimistic version checking
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiSettingsInput"
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiSettings"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /admin/ai-settings/history:
+    get:
+      tags:
+        - AI
+      operationId: listAiSettingsHistory
+      summary: List AI settings revisions as an administrator
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AiSettingsHistory"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_.:-]{8,128}$
+  responses:
+    Problem:
+      description: Problem Details error response
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    User:
+      type: object
+      required:
+        - id
+        - email
+        - name
+        - createdAt
+        - isAdmin
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        name:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        isAdmin:
+          type: boolean
+    AuthSession:
+      type: object
+      required:
+        - user
+        - accessToken
+        - expiresAt
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        accessToken:
+          type: string
+          pattern: ^fbx_
+        expiresAt:
+          type: string
+          format: date-time
+    Register:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+      additionalProperties: false
+    Login:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        client:
+          type: string
+          enum:
+            - android
+            - web
+            - other
+          default: other
+        deviceName:
+          type: string
+          maxLength: 80
+      additionalProperties: false
+    PasswordChange:
+      type: object
+      required:
+        - currentPassword
+        - newPassword
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+      additionalProperties: false
+    AccountDelete:
+      type: object
+      required:
+        - password
+      properties:
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+      additionalProperties: false
+    Problem:
+      type: object
+      required:
+        - type
+        - status
+        - title
+        - code
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        title:
+          type: string
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]*$
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+        requestId:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required:
+              - code
+              - message
+            properties:
+              pointer:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+    Pagination:
+      type: object
+      required:
+        - limit
+        - hasMore
+        - nextCursor
+      properties:
+        limit:
+          type: integer
+        hasMore:
+          type: boolean
+        nextCursor:
+          type:
+            - string
+            - "null"
+    SmsBatch:
+      type: object
+      required:
+        - deviceId
+        - messages
+      properties:
+        deviceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{4,64}$
+        messages:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - address
+              - body
+              - date
+            properties:
+              id:
+                type: string
+                minLength: 1
+                maxLength: 128
+              address:
+                type: string
+                minLength: 1
+                maxLength: 64
+              body:
+                type: string
+                maxLength: 5000
+              date:
+                type: integer
+                minimum: 1
+                description: Epoch milliseconds.
+            additionalProperties: false
+          maxItems: 500
+      additionalProperties: false
+    IngestResult:
+      type: object
+      required:
+        - received
+        - transactions
+        - alreadyReceived
+        - duplicates
+        - ignored
+        - queuedForAi
+      properties:
+        received:
+          type: integer
+          minimum: 0
+        transactions:
+          type: integer
+          minimum: 0
+        alreadyReceived:
+          type: integer
+          minimum: 0
+        duplicates:
+          type: integer
+          minimum: 0
+        ignored:
+          type: integer
+          minimum: 0
+        queuedForAi:
+          type: integer
+          minimum: 0
+    Category:
+      type: object
+      required:
+        - id
+        - label
+        - description
+        - builtIn
+      properties:
+        id:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{1,30}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 40
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 300
+        builtIn:
+          type: boolean
+    CategoryRule:
+      type: object
+      required:
+        - id
+        - matchValue
+        - categoryId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        matchValue:
+          type: string
+          minLength: 1
+          maxLength: 120
+        categoryId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CategoryRuleInput:
+      type: object
+      required:
+        - matchValue
+        - categoryId
+      properties:
+        matchValue:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed before validation and matched by case-insensitive equality.
+        categoryId:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{1,30}$
+        applyToExisting:
+          type: boolean
+          default: false
+      additionalProperties: false
+    CategoryRuleResult:
+      type: object
+      required:
+        - rule
+        - updatedCount
+      properties:
+        rule:
+          $ref: "#/components/schemas/CategoryRule"
+        updatedCount:
+          type: integer
+          minimum: 0
+    ForeignAmount:
+      type: object
+      required:
+        - currency
+        - amountMinor
+        - decimals
+      properties:
+        currency:
+          type: string
+        amountMinor:
+          type: integer
+        decimals:
+          type: integer
+          minimum: 0
+    Transaction:
+      type: object
+      required:
+        - id
+        - source
+        - direction
+        - amountPaise
+        - currency
+        - foreignAmount
+        - counterparty
+        - categoryId
+        - status
+        - occurredAt
+        - institution
+        - accountKind
+        - accountLast4
+        - channel
+        - reference
+        - balancePaise
+        - categorySource
+        - note
+        - captureId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+          enum:
+            - sms
+            - email
+            - csv
+            - manual
+            - text
+            - image
+        direction:
+          type: string
+          enum:
+            - debit
+            - credit
+        amountPaise:
+          type: integer
+          description: Amount in integer paise.
+        currency:
+          const: INR
+        foreignAmount:
+          anyOf:
+            - $ref: "#/components/schemas/ForeignAmount"
+            - type: "null"
+        counterparty:
+          type:
+            - string
+            - "null"
+        categoryId:
+          type: string
+        status:
+          type: string
+          enum:
+            - confirmed
+            - needs_review
+        occurredAt:
+          type: string
+          format: date-time
+        institution:
+          type:
+            - string
+            - "null"
+        accountKind:
+          type: string
+          enum:
+            - bank
+            - card
+            - wallet
+            - unknown
+        accountLast4:
+          type:
+            - string
+            - "null"
+          pattern: ^[0-9]{4}$
+        channel:
+          type: string
+          enum:
+            - upi
+            - card
+            - netbanking
+            - neft
+            - imps
+            - rtgs
+            - atm
+            - autodebit
+            - other
+        reference:
+          type:
+            - string
+            - "null"
+        balancePaise:
+          type:
+            - integer
+            - "null"
+          description: Amount in integer paise.
+        categorySource:
+          type: string
+          enum:
+            - rule
+            - ai
+            - user
+        note:
+          type:
+            - string
+            - "null"
+        captureId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        bill:
+          type:
+            - object
+            - "null"
+    TransactionCreate:
+      type: object
+      required:
+        - direction
+        - amountPaise
+        - occurredAt
+      properties:
+        direction:
+          type: string
+          enum:
+            - debit
+            - credit
+        amountPaise:
+          type: integer
+          description: Amount in integer paise.
+          minimum: 1
+          maximum: 1000000000000
+        occurredAt:
+          type: string
+          format: date-time
+        categoryId:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{1,30}$
+        counterparty:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 120
+        note:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        channel:
+          type: string
+          enum:
+            - upi
+            - card
+            - netbanking
+            - neft
+            - imps
+            - rtgs
+            - atm
+            - autodebit
+            - other
+          default: other
+        accountKind:
+          type: string
+          enum:
+            - bank
+            - card
+            - wallet
+            - unknown
+          default: unknown
+        accountLast4:
+          type:
+            - string
+            - "null"
+          pattern: ^[0-9]{4}$
+        institution:
+          type:
+            - string
+            - "null"
+          maxLength: 60
+      additionalProperties: false
+    TransactionPatch:
+      type: object
+      properties:
+        direction:
+          type: string
+          enum:
+            - debit
+            - credit
+        amountPaise:
+          type: integer
+          description: Amount in integer paise.
+          minimum: 1
+          maximum: 1000000000000
+        occurredAt:
+          type: string
+          format: date-time
+        categoryId:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{1,30}$
+        counterparty:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 120
+        note:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        status:
+          const: confirmed
+      additionalProperties: false
+      minProperties: 1
+    TextCapture:
+      type: object
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          minLength: 3
+          maxLength: 20000
+        note:
+          type: string
+          maxLength: 500
+      additionalProperties: false
+    ImageCapture:
+      type: object
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+          description: JPEG, PNG, WebP or HEIC/HEIF up to 10 MiB.
+        note:
+          type: string
+          maxLength: 500
+    Capture:
+      type: object
+      required:
+        - id
+        - kind
+        - status
+        - text
+        - contentType
+        - sizeBytes
+        - note
+        - error
+        - transactionId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - image
+            - text
+        status:
+          type: string
+          enum:
+            - pending
+            - processing
+            - done
+            - no_transaction
+            - failed
+        text:
+          type:
+            - string
+            - "null"
+        contentType:
+          type:
+            - string
+            - "null"
+        sizeBytes:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        note:
+          type:
+            - string
+            - "null"
+        error:
+          type:
+            - string
+            - "null"
+        transactionId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    Balance:
+      type: object
+      required:
+        - institution
+        - accountKind
+        - accountLast4
+        - balancePaise
+        - source
+        - reportedAt
+      properties:
+        institution:
+          type:
+            - string
+            - "null"
+        accountKind:
+          type: string
+          enum:
+            - bank
+            - card
+            - wallet
+            - unknown
+        accountLast4:
+          type:
+            - string
+            - "null"
+          pattern: ^[0-9]{4}$
+        balancePaise:
+          type: integer
+          description: Amount in integer paise.
+        source:
+          type: string
+          enum:
+            - sms
+            - email
+            - csv
+            - manual
+            - text
+            - image
+        reportedAt:
+          type: string
+          format: date-time
+    Account:
+      type: object
+      required:
+        - institution
+        - accountKind
+        - accountLast4
+      properties:
+        institution:
+          type:
+            - string
+            - "null"
+        accountKind:
+          type: string
+          enum:
+            - bank
+            - card
+            - wallet
+            - unknown
+        accountLast4:
+          type:
+            - string
+            - "null"
+          pattern: ^[0-9]{4}$
+    Summary:
+      type: object
+      required:
+        - spentPaise
+        - receivedPaise
+        - count
+        - byCategory
+        - foreign
+      properties:
+        spentPaise:
+          type: integer
+          description: Amount in integer paise.
+        receivedPaise:
+          type: integer
+          description: Amount in integer paise.
+        count:
+          type: integer
+          minimum: 0
+        byCategory:
+          type: array
+          items:
+            type: object
+            required:
+              - categoryId
+              - spentPaise
+              - count
+            properties:
+              categoryId:
+                type: string
+              spentPaise:
+                type: integer
+                description: Amount in integer paise.
+              count:
+                type: integer
+                minimum: 0
+        foreign:
+          type: array
+          description: Totals for foreign payments awaiting a rupee amount.
+          items:
+            type: object
+            required: [currency, decimals, direction, amountMinor, count]
+            properties:
+              currency:
+                type: string
+              decimals:
+                type: integer
+              direction:
+                enum: [debit, credit]
+              amountMinor:
+                type: integer
+              count:
+                type: integer
+                minimum: 0
+    EmailAccount:
+      type: object
+      required:
+        - id
+        - email
+        - displayName
+        - status
+        - syncStatus
+        - lastSyncedAt
+        - lastSyncError
+        - lastSyncResult
+        - createdAt
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+        syncStatus:
+          type: string
+        lastSyncedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        lastSyncError:
+          type:
+            - string
+            - "null"
+        lastSyncResult:
+          anyOf:
+            - $ref: "#/components/schemas/IngestResult"
+            - type: "null"
+        createdAt:
+          type: string
+          format: date-time
+    Email:
+      type: object
+      required:
+        - id
+        - sender
+        - subject
+        - receivedAt
+        - status
+        - attempts
+        - error
+        - aiCallId
+        - transaction
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        sender:
+          type: string
+        subject:
+          type:
+            - string
+            - "null"
+        receivedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - parsed
+            - duplicate
+            - ignored
+            - pending_ai
+            - ai_done
+            - failed
+        attempts:
+          type: integer
+          minimum: 0
+        error:
+          type:
+            - string
+            - "null"
+        aiCallId:
+          type:
+            - string
+            - "null"
+        transaction:
+          type:
+            - object
+            - "null"
+          required:
+            - id
+            - direction
+            - amountPaise
+            - currency
+            - foreignAmount
+            - counterparty
+            - categoryId
+            - status
+          properties:
+            id:
+              type: string
+            direction:
+              type: string
+              enum:
+                - debit
+                - credit
+            amountPaise:
+              type: integer
+              description: Amount in integer paise.
+            currency:
+              const: INR
+            foreignAmount:
+              anyOf:
+                - $ref: "#/components/schemas/ForeignAmount"
+                - type: "null"
+            counterparty:
+              type:
+                - string
+                - "null"
+            categoryId:
+              type: string
+            status:
+              type: string
+              enum:
+                - confirmed
+                - needs_review
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    EmailDetail:
+      allOf:
+        - $ref: "#/components/schemas/Email"
+        - type: object
+          required:
+            - body
+          properties:
+            body:
+              type:
+                - string
+                - "null"
+              description: Null when the raw body was purged.
+    AiCall:
+      type: object
+      required:
+        - id
+        - requestId
+        - kind
+        - subjectType
+        - subjectId
+        - capability
+        - tier
+        - status
+        - errorCode
+        - errorMessage
+        - model
+        - provider
+        - inputTokens
+        - outputTokens
+        - costUsd
+        - latencyMs
+        - createdAt
+      properties:
+        id:
+          type: string
+        requestId:
+          type: string
+        kind:
+          type: string
+          enum:
+            - capture_text
+            - capture_image
+            - sms
+            - email
+            - categorize
+            - itr_extract
+            - itr_statement
+            - itr_tiebreak
+        subjectType:
+          type: string
+        subjectId:
+          type: string
+        capability:
+          type: string
+          enum:
+            - decisions
+            - vision
+            - text
+        tier:
+          type: string
+          enum:
+            - low
+            - medium
+            - high
+        status:
+          type: string
+          enum:
+            - success
+            - error
+        errorCode:
+          type:
+            - string
+            - "null"
+        errorMessage:
+          type:
+            - string
+            - "null"
+        model:
+          type:
+            - string
+            - "null"
+        provider:
+          type:
+            - string
+            - "null"
+        inputTokens:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        outputTokens:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        costUsd:
+          type:
+            - number
+            - "null"
+        latencyMs:
+          type:
+            - number
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+    AiCallDetail:
+      allOf:
+        - $ref: "#/components/schemas/AiCall"
+        - type: object
+          required:
+            - input
+            - output
+            - outcome
+          properties:
+            input: {}
+            output: {}
+            outcome:
+              type: object
+              required:
+                - summary
+                - transactionId
+              properties:
+                summary:
+                  type: string
+                transactionId:
+                  type:
+                    - string
+                    - "null"
+    AiSummary:
+      type: object
+      required:
+        - calls
+        - errors
+        - inputTokens
+        - outputTokens
+        - costUsd
+        - byKind
+      properties:
+        calls:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+        inputTokens:
+          type: integer
+          minimum: 0
+        outputTokens:
+          type: integer
+          minimum: 0
+        costUsd:
+          type: number
+        byKind:
+          type: array
+          items:
+            type: object
+            required:
+              - kind
+              - calls
+              - errors
+              - inputTokens
+              - outputTokens
+              - costUsd
+              - avgLatencyMs
+            properties:
+              kind:
+                type: string
+                enum:
+                  - capture_text
+                  - capture_image
+                  - sms
+                  - email
+                  - categorize
+                  - itr_extract
+                  - itr_statement
+                  - itr_tiebreak
+              calls:
+                type: integer
+                minimum: 0
+              errors:
+                type: integer
+                minimum: 0
+              inputTokens:
+                type: integer
+                minimum: 0
+              outputTokens:
+                type: integer
+                minimum: 0
+              costUsd:
+                type: number
+              avgLatencyMs:
+                type: number
+    AiCategory:
+      type: object
+      required:
+        - id
+        - label
+        - description
+        - enabled
+        - builtIn
+      properties:
+        id:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{1,30}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 40
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 300
+        enabled:
+          type: boolean
+        builtIn:
+          type: boolean
+    AiSettings:
+      type: object
+      required:
+        - version
+        - prompts
+        - categories
+        - updatedAt
+        - updatedBy
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        prompts:
+          type: object
+          required:
+            - extraction
+            - categorize
+          properties:
+            extraction:
+              type: string
+              minLength: 20
+              maxLength: 8000
+            categorize:
+              type: string
+              minLength: 20
+              maxLength: 8000
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiCategory"
+        updatedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updatedBy:
+          type:
+            - string
+            - "null"
+    AiSettingsInput:
+      type: object
+      required:
+        - expectedVersion
+        - prompts
+        - categories
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+        prompts:
+          type: object
+          required:
+            - extraction
+            - categorize
+          properties:
+            extraction:
+              type: string
+              minLength: 20
+              maxLength: 8000
+            categorize:
+              type: string
+              minLength: 20
+              maxLength: 8000
+        categories:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - label
+              - description
+              - enabled
+            properties:
+              id:
+                type: string
+                pattern: ^[a-z][a-z0-9_]{1,30}$
+              label:
+                type: string
+                minLength: 1
+                maxLength: 40
+              description:
+                type:
+                  - string
+                  - "null"
+                maxLength: 300
+              enabled:
+                type: boolean
+            additionalProperties: false
+          minItems: 2
+          maxItems: 50
+      additionalProperties: false
+    AiSettingsView:
+      type: object
+      required:
+        - current
+        - defaults
+        - placeholder
+        - rendered
+      properties:
+        current:
+          $ref: "#/components/schemas/AiSettings"
+        defaults:
+          type: object
+          required:
+            - prompts
+            - categories
+          properties:
+            prompts:
+              type: object
+              required:
+                - extraction
+                - categorize
+              properties:
+                extraction:
+                  type: string
+                  minLength: 20
+                  maxLength: 8000
+                categorize:
+                  type: string
+                  minLength: 20
+                  maxLength: 8000
+            categories:
+              type: array
+              items:
+                $ref: "#/components/schemas/AiCategory"
+        placeholder:
+          type: string
+        rendered:
+          type: object
+          required:
+            - extraction
+            - categorize
+          properties:
+            extraction:
+              type: string
+              minLength: 20
+              maxLength: 8000
+            categorize:
+              type: string
+              minLength: 20
+              maxLength: 8000
+    AiSettingsHistory:
+      type: object
+      required: [version, prompts, categories, updatedAt, updatedBy]
+      properties:
+        prompts:
+          type: object
+          required: [extraction, categorize]
+          properties:
+            extraction:
+              type: string
+            categorize:
+              type: string
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiCategory"
+        version:
+          type: integer
+          minimum: 0
+        updatedAt:
+          type: string
+          format: date-time
+        updatedBy:
+          type: string
+    AccountExport:
+      type: object
+      required:
+        - user
+        - transactions
+        - balances
+        - captures
+        - categoryRules
+        - aiCalls
+        - emailAccounts
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        transactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+        balances:
+          type: array
+          items:
+            $ref: "#/components/schemas/Balance"
+        captures:
+          type: array
+          items:
+            $ref: "#/components/schemas/Capture"
+        categoryRules:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategoryRule"
+        aiCalls:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiCall"
+        emailAccounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/EmailAccount"

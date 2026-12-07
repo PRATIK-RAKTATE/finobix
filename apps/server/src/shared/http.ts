@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'AUTHENTICATION_REQUIRED'
   | 'ACCESS_DENIED'
   | 'RESOURCE_NOT_FOUND'
+  | 'NOT_FOUND'
   | 'RESOURCE_CONFLICT'
   | 'IDEMPOTENCY_CONFLICT'
   | 'PAYLOAD_TOO_LARGE'
@@ -29,6 +30,7 @@ const registry: Record<ErrorCode, { status: number; title: string }> = {
   INVALID_REQUEST: { status: 400, title: 'Malformed request' },
   AUTHENTICATION_REQUIRED: { status: 401, title: 'Authentication required' },
   ACCESS_DENIED: { status: 403, title: 'Access denied' },
+  NOT_FOUND: { status: 404, title: 'Resource not found' },
   RESOURCE_NOT_FOUND: { status: 404, title: 'Resource not found' },
   RESOURCE_CONFLICT: { status: 409, title: 'Conflicting resource state' },
   IDEMPOTENCY_CONFLICT: { status: 409, title: 'Idempotency key reused with a different request' },

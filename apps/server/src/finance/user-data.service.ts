@@ -1,4 +1,5 @@
 import type { BlobStore } from '../shared/blob-store.js';
+import { categoryRuleToApi } from './category-rules.service.js';
 import { captureToApi } from './captures.service.js';
 import type { FinanceCollections } from './models.js';
 import { balanceToApi, toApi } from './transactions.service.js';
@@ -16,13 +17,15 @@ export class FinanceUserData {
 
   /** Uses the API serializers, so no storage keys or request fingerprints leak. */
   async export(userId: string) {
-    const [transactions, balances, captures, aiCalls] = await Promise.all([
+    const [transactions, balances, captures, aiCalls, categoryRules] = await Promise.all([
       this.c.transactions.find({ userId, deletedAt: null }).sort({ occurredAt: -1, _id: -1 }).toArray(),
       this.c.balances.find({ userId }).sort({ reportedAt: -1, _id: -1 }).toArray(),
       this.c.captures.find({ userId }).sort({ createdAt: -1, _id: -1 }).toArray(),
       this.c.aiCalls.find({ userId }, { projection: { userId: 0 } }).sort({ createdAt: -1, _id: -1 }).toArray(),
+      this.c.categoryRules.find({ userId }).sort({ createdAt: 1, _id: 1 }).toArray(),
     ]);
     return {
+      categoryRules: categoryRules.map(categoryRuleToApi),
       transactions: transactions.map(toApi),
       balances: balances.map(balanceToApi),
       captures: captures.map(captureToApi),
@@ -45,6 +48,7 @@ export class FinanceUserData {
       this.c.captures.deleteMany({ userId }),
       this.c.balances.deleteMany({ userId }),
       this.c.aiCalls.deleteMany({ userId }),
+      this.c.categoryRules.deleteMany({ userId }),
     ]);
   }
 }

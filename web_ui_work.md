@@ -193,6 +193,8 @@ The internal ITR API is enabled with `ITR_ENABLED=true`. The web app can request
 
 <!-- Format: METHOD /path — body — response — why the UI needs it -->
 
+- [x] Category-rule API implemented and verified locally via Settings and the transaction drawer, including the count of updated past transactions.
+
 - `GET /v1/category-rules` — — `[{ id, matchValue, categoryId, createdAt, updatedAt }]` — list user-defined payee/number auto-categorization rules in Settings and TransactionDrawer.
 - `POST /v1/category-rules` — `{ matchValue: string (1–120), categoryId: string, applyToExisting?: boolean }` — `{ rule: { id, matchValue, categoryId, createdAt, updatedAt }, updatedCount: number }` — upsert a rule so future transactions whose counterparty or payee number matches `matchValue` (case-insensitive) are automatically assigned `categoryId`, and optionally update all existing matching transactions when `applyToExisting` is true.
 - `DELETE /v1/category-rules/:id` — — `204` — allow deleting an auto-categorization rule from Settings or TransactionDrawer.

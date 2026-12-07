@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { institutionName } from '@finobix/constants';
-import type { ApiClient, ApiTransaction, TransactionPatch } from '../cloud/api';
+import { ApiError, type ApiClient, type ApiTransaction, type TransactionPatch } from '../cloud/api';
 import { SOURCE_LABELS, txTitle } from '../components/CloudTransactionRow';
 import { Button, Card, CategoryPicker, Chip, FieldLabel, StateView, categoryName, ui, useCategories } from '../components/ui';
 import { formatDateTime, formatForeign, formatINR, formatTxAmount, fromDateInput, maskAccount, toDateInput } from '../format';
@@ -264,6 +264,7 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
           </View>
         </Card>
 
+        {tx.captureId && <ReceiptImage key={tx.captureId} client={client} id={tx.captureId} />}
         <Button label="Delete transaction" tone="danger" onPress={remove} busy={saving === 'delete'} disabled={!!saving} style={{ marginTop: 20 }} />
       </ScrollView>
 
@@ -291,7 +292,46 @@ function Detail({ label, value, last }: { label: string; value: string; last?: b
   );
 }
 
+function ReceiptImage({ client, id }: { client: ApiClient; id: string }) {
+  const [uri, setUri] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void client.getCapture(id).then(async capture => {
+      if (capture.kind !== 'image' || !active) return;
+      const downloaded = await client.captureImageUri(id);
+      if (active) setUri(downloaded);
+    }).catch((err: unknown) => {
+      if (active && (!(err instanceof ApiError) || err.status !== 401)) setError(true);
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [client, id]);
+
+  if (loading) return <ActivityIndicator color={colors.primary} accessibilityLabel="Loading receipt" />;
+  if (error) return <Text style={ui.muted}>Image unavailable</Text>;
+  if (!uri) return null;
+  return (
+    <Card>
+      <FieldLabel>Receipt image</FieldLabel>
+      <Pressable accessibilityRole="button" accessibilityLabel="Open receipt image" onPress={() => setOpen(true)}>
+        <Image source={{ uri }} style={styles.receiptThumbnail} resizeMode="contain" onError={() => setError(true)} />
+      </Pressable>
+      <Modal visible={open} onRequestClose={() => setOpen(false)}>
+        <View style={styles.receiptModal}>
+          <Button label="Close image" tone="secondary" onPress={() => setOpen(false)} />
+          <Image source={{ uri }} style={styles.flex} resizeMode="contain" accessibilityLabel="Receipt image" />
+        </View>
+      </Modal>
+    </Card>
+  );
+}
+
 const styles = StyleSheet.create({
+  receiptThumbnail: { height: 160, width: '100%' },
+  receiptModal: { flex: 1, padding: 16, backgroundColor: colors.bg },
   flex: { flex: 1 },
   content: { padding: 16, paddingBottom: 40 },
   hero: {

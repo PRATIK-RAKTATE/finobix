@@ -60,6 +60,7 @@ export async function createApp(options: {
     requireAdmin: auth.requireAdmin,
     extractor: options.extractor,
     rateLimits: config.rateLimits,
+    rawMessageRetentionDays: config.rawMessageRetentionDays,
     aiRate: config.itr.enabled ? rate : undefined,
     ...(config.itr.enabled ? { transactionBill: (userId: string, id: string) => itr!.transactionBill(userId, id) } : {}),
   });

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import type { useAppLock } from '../cloud/useAppLock';
 import type { useCloud } from '../cloud/useCloud';
 import { AccountActions } from '../components/AccountActions';
 import { formatWhen } from '../format';
@@ -10,6 +11,7 @@ type Cloud = ReturnType<typeof useCloud>;
 
 interface Props {
   cloud: Cloud;
+  lock: ReturnType<typeof useAppLock>;
   /** From the last on-phone scan. */
   scannedCount: number;
   transactionCount: number;
@@ -32,7 +34,7 @@ function Row({ label, value, hint, tone, last }: { label: string; value: string;
   );
 }
 
-export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScanAt }: Props) {
+export function SettingsScreen({ cloud, lock, scannedCount, transactionCount, lastScanAt }: Props) {
   const { stats, auth, session } = cloud;
   const signedIn = auth === 'signedIn';
 
@@ -76,6 +78,19 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
         </>
       )}
 
+      <Text style={styles.section}>SECURITY</Text>
+      <View style={styles.card}>
+        <View style={styles.row}>
+          <View style={styles.rowText}>
+            <Text style={styles.rowLabel}>Lock with fingerprint / face</Text>
+            {lock.available === false && <Text style={styles.rowHint}>Set up a device screen lock to turn this on.</Text>}
+            {lock.error && <Text style={styles.rowHint}>{lock.error}</Text>}
+          </View>
+          <Switch accessibilityLabel="Lock with fingerprint / face" value={lock.enabled}
+            disabled={lock.available !== true || lock.busy} onValueChange={value => void lock.setLock(value)} />
+        </View>
+      </View>
+
       <Text style={styles.section}>SENT TO CLOUD</Text>
       <View style={styles.hero}>
         <View style={styles.heroPill}>
@@ -101,6 +116,8 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
           value={cloud.pending === null ? '…' : num(cloud.pending)}
           hint={signedIn ? 'Bank SMS on this phone not sent yet' : 'Will upload after you sign in'}
         />
+        {signedIn && <Row label="Manual entries and captures waiting" value={num(cloud.outbox.count)} />}
+        {signedIn && cloud.outbox.error && <Text style={styles.error}>{cloud.outbox.error}</Text>}
         <Row label="Kept on phone" value={num(stats.filteredOnDevice)} hint="OTPs and messages without an amount, never sent" />
         {stats.failedAttempts > 0 && (
           <Row label="Failed attempts" value={num(stats.failedAttempts)} hint="Messages in uploads that failed; retried automatically" tone="bad" />
@@ -118,12 +135,12 @@ export function SettingsScreen({ cloud, scannedCount, transactionCount, lastScan
         )}
         {signedIn && (
           <Pressable
-            onPress={() => void cloud.sync()}
-            disabled={cloud.syncing}
+            onPress={() => { void cloud.outbox.flush(true); void cloud.sync(); }}
+            disabled={cloud.syncing || cloud.outbox.syncing}
             style={[styles.primary, cloud.syncing && styles.disabled]}
             accessibilityRole="button"
           >
-            {cloud.syncing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>SYNC NOW</Text>}
+            {cloud.syncing || cloud.outbox.syncing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>SYNC NOW</Text>}
           </Pressable>
         )}
       </View>

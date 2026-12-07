@@ -29,6 +29,7 @@ const schema = z.object({
   LOCAL_STORAGE_DIR: optional,
   SESSION_TTL_DAYS: optional,
   WORKERS_ENABLED: optional,
+  RAW_MESSAGE_RETENTION_DAYS: optional,
   ITR_ENABLED: optional,
   ITR_AI_MONTHLY_USD: optional,
   AI_GLOBAL_RPM: optional,
@@ -69,6 +70,7 @@ export interface Config {
   localStorageDir: string;
   sessionTtlMs: number;
   workersEnabled: boolean;
+  rawMessageRetentionDays?: number;
   rateLimits: RateLimits;
   itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
 }
@@ -104,6 +106,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     localStorageDir: e.LOCAL_STORAGE_DIR ?? '.data/uploads',
     sessionTtlMs: Number(e.SESSION_TTL_DAYS ?? 90) * 86_400_000,
     workersEnabled: e.WORKERS_ENABLED !== 'false',
+    rawMessageRetentionDays: e.RAW_MESSAGE_RETENTION_DAYS === undefined ? undefined
+      : positiveInt(e.RAW_MESSAGE_RETENTION_DAYS, 0, 'RAW_MESSAGE_RETENTION_DAYS'),
     rateLimits: {
       smsBatchPerMin: positiveInt(e.RATE_LIMIT_SMS_BATCH_PER_MIN, DEFAULT_RATE_LIMITS.smsBatchPerMin, 'RATE_LIMIT_SMS_BATCH_PER_MIN'),
       capturesPerMin: positiveInt(e.RATE_LIMIT_CAPTURES_PER_MIN, DEFAULT_RATE_LIMITS.capturesPerMin, 'RATE_LIMIT_CAPTURES_PER_MIN'),

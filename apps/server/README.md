@@ -34,16 +34,21 @@ FINOBIX_TEST_MONGODB_URI=mongodb://127.0.0.1:27027 pnpm --filter @finobix/server
 
 ## API (v1)
 
-All endpoints return `{ "data": … }` (and `meta.pagination` on lists). Errors are RFC 9457 `application/problem+json` with a `code`. Everything except register, login, categories and the OAuth callback needs `Authorization: Bearer <token>`.
+The full contract is in [Finobix OpenAPI](../../docs/api/finobix.openapi.yaml).
+
+JSON endpoints return `{ "data": … }` (and `meta.pagination` on lists). Errors are RFC 9457 `application/problem+json` with a `code`. Everything except register, login, categories and the OAuth callback needs `Authorization: Bearer <token>`.
 
 | Method & path | Purpose |
 | --- | --- |
 | `POST /v1/auth/register` · `POST /v1/auth/login` | Returns `{ user, accessToken, expiresAt }`. Login takes `client: "android" \| "web"` |
 | `POST /v1/auth/logout` · `GET /v1/me` | |
 | `POST /v1/me/password` | `{ currentPassword, newPassword }` (min 8) → `204`. Wrong current password → `INVALID_CREDENTIALS`. Signs out every other session |
-| `GET /v1/me/export` | `{ data: { user, transactions, balances, captures, emailAccounts } }`. No password hashes, tokens or storage keys |
-| `DELETE /v1/me` | `{ password }` → `204`. Deletes the user, sessions, transactions, raw messages, captures and their images, balances and Gmail connections (tokens revoked at Google, best-effort) |
-| `GET /v1/categories` | Starter categories (public) |
+| `GET /v1/me/export` | `{ data: { user, transactions, balances, captures, aiCalls, categoryRules, emailAccounts } }`. No password hashes, tokens or storage keys |
+| `DELETE /v1/me` | `{ password }` → `204`. Deletes the user, sessions, transactions, raw messages, captures and their images, balances, category rules and Gmail connections (tokens revoked at Google, best-effort) |
+| `GET /v1/categories` | Enabled categories (public) |
+| `GET /v1/category-rules` | List the signed-in user's payee rules |
+| `POST /v1/category-rules` | Save a rule for the trimmed, case-insensitive payee in `matchValue` (1–120 characters). Takes `categoryId` and optional `applyToExisting`. Returns `{ rule, updatedCount }` in a 200 envelope. User-selected categories are preserved. |
+| `DELETE /v1/category-rules/:id` | Remove the signed-in user's rule. Returns 204 on removal or 404 `NOT_FOUND` for a missing or inaccessible rule. |
 | `POST /v1/sms/batch` | `{ deviceId, messages: [{ id, address, body, date }] }`, up to 500. Safe to resend. Returns counts. Rate limited (see below) |
 | `POST /v1/transactions` | Manual expense or income. Send `Idempotency-Key` to make retries safe |
 | `GET /v1/transactions` | `limit, cursor, from, to, direction, categoryId, source, status, search, institution, accountLast4` |
@@ -52,7 +57,7 @@ All endpoints return `{ "data": … }` (and `meta.pagination` on lists). Errors 
 | `POST /v1/captures/image` | Multipart `file` (JPEG/PNG/WebP/HEIC, ≤ 10 MB) plus optional `note` → 202 |
 | `GET /v1/captures` · `GET /v1/captures/:id` · `GET /v1/captures/:id/image` | Poll the status: `pending → done \| no_transaction \| failed` |
 | `GET/PUT /v1/admin/ai-settings` · `GET /v1/admin/ai-settings/history` | **Admins only** (`ADMIN_EMAILS`): the system prompts and category list used by every AI call, versioned. `GET /v1/categories` serves the enabled categories |
-| `GET /v1/emails` · `GET /v1/emails/:id` | Captured emails with status (`parsed, duplicate, ignored, pending_ai, ai_done, failed`), linked transaction and AI call. Filters `limit, cursor, status`; totals per status in `meta.counts`. The detail adds `body` |
+| `GET /v1/emails` · `GET /v1/emails/:id` | Captured emails with status (`parsed, duplicate, ignored, pending_ai, ai_done, failed`), linked transaction and AI call. Filters `limit, cursor, status`; totals per status in `meta.counts`. The detail adds `body`, which is null after raw message retention |
 | `GET /v1/ai/calls` · `GET /v1/ai/calls/:id` · `GET /v1/ai/summary` | The user's own AI activity: every AI call made for them with input, output, model, tokens, cost, latency and outcome. Kept 90 days (`ai_calls` collection) |
 | `GET /v1/balances` | Latest reported balance per account |
 | `GET /v1/accounts` | Distinct `[{ institution, accountKind, accountLast4 }]` seen in transactions and balances |
@@ -64,15 +69,22 @@ All endpoints return `{ "data": … }` (and `meta.pagination` on lists). Errors 
 
 ### Rate limits
 
-Upload endpoints are limited per user, per minute. Over the limit they return `429 RATE_LIMIT_EXCEEDED` with `Retry-After` (seconds). The counters are in memory, per process.
+Upload and category rule changes are limited per user, per minute. Over the limit they return `429 RATE_LIMIT_EXCEEDED` with `Retry-After` (seconds). The counters are in memory, per process.
 
 | Endpoints | Default | Setting |
 | --- | --- | --- |
 | `POST /v1/sms/batch` | 60 | `RATE_LIMIT_SMS_BATCH_PER_MIN` |
 | `POST /v1/captures/text` and `/v1/captures/image` (one shared quota) | 30 | `RATE_LIMIT_CAPTURES_PER_MIN` |
 | `POST /v1/transactions` | 120 | `RATE_LIMIT_MANUAL_PER_MIN` |
+| `POST /v1/category-rules` and `DELETE /v1/category-rules/:id` (one shared quota) | 120 | `RATE_LIMIT_MANUAL_PER_MIN` |
 | `POST /v1/auth/register` · `/v1/auth/login` | 10 per IP + email | |
 | `POST /v1/me/password` · `DELETE /v1/me` | 10 per user | |
+
+### Data retention
+
+The finance worker runs retention daily. It permanently removes transactions soft-deleted more than 30 days ago and deletes their linked receipt images. Capture metadata and raw-message links remain so retries and SMS re-parsing preserve the deletion.
+
+Set `RAW_MESSAGE_RETENTION_DAYS` to an approved positive integer to remove stored SMS and email bodies older than that many days. The job retains message metadata and skips active extraction leases. Leave it unset to keep message bodies. AI call records have a separate 90-day lifetime.
 
 ### How data flows
 
