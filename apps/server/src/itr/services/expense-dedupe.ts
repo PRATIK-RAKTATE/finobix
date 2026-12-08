@@ -9,6 +9,7 @@ const AMOUNT_TOLERANCE = 100;
 
 export type DedupeItem = {
   _id: string;
+  primaryMailbox?: boolean;
   status: Bill['status'];
   vendor: string;
   invoiceNumber: string | null;
@@ -47,9 +48,10 @@ function typeRank(type: ExpenseDocumentType | null) {
   return 3;
 }
 
-/** Sort order for picking a group's primary: approved first, then document type, attachment, earliest. */
+/** Prefer the selected mailbox, then approved documents and stronger originals. */
 export function comparePrimary(a: DedupeItem, b: DedupeItem): number {
-  return Number(b.status === 'approved') - Number(a.status === 'approved')
+  return Number(Boolean(b.primaryMailbox)) - Number(Boolean(a.primaryMailbox))
+    || Number(b.status === 'approved') - Number(a.status === 'approved')
     || typeRank(a.documentType) - typeRank(b.documentType)
     || Number(a.documentSource !== 'attachment') - Number(b.documentSource !== 'attachment')
     || a.emailDate - b.emailDate

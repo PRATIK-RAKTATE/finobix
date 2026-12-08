@@ -52,7 +52,7 @@ export function LoginScreen({ serverUrl, onSubmit, onSkip, notice }: Props) {
           {mode === 'login' ? 'Sign in to Finobix' : 'Create your account'}
         </Text>
         <Text style={styles.body}>
-          Signing in uploads your bank SMS to your Finobix account so your transactions are backed up and available on the web. OTPs and messages without an amount stay on this phone.
+          Sign in to see your transactions on your phone and on the web. You can choose to upload financial SMS from Settings after signing in.
         </Text>
 
         {noServer && (
@@ -142,7 +142,7 @@ export function LoginScreen({ serverUrl, onSubmit, onSkip, notice }: Props) {
             <Pressable onPress={onSkip} disabled={busy} style={({ pressed }) => [styles.skip, pressed && styles.pressed]} accessibilityRole="button">
               <Text style={styles.skipText}>Skip for now</Text>
             </Pressable>
-            <Text style={styles.hint}>Nothing is uploaded until you sign in. You can sign in later from Settings.</Text>
+            <Text style={styles.hint}>Use Finobix on this phone. You can sign in later from Settings.</Text>
           </>
         )}
       </ScrollView>

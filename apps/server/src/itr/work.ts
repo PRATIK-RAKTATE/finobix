@@ -2,16 +2,29 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrainerError } from '../brainer/index.js';
 import { logger } from '../brainer/observe.js';
-import type { EmailSource } from '../email/services/attachment.service.js';
+import { mailboxFailure, type EmailSource } from '../email/services/attachment.service.js';
 import { ApiError } from '../shared/http.js';
-import type { ItrCollections, Run } from './models.js';
+import type { Collection, Filter } from 'mongodb';
+import type { CaptureDoc } from '../finance/models.js';
+import type { BlobStore } from '../shared/blob-store.js';
+import type { ItrMailboxSearch } from '@finobix/contracts';
+import type { ItrCollections, Run, TransactionCollection } from './models.js';
 import type { BillsService } from './services/bills.service.js';
+import type { DocumentsService } from './services/documents.service.js';
 import { discoverCandidate, discoveryQuery } from './services/discovery.service.js';
+import type { InvoiceSearchService } from './services/invoice-search.service.js';
+import type { StatementCorroboration } from './services/statement-corroboration.js';
 import type { StatementsService } from './services/statements.service.js';
 
 const LEASE = 120_000;
 const PERIOD = 1_000;
 const MAX_DISCOVERY_JOBS = 1;
+function pendingReceipt(): Filter<CaptureDoc> {
+  return {
+    kind: 'image', status: { $in: ['done', 'no_transaction', 'failed'] }, itrForward: true, storageKey: { $type: 'string' },
+    $or: [{ itrForwardAfter: { $exists: false } }, { itrForwardAfter: { $lte: new Date() } }],
+  };
+}
 const transient = new Set(['RATE_LIMIT', 'BUSY', 'TIMEOUT', 'PROVIDER']);
 
 export class ItrWork {
@@ -33,6 +46,10 @@ export class ItrWork {
     private readonly accountExists: (userId: string) => Promise<boolean>,
     /** Matches bills and transactions for one FY. Runs after a scan completes or a statement is parsed. */
     private readonly reconcile?: (userId: string, fy: string, signal: AbortSignal) => Promise<unknown>,
+    private readonly documents?: DocumentsService,
+    private readonly corroboration?: StatementCorroboration,
+    private readonly invoices?: InvoiceSearchService,
+    private readonly receipts?: { captures: Collection<CaptureDoc>; blobs: BlobStore; transactions: TransactionCollection },
   ) {}
 
   /** Best effort: a failed match pass never fails the document that triggered it. "Match again" can retry. */
@@ -155,12 +172,16 @@ export class ItrWork {
   async runOnce() {
     this.scanningReady = true;
     const now = Date.now();
-    const [runs, statements, bills] = await Promise.all([
+    const [runs, statements, bills, matching, documents, receipts] = await Promise.all([
       this.c.runs.distinct('userId', { active: true, state: { $in: ['discovering', 'running'] } }),
       this.c.statements.distinct('userId', { status: { $in: ['uploaded', 'parsing'] } }),
-      this.c.bills.distinct('userId', { status: { $in: ['candidate', 'processing'] }, forceEscalation: { $exists: true } }),
+      this.c.bills.distinct('userId', { status: { $in: ['candidate', 'processing'] }, $or: [{ forceEscalation: { $exists: true } }, { uploadId: { $exists: true } }, { standalone: true }] }),
+      this.invoices ? this.c.statements.distinct('userId', { status: 'parsed', $or: [{ matchingPending: true }, { emailSearchStatus: { $in: ['queued', 'searching'] } }] }) : [],
+      this.documents ? this.c.documents.distinct('userId', { status: { $in: ['uploaded', 'classifying'] } }) : [],
+      this.receipts ? this.receipts.captures.distinct('userId', pendingReceipt()) : [],
     ]);
-    const pending = [...new Set([...runs, ...statements, ...bills])].filter(userId => (this.backoff.get(userId)?.until ?? 0) <= now);
+    for (const userId of receipts) if (await this.accountExists(userId)) await this.ensure(userId);
+    const pending = [...new Set([...runs, ...statements, ...bills, ...documents, ...matching, ...receipts])].filter(userId => (this.backoff.get(userId)?.until ?? 0) <= now);
     const ready = await this.c.work.find({
       userId: { $in: pending }, deleting: { $ne: true },
       $and: [
@@ -221,36 +242,116 @@ export class ItrWork {
       try { await this.discover(run, signal); } finally { this.discoveryJobs--; }
       return true;
     }
+    if (this.receipts && this.documents) {
+      const { captures, blobs, transactions } = this.receipts;
+      const receipt = await captures.findOne({ userId, ...pendingReceipt() }, { sort: { createdAt: 1 } });
+      if (receipt) {
+        const filter = { userId, _id: receipt._id, itrForward: true };
+        await this.processDocument(userId, signal, async () => {
+          const txn = receipt.transactionId && await transactions.findOne({ userId, _id: receipt.transactionId }, { projection: { occurredAt: 1 } });
+          const document = await this.documents!.importReceipt(receipt, blobs, txn ? txn.occurredAt : receipt.createdAt);
+          signal.throwIfAborted();
+          await captures.updateOne(filter, { $set: { itrDocumentId: document._id }, $unset: { itrForward: '', itrForwardAfter: '' } });
+        }, async (state) => {
+          if (state === 'error') {
+            logger.warn({ event: 'itr_receipt_import_failed' });
+            await captures.updateOne(filter, { $set: { itrForwardAfter: new Date(Date.now() + 60_000) } });
+          }
+        });
+        return true;
+      }
+    }
+    const doc = this.documents && await this.c.documents.findOneAndUpdate(
+      { userId, status: { $in: ['uploaded', 'classifying'] } },
+      { $set: { status: 'classifying', updatedAt: Date.now() } }, { sort: { createdAt: 1 }, returnDocument: 'after' },
+    );
+    if (doc) {
+      await this.processDocument(userId, signal, () => this.documents!.dispatch(doc, signal), (state, message) =>
+        this.documents!.stage(userId, doc._id, state === 'retry' ? 'uploaded' : 'error', message));
+      return true;
+    }
     const statement = await this.c.statements.findOneAndUpdate(
       { userId, status: { $in: ['uploaded', 'parsing'] } },
       { $set: { status: 'parsing', updatedAt: Date.now() } }, { sort: { createdAt: 1 }, returnDocument: 'after' },
     );
     if (statement) {
       await this.processDocument(userId, signal, async () => {
-        await this.statements.process(statement, signal);
-        const parsed = await this.c.statements.findOne({ userId, _id: statement._id, status: 'parsed' }, { projection: { fy: 1 } });
-        if (parsed) await this.settle(userId, parsed.fy, signal);
+        await this.documents?.stageStatement(userId, statement._id, 'extracting');
+        await this.statements.process(statement, signal, this.documents
+          ? status => this.documents!.stageStatement(userId, statement._id, status) : undefined);
+        const result = await this.c.statements.findOne({ userId, _id: statement._id });
+        if (result?.status === 'parsed' && !this.invoices) await this.settle(userId, result.fy, signal);
+        if (result && result.status !== 'parsed') await this.documents?.stageStatement(userId, statement._id,
+          result.status === 'error' ? 'error' : 'needs_review', result.error);
       }, async (state, message) => {
         await this.c.statements.updateOne({ userId, _id: statement._id, status: 'parsing' }, {
           $set: { status: state === 'retry' ? 'uploaded' : 'error', error: message, updatedAt: Date.now() },
           ...(state === 'retry' ? {} : { $unset: { password: '' } }),
         });
+        await this.documents?.stageStatement(userId, statement._id, state === 'retry' ? 'extracting' : 'error', message);
       });
       return true;
     }
     const bill = await this.c.bills.findOneAndUpdate(
-      { userId, ...(!run || run.state !== 'running' ? { forceEscalation: { $exists: true } } : { $or: [{ runId: run._id }, { forceEscalation: { $exists: true } }] }),
+      { userId, $or: [{ uploadId: { $exists: true } }, { standalone: true }, { forceEscalation: { $exists: true } }, ...(run?.state === 'running' ? [{ runId: run._id }] : [])],
         status: { $in: ['candidate', 'processing'] } },
       { $set: { status: 'processing', updatedAt: Date.now() } }, { sort: { createdAt: 1 }, returnDocument: 'after' },
     );
     if (bill) {
-      await this.processDocument(userId, signal, () => this.bills.process(bill, signal), async (state, message) => {
+      await this.processDocument(userId, signal, async () => {
+        if (bill.uploadId) await this.documents?.stage(userId, bill.uploadId, 'extracting');
+        await this.bills.process(bill, signal);
+        if (bill.standalone && !bill.uploadId) await this.settle(userId, bill.fy, signal);
+        if (bill.uploadId) {
+          await this.documents?.stage(userId, bill.uploadId, 'matching');
+          await this.settle(userId, bill.fy, signal);
+          await this.documents?.refreshBills(userId, bill.uploadId);
+        }
+      }, async (state, message) => {
         await this.c.bills.updateOne({ userId, _id: bill._id, status: 'processing' }, {
           $set: { status: state === 'retry' ? 'candidate' : 'error', error: message, updatedAt: Date.now() },
           ...(state === 'retry' ? {} : { $unset: { password: '', forceEscalation: '' } }),
         });
+        if (bill.uploadId) await this.documents?.stage(userId, bill.uploadId, state === 'retry' ? 'extracting' : 'error', message);
       });
       return true;
+    }
+    if (this.invoices && this.corroboration) {
+      const pending = await this.c.statements.findOne({
+        userId, status: 'parsed', $or: [{ matchingPending: true }, { emailSearchStatus: { $in: ['queued', 'searching'] } }],
+      }, { sort: { matchingPending: -1, createdAt: 1 } });
+      if (pending) {
+        await this.processDocument(userId, signal, async () => {
+          if (pending.matchingPending) {
+            await this.documents?.stageStatement(userId, pending._id, 'crosscheck');
+            const rows = await this.c.rows.find({ userId, statementId: pending._id }).sort({ rowIndex: 1 }).toArray();
+            await this.corroboration!.run(pending, rows, signal);
+            await this.documents?.stageStatement(userId, pending._id, 'matching');
+            await this.reconcile?.(userId, pending.fy, signal);
+            if (pending.verification?.status === 'verified') {
+              await this.invoices!.stored(pending, signal);
+              await this.invoices!.queue(pending);
+            } else {
+              await this.documents?.stageStatement(userId, pending._id, 'needs_review');
+            }
+            await this.c.statements.updateOne({ userId, _id: pending._id }, { $unset: { matchingPending: '' } });
+          } else {
+            await this.invoices!.remoteBatch(pending, signal);
+            const result = await this.c.statements.findOne({ userId, _id: pending._id });
+            if (result?.emailSearchStatus === 'complete') {
+              await this.documents?.stageStatement(userId, pending._id, result.corroborationConflicts ? 'needs_review' : 'ready',
+                result.corroborationConflicts ? 'One or more payments conflict with SMS, email or manual records.' : undefined);
+            }
+          }
+        }, async (state, message) => {
+          if (state === 'retry') return;
+          await this.c.statements.updateOne({ userId, _id: pending._id }, {
+            $set: { emailSearchStatus: 'failed' }, $unset: { matchingPending: '' },
+          });
+          await this.documents?.stageStatement(userId, pending._id, 'needs_review', message);
+        });
+        return true;
+      }
     }
     if (run?.state === 'running') {
       const completed = await this.c.runs.updateOne({ userId, _id: run._id, state: 'running' }, {
@@ -268,14 +369,29 @@ export class ItrWork {
     const filter = { userId, _id, state: 'discovering' as const };
     let scanned = 0;
     try {
-      for await (const ref of this.email.search(userId, discoveryQuery(run.fy, settings.senderDomains, run.query), run.accountIds)) {
+      const mailboxes = new Map<string, ItrMailboxSearch>();
+      const report = (result: ItrMailboxSearch) => {
+        if (mailboxes.get(result.accountId)?.status !== 'failed') mailboxes.set(result.accountId, result);
+      };
+      for await (const ref of this.email.search(userId, discoveryQuery(run.fy, settings.senderDomains, run.query), run.accountIds, { report, signal })) {
         signal.throwIfAborted();
         if (!(await this.c.runs.findOne(filter, { projection: { _id: 1 } }))) return;
-        await discoverCandidate(this.c, this.email, run, ref, settings, signal);
+        try {
+          await discoverCandidate(this.c, this.email, run, ref, settings, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          report(mailboxFailure(ref, error));
+        }
         scanned++;
         if (scanned % 10 === 0) await this.c.runs.updateOne(filter, { $max: { emailsScanned: scanned } });
       }
-      await this.c.runs.updateOne(filter, { $set: { state: 'running', discovered: true, emailsScanned: scanned, updatedAt: Date.now() } });
+      const reports = [...mailboxes.values()];
+      const allFailed = !scanned && reports.length > 0 && reports.every(result => result.status === 'failed');
+      await this.c.runs.updateOne(filter, { $set: {
+        state: allFailed ? 'failed' : 'running', active: !allFailed, discovered: !allFailed,
+        emailsScanned: scanned, mailboxes: reports, updatedAt: Date.now(),
+        ...(allFailed ? { error: 'The connected mailboxes could not be searched.', finishedAt: Date.now() } : {}),
+      } });
     } catch (error) {
       if (signal.aborted) return;
       const message = error instanceof ApiError ? error.detail : 'A Gmail message could not be read. Retry this scan.';

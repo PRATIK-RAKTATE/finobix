@@ -28,13 +28,15 @@ export class RetentionService {
     }
 
     if (this.rawMessageDays === undefined) return;
+    // Give recently imported historical alerts and emails (the Gmail backfill reaches back to March 2025) time to finish classification.
     const oldBodies = {
+      $nor: [{ source: { $in: ['sms' as const, 'email' as const] }, status: { $in: ['pending_rules', 'pending_ai'] as const }, createdAt: { $gte: new Date(now.getTime() - this.rawMessageDays * DAY_MS) } }],
       receivedAt: { $lt: new Date(now.getTime() - this.rawMessageDays * DAY_MS) },
       body: { $exists: true },
       $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }],
     };
     await this.c.rawMessages.updateMany(oldBodies, [
-      { $set: { updatedAt: now, status: { $cond: [{ $eq: ['$status', 'pending_ai'] }, 'ignored', '$status'] } } },
+      { $set: { updatedAt: now, status: { $cond: [{ $in: ['$status', ['pending_ai', 'pending_rules']] }, 'ignored', '$status'] } } },
       { $unset: 'body' },
     ]);
   }

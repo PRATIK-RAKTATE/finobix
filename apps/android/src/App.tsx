@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { clearSharedPayloads, getSharedPayloads } from 'expo-sharing';
+import { clearSharedPayloads, getResolvedSharedPayloadsAsync, getSharedPayloads } from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
 import { StatusBar } from 'expo-status-bar';
 import { Alert, AppState, BackHandler, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCloud } from './cloud/useCloud';
 import { AddScreen, type InitialCapture } from './screens/AddScreen';
-import { newIdempotencyKey } from './cloud/api';
+import { newIdempotencyKey, type ImageFile } from './cloud/api';
 import { useAppLock } from './cloud/useAppLock';
 import { Button, Card, ui } from './components/ui';
 import { TabBar, type Tab } from './components/TabBar';
 import { DashboardScreen } from './screens/DashboardScreen';
+import { removeTemporaryFiles } from './screens/ItrDocuments';
 import { InsightsScreen } from './screens/InsightsScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { LoginScreen } from './screens/LoginScreen';
@@ -52,7 +54,7 @@ function Main() {
   const cloud = useCloud();
   const lock = useAppLock();
   const [pendingShare, setPendingShare] = useState<InitialCapture | null>(null);
-  const sms = useSmsTransactions();
+  const sms = useSmsTransactions(cloud.auth === 'skipped');
   /** Screens above Home; empty means Home is showing. */
   const [stack, setStack] = useState<Route[]>([]);
   /** Bumped after any add/edit/delete so server-backed lists reload. */
@@ -67,17 +69,34 @@ function Main() {
   };
   const top = stack.at(-1) ?? null;
   const signedIn = cloud.auth === 'signedIn';
+  const [itrEnabled, setItrEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (signedIn) {
+      setItrEnabled(null);
+      void cloud.client.itrDocuments().then(
+        () => { if (active) setItrEnabled(true); },
+        () => { if (active) setItrEnabled(false); },
+      );
+    } else setItrEnabled(null);
+    return () => { active = false; };
+  }, [signedIn, cloud.client]);
 
   const push = (r: Route) => setStack((s) => [...s, r]);
   const pop = () => setStack((s) => s.slice(0, -1));
   const replace = (r: Route) => setStack((s) => [...s.slice(0, -1), r]);
   const changed = () => setDataVersion((v) => v + 1);
 
-  // Upload after every inbox scan (first load, pull to refresh, returning to the app).
+  const syncEnabled = !!cloud.smsImport;
   useEffect(() => {
-    if (sms.lastScanAt && cloud.auth === 'signedIn') void cloud.sync();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sms.lastScanAt]);
+    if (!signedIn) return;
+    const refresh = () => setDataVersion(v => v + 1);
+    const listener = AppState.addEventListener('change', status => { if (status === 'active') refresh(); });
+    const timer = setInterval(() => {
+      if (syncEnabled && AppState.currentState === 'active') refresh();
+    }, 60_000);
+    return () => { listener.remove(); clearInterval(timer); };
+  }, [signedIn, syncEnabled]);
 
   // Choosing "Sign in" in Settings (or a session expiry) shows the login screen; return home after.
   useEffect(() => {
@@ -85,35 +104,60 @@ function Main() {
   }, [cloud.auth]);
 
   useEffect(() => {
-    const readShare = () => {
+    let reading = false;
+    const readShare = async () => {
+      if (reading) return;
+      const copied: ImageFile[] = [];
       try {
-        const [payload] = getSharedPayloads();
-        if (!payload) return;
-        clearSharedPayloads();
-        if (payload.mimeType === 'text/plain') {
-          setPendingShare({ kind: 'text', text: payload.value });
-        } else if (payload.value.startsWith('content://')) {
-          const type = payload.mimeType ?? 'application/octet-stream';
-          setPendingShare({ kind: 'image', file: { uri: payload.value, type, name: `receipt.${type.split('/')[1] ?? 'img'}` } });
-        } else {
-          Alert.alert('Cannot open this share', 'Share a receipt image or plain text.');
+        const payloads = getSharedPayloads();
+        if (!payloads.length) return;
+        reading = true;
+        const [first] = payloads;
+        if (first.shareType === 'text' || first.shareType === 'url') {
+          setPendingShare({ kind: 'text', text: first.value });
+          clearSharedPayloads();
+          return;
         }
-      } catch {
-        Alert.alert('Cannot open this share', 'The shared file could not be read.');
+        const resolved = await getResolvedSharedPayloadsAsync();
+        if (resolved.length > 40) throw new Error('Share up to 40 files at a time.');
+        for (const entry of resolved) {
+          if (!entry.contentUri) continue;
+          const type = entry.contentMimeType ?? entry.mimeType ?? 'application/octet-stream';
+          const extension = type.split('/').at(-1) ?? 'file';
+          const name = entry.originalName ?? `document.${extension}`;
+          const local = new File(Paths.cache, `finobix-share-${newIdempotencyKey()}`);
+          await new File(entry.contentUri).copy(local);
+          copied.push({ uri: local.uri, type, name });
+        }
+        clearSharedPayloads();
+        if (!copied.length) throw new Error('Share a receipt, document, or plain text.');
+        setPendingShare(copied.length === 1 && copied[0].type.startsWith('image/')
+          ? { kind: 'image', file: copied[0] } : { kind: 'documents', files: copied });
+      } catch (error) {
+        removeTemporaryFiles(copied);
+        Alert.alert('Cannot open this share', error instanceof Error ? error.message : 'The shared file could not be read.');
+      } finally {
+        reading = false;
       }
     };
-    readShare();
-    const link = Linking.addEventListener('url', readShare);
-    const foreground = AppState.addEventListener('change', state => { if (state === 'active') readShare(); });
+    void readShare();
+    const link = Linking.addEventListener('url', () => void readShare());
+    const foreground = AppState.addEventListener('change', state => { if (state === 'active') void readShare(); });
     return () => { link.remove(); foreground.remove(); };
   }, []);
 
   useEffect(() => {
     if (!pendingShare || !signedIn || lock.locked) return;
-    const route = { name: 'add' as const, key: newIdempotencyKey(), initial: pendingShare };
-    setStack(s => [...(s.at(-1)?.name === 'add' ? s.slice(0, -1) : s), route]);
+    if (pendingShare.kind === 'documents' && itrEnabled === null) return;
+    if (pendingShare.kind === 'documents' && !itrEnabled) {
+      removeTemporaryFiles(pendingShare.files);
+      Alert.alert('ITR uploads unavailable', 'Connect to a Finobix server with ITR enabled.');
+    } else {
+      const route = { name: 'add' as const, key: newIdempotencyKey(), initial: pendingShare };
+      setStack(s => [...(s.at(-1)?.name === 'add' ? s.slice(0, -1) : s), route]);
+    }
     setPendingShare(null);
-  }, [pendingShare, signedIn, lock.locked]);
+  }, [pendingShare, signedIn, lock.locked, itrEnabled]);
 
   // Back closes the top screen; on another tab it returns to the Dashboard.
   useEffect(() => {
@@ -153,14 +197,19 @@ function Main() {
             await cloud.authenticate(...args);
             await lock.finishRecovery();
           }}
-          onSkip={lock.recovery ? undefined : () => { setPendingShare(null); void cloud.skip(); }}
-          notice={lock.recovery ? 'Sign in to reset the app lock.' : pendingShare ? 'Sign in to add the shared receipt or text.' : cloud.notice}
+          onSkip={lock.recovery ? undefined : () => {
+            if (pendingShare?.kind === 'documents') removeTemporaryFiles(pendingShare.files);
+            if (pendingShare?.kind === 'image') removeTemporaryFiles([pendingShare.file]);
+            setPendingShare(null);
+            void cloud.skip();
+          }}
+          notice={lock.recovery ? 'Sign in to reset the app lock.' : pendingShare ? 'Sign in to add the shared file or text.' : cloud.notice}
         />
       </>
     );
   }
 
-  if (sms.permission !== 'granted' && !pendingShare && top?.name !== 'add') {
+  if (!signedIn && sms.permission !== 'granted' && !pendingShare && top?.name !== 'add') {
     return (
       <>
         <AppBar />
@@ -190,6 +239,7 @@ function Main() {
         key={top.key}
         client={cloud.client}
         initial={top.initial}
+        itrEnabled={itrEnabled === true}
         submit={cloud.outbox.submit}
         onCreated={() => {
           changed();
@@ -225,7 +275,6 @@ function Main() {
             client={cloud.client}
             dataVersion={dataVersion + cloud.outbox.version}
             syncing={cloud.syncing}
-            onRescanSms={() => void sms.scan()}
             onOpen={openTx}
             onReview={() => selectTab('review')}
             onSeeAll={() => selectTab('transactions')}
@@ -238,7 +287,7 @@ function Main() {
       case 'insights':
         return <InsightsScreen client={cloud.client} dataVersion={dataVersion} />;
       case 'transactions':
-        return <TransactionsScreen client={cloud.client} dataVersion={dataVersion} onRescanSms={() => void sms.scan()} onOpen={openTx} />;
+        return <TransactionsScreen client={cloud.client} dataVersion={dataVersion} onOpen={openTx} />;
     }
   };
 

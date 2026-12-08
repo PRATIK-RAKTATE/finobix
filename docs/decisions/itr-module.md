@@ -22,7 +22,7 @@ Set `ITR_ENABLED=true` on an internal server. Use `ITR_AI_MONTHLY_USD` to set th
 Use the existing Brainer configuration to set a global monthly budget and disable request, response, media and tool payload capture for the prototype. Brainer's captured payloads live outside the user-scoped ITR collections. The route seeder checks that payload capture is disabled before writing its routes.
 
 ```sh
-node --env-file-if-exists=.env apps/server/scripts/seed-itr-routes.mjs
+node --env-file-if-exists=.env apps/server/scripts/seed-ai-routes.mjs
 ```
 
 The script validates its configured model IDs against the provider catalog. Model IDs can be supplied through `ITR_DECISIONS_MODEL`, `ITR_VISION_MODEL` and `ITR_ESCALATION_MODEL`.

@@ -5,7 +5,7 @@ import { AccountKind, PaymentChannel, TransactionDirection } from '@finobix/cont
 import { DEFAULT_RATE_LIMITS, type RateLimits } from '../shared/config.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import type { AiLogService } from './ai-log.service.js';
-import { AiSettingsInput, AiSettingsService, CATEGORIES_PLACEHOLDER, DEFAULT_CATEGORIES, DEFAULT_PROMPTS } from './ai-settings.service.js';
+import { AI_CATEGORIZATION_WARNING, AiSettingsInput, AiSettingsService, CATEGORIES_PLACEHOLDER, DEFAULT_CATEGORIES, DEFAULT_PROMPTS } from './ai-settings.service.js';
 import { categoryRuleToApi, type CategoryRulesService } from './category-rules.service.js';
 import { captureToApi, type CapturesService } from './captures.service.js';
 import { EMAIL_STATUSES, type EmailLogService } from './email-log.service.js';
@@ -40,6 +40,11 @@ const smsBatch = z
       .max(500),
   })
   .strict();
+
+const smsReceiptBatch = smsBatch.extend({
+  messages: smsBatch.shape.messages.min(1).max(25).refine(messages =>
+    new Set(messages.map(message => message.id)).size === messages.length, 'SMS inbox IDs must be unique within a batch'),
+});
 
 const isoDateTime = z.iso.datetime({ offset: true });
 const dateOrDateTime = z.union([z.iso.date(), isoDateTime]).transform((v) => new Date(v.length === 10 ? `${v}T00:00:00+05:30` : v));
@@ -179,6 +184,11 @@ export function createFinanceRouter(deps: {
   });
 
   // ── Ingestion ──────────────────────────────────────────────────────────
+  router.post('/sms/receipts', smsLimiter, json('1mb'), async (req, res) => {
+    const body = parse(smsReceiptBatch, req.body);
+    ok(res, await ingest.receiveSms(userId(res), body.deviceId, body.messages), undefined, 202);
+  });
+
   router.post('/sms/batch', smsLimiter, json('3mb'), async (req, res) => {
     const body = parse(smsBatch, req.body);
     ok(res, await ingest.ingestSms(userId(res), body.deviceId, body.messages));
@@ -329,6 +339,7 @@ export function createFinanceRouter(deps: {
       current,
       defaults: { prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES },
       placeholder: CATEGORIES_PLACEHOLDER,
+      aiCategorizationWarning: AI_CATEGORIZATION_WARNING,
       // Exactly what the model receives as the system prompt right now.
       rendered: {
         extraction: AiSettingsService.render(current.prompts.extraction, current.categories),
@@ -340,6 +351,13 @@ export function createFinanceRouter(deps: {
   router.put('/admin/ai-settings', deps.requireAdmin, json('128kb'), async (req, res) => {
     const body = parse(AiSettingsInput, req.body);
     ok(res, await aiSettings.update(body, res.locals.user!.email));
+  });
+
+  // Off by default. Turning it on must acknowledge the cost warning.
+  router.put('/admin/ai-settings/categorization', deps.requireAdmin, json('1kb'), async (req, res) => {
+    const body = parse(z.object({ enabled: z.boolean(), acknowledgeCost: z.boolean().optional() }).strict(), req.body);
+    if (body.enabled && body.acknowledgeCost !== true) throw new ApiError('VALIDATION_ERROR', AI_CATEGORIZATION_WARNING);
+    ok(res, await aiSettings.setAiCategorization(body.enabled, res.locals.user!.email));
   });
 
   router.get('/admin/ai-settings/history', deps.requireAdmin, async (_req, res) => {

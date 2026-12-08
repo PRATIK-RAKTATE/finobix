@@ -7,6 +7,7 @@ type SmsReaderEvents = {
 };
 
 declare class SmsReaderNativeModule extends NativeModule<SmsReaderEvents> {
+  getPage(date: number, id: string, end: number, limit: number): Promise<RawSms[]>;
   hasPermission(): boolean;
   getMessages(sinceMillis: number, limit: number, oldestFirst: boolean): Promise<RawSms[]>;
 }
@@ -40,6 +41,11 @@ export function hasPermission(): boolean {
 export function getMessages(sinceMillis: number, limit = 5000, oldestFirst = false): Promise<RawSms[]> {
   if (!native) return Promise.resolve([]);
   return native.getMessages(sinceMillis, limit, oldestFirst);
+}
+
+export function getPage(date: number, id: string, end: number, limit: number): Promise<RawSms[]> {
+  if (!native) throw new Error('SMS inbox unavailable');
+  return native.getPage(date, id, end, limit);
 }
 
 /** Called for each business-sender SMS that arrives while the app is open. */

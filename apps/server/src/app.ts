@@ -62,7 +62,11 @@ export async function createApp(options: {
     rateLimits: config.rateLimits,
     rawMessageRetentionDays: config.rawMessageRetentionDays,
     aiRate: config.itr.enabled ? rate : undefined,
-    ...(config.itr.enabled ? { transactionBill: (userId: string, id: string) => itr!.transactionBill(userId, id) } : {}),
+    mailboxSourceRefs: config.itr.enabled,
+    ...(config.itr.enabled ? {
+      transactionBill: (userId: string, id: string) => itr!.transactionBill(userId, id),
+      forwardReceipts: true,
+    } : {}),
   });
   // Existing prototype records remain eligible for account export/deletion while the API is disabled.
   const itrDataExists = config.itr.enabled
@@ -78,7 +82,7 @@ export async function createApp(options: {
     itrBlobs: itrDataExists ? itrBlobs : undefined,
   });
   if (email.source) itr = await createItrModule({
-    db: database.db, email: email.source, blobs: itrBlobs, brainer: options.brainer, rate,
+    db: database.db, email: email.source, blobs: itrBlobs, receiptBlobs: options.blobs, brainer: options.brainer, rate,
     monthlyMicros: config.itr.monthlyMicros, encryptionSecret: config.encryptionSecret,
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions,
   });

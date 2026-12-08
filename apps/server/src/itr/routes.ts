@@ -1,23 +1,55 @@
+import { Writable } from 'node:stream';
 import express, { type RequestHandler, type Response } from 'express';
 import multer from 'multer';
 import type { Collection, Filter } from 'mongodb';
 import { z } from 'zod';
 import type { ItrRunDto } from '@finobix/contracts';
-import { ItrBillEdits, ItrBillStatus, ItrColumnMapping, ItrFy, ItrMatchStatus, ItrScan, ItrSection, ItrSettingsInput, ItrStatementStatus, ItrUnlock } from '@finobix/contracts';
+import { ItrAcceptVerification, ItrBillEdits, ItrBillStatus, ItrDocumentOverride, ItrDocumentUpload, ItrEmailSearchInput, ItrPrimaryMailboxInput, ItrColumnMapping, ItrFy, ItrMatchStatus, ItrPackInclude, ItrScan, ItrSection, ItrSettingsInput, ItrStatementStatus, ItrUnlock } from '@finobix/contracts';
 import { MAX_ITR_FILE_BYTES } from '../email/services/attachment.service.js';
+import type { EmailSource } from '../email/services/attachment.service.js';
 import type { CryptoService } from '../email/services/crypto.service.js';
 import type { AiCallDoc } from '../finance/models.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, decodeCursor, encodeCursor, ok, parse, rateLimit } from '../shared/http.js';
 import type { Bill, ItrCollections, Run, Statement, StatementRow } from './models.js';
 import { billDto, billFields, type BillsService } from './services/bills.service.js';
+import { documentDto, type DocumentsService } from './services/documents.service.js';
+import { expandUploads, MAX_BATCH_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES } from './services/document-upload.js';
+import { invoiceEmailTerms, type InvoiceSearchService } from './services/invoice-search.service.js';
 import { streamBundle } from './services/export.service.js';
 import { matchDto, type MatchService } from './services/match.service.js';
+import type { StatementCorroboration } from './services/statement-corroboration.js';
+import { confidenceBand, statementReview } from './services/statement-review-data.js';
+import { streamStatementPack } from './services/statement-pack.service.js';
 import { rowDto, statementDto, type StatementsService } from './services/statements.service.js';
 import type { ItrWork } from './work.js';
 
 const json = express.json({ limit: '128kb' });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_ITR_FILE_BYTES, files: 1, fields: 1, parts: 3 } });
+const batchSizes = new WeakMap<express.Request, number>();
+const uploadDocuments = multer({
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_UPLOAD_FILES, fields: 1, parts: MAX_UPLOAD_FILES + 2 },
+  storage: {
+    _handleFile(req, file, done) {
+      const chunks: Buffer[] = [];
+      const sink = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          const total = (batchSizes.get(req) ?? 0) + chunk.length;
+          batchSizes.set(req, total);
+          if (total > MAX_BATCH_BYTES) callback(new ApiError('PAYLOAD_TOO_LARGE', 'Upload up to 100 MiB per request.'));
+          else { chunks.push(chunk); callback(); }
+        },
+      });
+      sink.once('error', done);
+      sink.once('finish', () => done(null, { buffer: Buffer.concat(chunks) }));
+      file.stream.pipe(sink);
+    },
+    _removeFile(_req, file, done) {
+      Object.assign(file, { buffer: undefined });
+      done(null);
+    },
+  },
+}).array('files', MAX_UPLOAD_FILES);
 const id = z.string().uuid();
 const rowId = z.string().max(120).regex(/^[a-zA-Z0-9:-]+$/);
 const fyQuery = z.object({ fy: ItrFy }).strict();
@@ -66,7 +98,7 @@ async function runDto(c: ItrCollections, calls: Collection<AiCallDoc>, run: Run)
       etaSeconds: run.state === 'running' && processed ? Math.ceil((candidates - processed) * seconds / processed) : null,
     },
     costUsd: usage?.costUsd ?? 0, startedAt: new Date(run.startedAt).toISOString(),
-    finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : null, error: run.error ?? null,
+    mailboxes: run.mailboxes, finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : null, error: run.error ?? null,
   };
 }
 
@@ -79,20 +111,59 @@ export function createItrRouter(options: {
   c: ItrCollections;
   calls: Collection<AiCallDoc>;
   bills: BillsService;
+  documents: DocumentsService;
+  invoices: InvoiceSearchService;
+  corroboration: StatementCorroboration;
+  email: EmailSource;
   statements: StatementsService;
   matches: MatchService;
   work: ItrWork;
   crypto: CryptoService;
   blobs: BlobStore;
 }) {
-  const { c, calls, work, bills, statements, matches, crypto, blobs } = options;
+  const { c, calls, work, bills, statements, matches, crypto, blobs, documents, email, invoices, corroboration } = options;
   const router = express.Router();
   router.use(options.requireUser);
   const scanLimit = rateLimit({ windowMs: 60_000, max: 6, key: (_req, res) => uid(res) });
   const uploadLimit = rateLimit({ windowMs: 60_000, max: 10, key: (_req, res) => uid(res) });
 
+  router.post('/documents', uploadLimit, uploadDocuments, async (req, res) => {
+    const { fy } = parse(ItrDocumentUpload, req.body);
+    const files = await expandUploads((req.files as Express.Multer.File[] ?? []).map(file =>
+      ({ filename: file.originalname, mimeType: file.mimetype, bytes: file.buffer })));
+    const uploaded = await work.handle(uid(res), async signal => {
+      const items = [];
+      for (const file of files) {
+        signal.throwIfAborted();
+        items.push(documentDto(await documents.store(uid(res), fy, file)));
+      }
+      return items;
+    }, WAIT);
+    if (uploaded.length === 1) res.location(`/v1/itr/documents/${uploaded[0].id}`);
+    ok(res, uploaded, undefined, 202);
+  });
+  router.get('/documents', async (req, res) => {
+    const { fy, limit, cursor } = parse(collectionQuery.extend({ fy: ItrFy.optional() }).strict(), req.query);
+    const result = await page(c.documents, { userId: uid(res), ...(fy ? { fy } : {}) }, limit, cursor);
+    ok(res, result.items.map(documentDto), result.meta);
+  });
+  router.get('/documents/:id', async (req, res) => {
+    ok(res, documentDto(await documents.get(uid(res), parse(id, req.params.id))));
+  });
+  router.get('/documents/:id/file', async (req, res) => {
+    const document = await documents.get(uid(res), parse(id, req.params.id));
+    sendFile(res, document.filename, await blobs.get(document.userId, document.storageKey), 'application/octet-stream');
+  });
+  router.patch('/documents/:id', json, async (req, res) => {
+    const userId = uid(res);
+    const documentId = parse(id, req.params.id);
+    const { kind } = parse(ItrDocumentOverride, req.body);
+    const doc = await work.handle(userId, async () => documents.override(await documents.get(userId, documentId), kind), WAIT);
+    ok(res, documentDto(doc), undefined, 202);
+  });
+
   router.get('/consent', (_req, res) => {
-    ok(res, { notice: 'Scanning searches connected Gmail mailboxes for ITR-related email and can read attachments. Candidate emails, extracted bills and stored originals remain after disconnecting Gmail and are removed when you delete your Finobix account. Review suggested ITR sections with your CA.' });
+    ok(res, { notice: 'Scanning and verified-statement invoice matching search connected Gmail mailboxes for ITR-related email and can read attachments. Candidate emails, extracted bills and stored originals remain after disconnecting Gmail and are removed when you delete your Finobix account. Review suggested ITR sections with your CA.' });
   });
   router.post('/scan', scanLimit, json, async (req, res) => {
     const body = parse(ItrScan, req.body);
@@ -130,6 +201,23 @@ export function createItrRouter(options: {
     });
   }
 
+  router.put('/mailboxes/primary', json, async (req, res) => {
+    const userId = uid(res);
+    const { accountId } = parse(ItrPrimaryMailboxInput, req.body);
+    await work.handle(userId, async signal => {
+      if (!email.setPrimaryMailbox) throw new ApiError('SERVICE_UNAVAILABLE', 'Mailbox settings are unavailable.');
+      await email.setPrimaryMailbox(userId, accountId);
+      for (const fy of await c.bills.distinct('fy', { userId })) {
+        await bills.dedupe(userId, fy);
+        await matches.reconcile(userId, fy, signal);
+      }
+    }, WAIT);
+    ok(res, { accountId });
+  });
+  router.get('/mailboxes/primary', async (_req, res) => {
+    ok(res, { accountId: await email.primaryMailbox?.(uid(res)) ?? null });
+  });
+
   router.get('/settings', async (_req, res) => { ok(res, await bills.settings(uid(res))); });
   router.put('/settings', json, async (req, res) => {
     const input = parse(ItrSettingsInput, req.body);
@@ -165,7 +253,9 @@ export function createItrRouter(options: {
     const billId = parse(id, req.params.id);
     const edits = parse(ItrBillEdits.refine(value => Object.keys(value).length > 0), req.body);
     // Review doesn't wait for the worker: its write is conditional on the bill not having changed.
-    ok(res, await bills.review(await bills.get(userId, billId), 'edit', edits));
+    const result = await bills.review(await bills.get(userId, billId), 'edit', edits);
+    if (result.uploadId) await documents.refreshBills(userId, result.uploadId);
+    ok(res, result);
   });
   for (const action of ['approve', 'reject', 'reextract', 'unlock'] as const) {
     router.post(`/bills/:id/${action}`, json, async (req, res) => {
@@ -173,7 +263,9 @@ export function createItrRouter(options: {
       const billId = parse(id, req.params.id);
       const password = action === 'unlock' ? parse(ItrUnlock, req.body) : undefined;
       if (action === 'approve' || action === 'reject') {
-        ok(res, await bills.review(await bills.get(userId, billId), action));
+        const result = await bills.review(await bills.get(userId, billId), action);
+        if (result.uploadId) await documents.refreshBills(userId, result.uploadId);
+        ok(res, result);
         return;
       }
       const result = await work.handle(userId, async () => {
@@ -196,7 +288,7 @@ export function createItrRouter(options: {
   router.get('/export', async (req, res) => {
     const { fy } = parse(fyQuery, req.query);
     // Read-only: exporting during a scan includes whatever is approved so far.
-    await streamBundle(res, c, bills, uid(res), fy);
+    await streamBundle(res, c, bills, statements, uid(res), fy);
   });
 
   router.post('/statements', uploadLimit, upload.single('file'), async (req, res) => {
@@ -231,6 +323,51 @@ export function createItrRouter(options: {
     const statement = await statements.get(uid(res), parse(id, req.params.id));
     sendFile(res, statement.filename, await statements.original(statement), statement.mimeType);
   });
+  router.get('/statements/:id/review', async (req, res) => {
+    const { cursor, limit } = parse(collectionQuery.omit({ fy: true }).strict(), req.query);
+    const after = cursor ? Number(decodeCursor(cursor).sortValue) : -1;
+    if (!Number.isSafeInteger(after)) throw new ApiError('VALIDATION_ERROR', 'Invalid cursor.');
+    const statement = await statements.get(uid(res), parse(id, req.params.id));
+    const { result, hasMore, last } = await statementReview(c, statement, after, limit);
+    ok(res, result, { pagination: { limit, hasMore, nextCursor: hasMore && last ? encodeCursor(String(last.rowIndex), last._id) : null } });
+  });
+
+  router.post('/statements/:id/confirm-all-high', async (req, res) => {
+    const userId = uid(res);
+    const statementId = parse(id, req.params.id);
+    const result = await work.handle(userId, async signal => {
+      const statement = await statements.get(userId, statementId);
+      if (statement.status !== 'parsed' || statement.verification?.status !== 'verified' || statement.matchingPending) {
+        throw new ApiError('RESOURCE_CONFLICT', 'Wait for verification and matching to finish.');
+      }
+      const rows = await c.rows.find({ userId, statementId }).sort({ rowIndex: 1 }).toArray();
+      const found = await c.matches.find({ userId, source: 'statement', status: 'auto_matched', transactionId: { $regex: '^' + statementId + ':' } }).toArray();
+      const byRow = new Map(found.map(match => [match.transactionId, match]));
+      let confirmed = 0;
+      const skipped: string[] = [];
+      for (const row of rows) {
+        signal.throwIfAborted();
+        const match = byRow.get(row._id);
+        if (!match || confidenceBand(row, match, true) !== 'high') continue;
+        try {
+          await matches.review(userId, await matches.row(userId, 'statement', row._id), 'confirm', match.billIds);
+          confirmed++;
+        } catch (error) {
+          if (!(error instanceof ApiError) || ![404, 409].includes(error.status)) throw error;
+          skipped.push(row._id);
+        }
+      }
+      return { confirmed, skipped };
+    }, WAIT);
+    ok(res, result);
+  });
+
+  router.get('/statements/:id/pack', async (req, res) => {
+    const { include } = parse(z.object({ include: ItrPackInclude.default('confirmed') }).strict(), req.query);
+    const statement = await statements.get(uid(res), parse(id, req.params.id));
+    if (statement.status === 'storing') throw new ApiError('RESOURCE_CONFLICT', 'Upload the statement again to finish storing it.');
+    await streamStatementPack(res, c, bills, statements, statement, include);
+  });
   router.get('/statements/:id/rows', async (req, res) => {
     const userId = uid(res);
     const statement = await statements.get(userId, parse(id, req.params.id));
@@ -256,6 +393,28 @@ export function createItrRouter(options: {
     ok(res, items.map(row => ({ ...rowDto(row), match: matchDto(byId.get(row._id) ?? null) })), {
       pagination: { limit, hasMore, nextCursor: hasMore && last ? encodeCursor(String(last.rowIndex), last._id) : null },
     });
+  });
+  router.post('/statements/:id/accept-verification', json, async (req, res) => {
+    const userId = uid(res);
+    const statementId = parse(id, req.params.id);
+    const input = parse(ItrAcceptVerification, req.body);
+    const statement = await work.handle(userId, async () =>
+      statements.acceptVerification(await statements.get(userId, statementId), input), WAIT);
+    ok(res, statementDto(statement));
+  });
+  router.post('/statements/:id/search-email', scanLimit, json, async (req, res) => {
+    parse(ItrEmailSearchInput, req.body);
+    const userId = uid(res);
+    const statementId = parse(id, req.params.id);
+    const statement = await work.handle(userId, async () => {
+      const selected = await statements.get(userId, statementId);
+      if (selected.status !== 'parsed' || selected.verification?.status !== 'verified') {
+        throw new ApiError('RESOURCE_CONFLICT', 'Verify the statement before running a batch email search.');
+      }
+      await invoices.queue(selected);
+      return statements.get(userId, statementId);
+    }, WAIT);
+    ok(res, statementDto(statement), undefined, 202);
   });
   router.post('/statements/:id/reparse', async (req, res) => {
     const userId = uid(res);
@@ -296,7 +455,8 @@ export function createItrRouter(options: {
     const statementId = parse(id, req.params.id);
     await work.handle(userId, async () => {
       const statement = await statements.get(userId, statementId);
-      await blobs.delete(userId, statement.storageKey);
+      if (!statement.uploadId) await blobs.delete(userId, statement.storageKey);
+      await c.documents.updateMany({ userId, statementId }, { $set: { status: 'needs_review', error: 'The statement was removed.', updatedAt: Date.now() }, $unset: { statementId: '', kind: '' } });
       const existing = await c.matches.find({ userId, source: 'statement', transactionId: { $regex: '^' + statementId + ':' } }).toArray();
       await c.matches.deleteMany({ userId, source: 'statement', transactionId: { $regex: '^' + statementId + ':' } });
       await c.rows.deleteMany({ userId, statementId });
@@ -308,7 +468,15 @@ export function createItrRouter(options: {
 
   router.post('/reconcile', scanLimit, json, async (req, res) => {
     const { fy } = parse(fyQuery, req.body);
-    ok(res, await work.handle(uid(res), signal => matches.reconcile(uid(res), fy, signal), WAIT));
+    const userId = uid(res);
+    const result = await work.handle(userId, async signal => {
+      for await (const statement of c.statements.find({ userId, fy, status: 'parsed' })) {
+        const rows = await c.rows.find({ userId, statementId: statement._id }).sort({ rowIndex: 1 }).toArray();
+        await corroboration.run(statement, rows, signal);
+      }
+      return matches.reconcile(userId, fy, signal);
+    }, WAIT);
+    ok(res, result);
   });
   router.get('/reconcile/summary', async (req, res) => {
     const { fy } = parse(fyQuery, req.query);
@@ -342,9 +510,11 @@ export function createItrRouter(options: {
       const result = await work.handle(userId, async () => {
         const txn = await matches.row(userId, sourceKind, txId);
         if (action === 'find-in-email') {
-          parse(z.object({ consent: z.literal(true) }).strict(), req.body);
-          const { fy, query } = matches.findEmailQuery(txn);
-          return runDto(c, calls, await work.queueRun(userId, fy, [], query));
+          parse(ItrEmailSearchInput, req.body);
+          const { merchantAliases } = await bills.settings(userId);
+          const { query } = invoiceEmailTerms(txn.txn, merchantAliases);
+          if (!query) throw new ApiError('VALIDATION_ERROR', 'This transaction does not have a searchable merchant or reference.');
+          return runDto(c, calls, await work.queueRun(userId, txn.fy, [], query));
         }
         const { billIds } = parse(z.object({ billIds: z.array(id).max(10).default([]) }).strict(), req.body ?? {});
         return matches.review(userId, txn, action, billIds);

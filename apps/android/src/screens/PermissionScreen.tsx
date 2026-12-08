@@ -5,7 +5,7 @@ import { colors, radius, shadows } from '../theme';
 
 interface Props {
   permission: PermissionState;
-  /** Signed in, so bank SMS will be uploaded to the user's account. */
+  /** The user can enable financial SMS uploads in Settings. */
   uploads: boolean;
   onAllow: () => void;
 }
@@ -14,8 +14,8 @@ function points(uploads: boolean) {
   return [
     'Only messages from bank and card senders are read. Personal chats and OTPs are skipped.',
     uploads
-      ? 'Bank SMS with an amount are uploaded to your Finobix account. Settings shows exactly how many were sent.'
-      : 'Messages are processed on this phone. Nothing is uploaded until you sign in.',
+      ? 'You can enable background uploads of financial SMS and import two years of history in Settings.'
+      : 'Messages are processed on this phone. You can enable financial SMS uploads in Settings after signing in.',
     'You can turn access off any time in Android Settings.',
   ];
 }

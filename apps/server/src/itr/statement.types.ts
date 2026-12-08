@@ -19,7 +19,7 @@ export type StatementKind = typeof STATEMENT_KINDS[number];
 export const STATEMENT_STATUSES = ['uploaded', 'parsing', 'needs_password', 'needs_mapping', 'parsed', 'error'] as const;
 export type StatementStatus = typeof STATEMENT_STATUSES[number];
 
-export type StatementParseMethod = 'xlsx_mapped' | 'csv_mapped' | 'pdf_text_ai' | 'pdf_vision_ai';
+export type StatementParseMethod = 'xlsx_mapped' | 'csv_mapped' | 'pdf_text_ai' | 'pdf_vision_ai' | 'document_text_ai' | 'pdf_layout';
 
 export const TXN_KINDS = ['purchase', 'refund', 'transfer', 'salary', 'interest', 'atm', 'fee', 'tax', 'emi', 'other'] as const;
 export type TxnKind = typeof TXN_KINDS[number];
@@ -39,6 +39,7 @@ export type MatchReasonCode =
   | 'ai_tiebreak'
   | 'refund_of'             // credit that reverses an earlier debit
   | 'fx_fee_of'             // forex markup / GST-on-markup row attached to the foreign purchase before it
+  | 'corroborated_payment'
   | 'statement_unverified'; // statement failed balance checks → never auto-match
 
 export type MatchReason = { code: MatchReasonCode; detail: string; positive: boolean };
@@ -47,6 +48,9 @@ export type MatchReason = { code: MatchReasonCode; detail: string; positive: boo
 export const AUTO_MATCH_SCORE = 0.92;
 export const AUTO_MATCH_LEAD = 0.15;
 export const SUGGEST_SCORE = 0.55;
+export const HIGH_CONFIDENCE = 0.85;
+export const MEDIUM_CONFIDENCE = 0.60;
+export const TIE_MARGIN = 0.05;
 
 // ---------------------------------------------------------------------------
 // Column mapping (spreadsheets)

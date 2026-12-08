@@ -2,10 +2,12 @@ import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import type { Response } from 'express';
 import { ZipArchive } from 'archiver';
+import { utils, write } from 'xlsx';
 import type { ItrSection } from '@finobix/contracts';
 import type { ItrCollections } from '../models.js';
 import { billFields, type BillsService } from './bills.service.js';
-import { formatPaise } from './money.js';
+import { addMoneySheet, appendStatementPack, packFolder } from './statement-pack.service.js';
+import type { StatementsService } from './statements.service.js';
 
 export function csvCell(value: unknown): string {
   if (value == null) return '';
@@ -24,7 +26,7 @@ function segment(value: string) {
   return cleaned || 'document';
 }
 
-export async function streamBundle(res: Response, c: ItrCollections, bills: BillsService, userId: string, fy: string) {
+export async function streamBundle(res: Response, c: ItrCollections, bills: BillsService, statements: StatementsService, userId: string, fy: string) {
   const archive = new ZipArchive({ zlib: { level: 6 } });
   res.attachment(`finobix-itr-${fy}.zip`).type('application/zip');
   const transfer = pipeline(archive, res);
@@ -32,7 +34,7 @@ export async function streamBundle(res: Response, c: ItrCollections, bills: Bill
   void transfer.catch(() => undefined);
   const summary = new Map<ItrSection, { count: number; totalPaise: number; taxPaise: number }>();
   const ledger: unknown[][] = [[
-    'Bill ID', 'Invoice date', 'Vendor', 'Title', 'Invoice number', 'Suggested ITR section', 'Total INR', 'Tax INR',
+    'Bill ID', 'Invoice date', 'Vendor', 'Title', 'Invoice number', 'Suggested ITR section', 'Total', 'Tax',
     'Currency', 'Foreign amount minor units', 'Foreign decimals', 'Payment status', 'Archived document',
   ]];
   const needsReview: unknown[][] = [['Bill ID', 'Status', 'Suggested ITR section', 'Reason']];
@@ -55,7 +57,7 @@ export async function streamBundle(res: Response, c: ItrCollections, bills: Bill
       summary.set(section, subtotal);
       ledger.push([
         bill._id, fields.invoiceDate ?? '', fields.vendorName, fields.title, fields.invoiceNumber, section,
-        formatPaise(fields.totalPaise), fields.foreignAmount ? '' : formatPaise(gst),
+        fields.totalPaise, fields.foreignAmount ? null : gst,
         fields.foreignAmount?.currency ?? 'INR', fields.foreignAmount?.amountMinor, fields.foreignAmount?.decimals,
         bill.payment?.status ?? 'none', name,
       ]);
@@ -66,13 +68,30 @@ export async function streamBundle(res: Response, c: ItrCollections, bills: Bill
         bill.duplicateOf ? 'Duplicate of ' + bill.duplicateOf : (bill.error || bill.validation?.issues.map(issue => issue.code).join(', ') || 'Awaiting approval'),
       ]);
     }
+    const summaryRows = [
+      ['Suggested ITR section (confirm with your CA)', 'Approved bills', 'Total', 'Tax'],
+      ...[...summary].sort(([a], [b]) => a.localeCompare(b)).map(([section, totals]) =>
+        [section, totals.count, totals.totalPaise, totals.taxPaise]),
+    ];
+    const book = utils.book_new();
+    addMoneySheet(book, 'Ledger', ledger, [6, 7]);
+    addMoneySheet(book, 'Summary', summaryRows, [2, 3]);
+    utils.book_append_sheet(book, utils.aoa_to_sheet(needsReview), 'Needs review');
+    for (const [rows, columns] of [[ledger, [6, 7]], [summaryRows, [2, 3]]] as const) {
+      for (const column of columns) rows[0][column] += ' (paise)';
+    }
     archive.append(csv(ledger), { name: 'ledger.csv' });
     archive.append(csv(needsReview), { name: 'needs-review.csv' });
-    archive.append(csv([
-      ['Suggested ITR section (confirm with your CA)', 'Approved bills', 'Total INR', 'Tax INR'],
-      ...[...summary].sort(([a], [b]) => a.localeCompare(b)).map(([section, totals]) =>
-        [section, totals.count, formatPaise(totals.totalPaise), formatPaise(totals.taxPaise)]),
-    ]), { name: 'summary.csv' });
+    archive.append(csv(summaryRows), { name: 'summary.csv' });
+    archive.append(write(book, { type: 'buffer', bookType: 'xlsx' }), { name: 'ledger.xlsx' });
+    const roots = new Set<string>();
+    for await (const statement of c.statements.find({ userId, fy, status: { $ne: 'storing' } }).sort({ createdAt: 1, _id: 1 })) {
+      const base = packFolder(statement);
+      let root = base;
+      for (let n = 2; roots.has(root.toLowerCase()); n++) root = `${base}_${n}`;
+      roots.add(root.toLowerCase());
+      await appendStatementPack(archive, transfer, c, bills, statements, statement, 'confirmed', `statements/${root}`);
+    }
     await archive.finalize();
     await transfer;
   } catch (error) {

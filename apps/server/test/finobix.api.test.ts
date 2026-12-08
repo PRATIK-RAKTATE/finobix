@@ -3,6 +3,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { parse as parseYaml } from 'yaml';
@@ -134,6 +135,9 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     check('GET', '/categories', await call('GET', '/v1/categories'), 200);
     check('GET', '/transactions', await call('GET', '/v1/transactions', { token }), 200);
     check('GET', '/transactions', await call('GET', '/v1/transactions'), 401);
+    check('POST', '/sms/receipts', await call('POST', '/v1/sms/receipts', {
+      token, body: { deviceId: 'contract-phone', messages: [{ id: '1', address: 'VM-HDFCBK', body: 'OTP 123456', date: at }] },
+    }), 202);
     check('POST', '/category-rules', await call('POST', '/v1/category-rules', {
       token, body: { matchValue: 'A payee', categoryId: 'food' },
     }), 200);
@@ -195,6 +199,32 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
       balances.json.data.map((b: { institution: string; balancePaise: number }) => [b.institution, b.balancePaise]).sort(),
       [['HDFC', 975000], ['KOTAK', 10234500]],
     );
+  });
+
+  test('SMS receipts persist once before asynchronous classification', async () => {
+    const owner = await register('receipts@example.com');
+    const message = { id: '1', address: 'VM-HDFCBK', body: 'Rs.250.00 debited from A/c XX4321 Avl Bal Rs 9750', date: at };
+    const messages = [message, { ...message, id: '2', body: 'OTP 654321 for Rs 300' },
+      { ...message, id: '3', address: '+919000000000', body: 'Please send Rs 200' }];
+    const submit = () => call('POST', '/v1/sms/receipts', { token: owner, body: { deviceId: 'import-phone', messages } });
+    const oversized = await call('POST', '/v1/sms/receipts', { token: owner,
+      body: { deviceId: 'import-phone', messages: Array(26).fill(message) } });
+    assert.equal(oversized.status, 422);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const receipt = await submit();
+      assert.equal(receipt.status, 202);
+      assert.deepEqual(receipt.json.data, { acknowledged: ['1'], excluded: ['2', '3'] });
+    }
+    const list = () => call('GET', '/v1/transactions', { token: owner });
+    assert.equal((await list()).json.data.length, 0);
+    await finobix.finance.runWorkerOnce();
+    const rows = (await list()).json.data;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].amountPaise, 25000);
+    assert.equal((await call('GET', '/v1/balances', { token: owner })).json.data[0].balancePaise, 975000);
+    assert.equal((await submit()).status, 202);
+    await finobix.finance.runWorkerOnce();
+    assert.equal((await list()).json.data.length, 1);
   });
 
   test('transactions list with cursor pagination and filters', async () => {
@@ -768,6 +798,43 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(history.json.data[0].updatedBy, 'boss@example.com');
   });
 
+  test('AI categorization is off by default; turning it on needs an admin and the cost acknowledgement', async () => {
+    const boss = await call('POST', '/v1/auth/login', { body: { email: 'boss@example.com', password: 'correct horse battery' } }).then((r) => r.json.data.accessToken as string);
+    const user = await register('plain2@example.com');
+    const userId = (await call('GET', '/v1/me', { token: user })).json.data.id as string;
+    const now = new Date();
+    await database.db.collection('transactions').insertOne({
+      _id: 'cat-off-test' as never, userId, direction: 'debit', amountPaise: 12300, currency: 'INR', occurredAt: now,
+      institution: 'HDFC', accountKind: 'bank', accountLast4: '1234', channel: 'upi', counterparty: 'SOMEONE NEW',
+      reference: null, balancePaise: null, categoryId: 'uncategorized', categorySource: 'rule', categoryRuleId: null,
+      status: 'confirmed', note: null, source: 'sms', sourceRef: 'cat-off-test', aiCategorizedAt: null, deletedAt: null,
+      createdAt: now, updatedAt: now,
+    });
+
+    const got = await call('GET', '/v1/admin/ai-settings', { token: boss });
+    assert.equal(got.json.data.current.aiCategorization, false);
+    assert.match(got.json.data.aiCategorizationWarning, /₹5,000 or more/);
+    await finobix.finance.runWorkerOnce();
+    assert.equal(extractor.calls.includes('categorize'), false);
+
+    const toggle = (token: string, body: unknown) => call('PUT', '/v1/admin/ai-settings/categorization', { token, body });
+    assert.equal((await toggle(user, { enabled: true, acknowledgeCost: true })).status, 403);
+    const refused = await toggle(boss, { enabled: true });
+    assert.equal(refused.status, 422);
+    assert.match(refused.json.detail, /No feature depends on it/);
+    const on = await toggle(boss, { enabled: true, acknowledgeCost: true });
+    assert.equal(on.status, 200, JSON.stringify(on.json));
+    assert.equal(on.json.data.aiCategorization, true);
+
+    await finobix.finance.runWorkerOnce();
+    assert.equal(extractor.calls.includes('categorize'), true);
+    const history = await call('GET', '/v1/admin/ai-settings/history', { token: boss });
+    assert.equal(history.json.data[0].aiCategorization, true);
+
+    const off = await toggle(boss, { enabled: false });
+    assert.equal(off.json.data.aiCategorization, false);
+  });
+
   test('SMS from a mobile number: only strict bank alerts, held for review, never change balances', async () => {
     const t = await register('phone-sender@example.com');
     const at = Date.parse('2026-11-28T19:09:53+05:30');
@@ -789,5 +856,56 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(list.json.data[0].status, 'needs_review');
     assert.equal(list.json.data[0].institution, 'BOM');
     assert.deepEqual((await call('GET', '/v1/balances', { token: t })).json.data, [], 'a spoofable sender must not set a balance');
+  });
+
+  test('a 51-message import survives a replay and reaches both sessions through the running worker', { timeout: 45_000 }, async () => {
+    const email = 'historical-import@example.com';
+    const web = await register(email);
+    const phone = await call('POST', '/v1/auth/login', { body: { email, password: 'correct horse battery', client: 'android' } });
+    assert.equal(phone.status, 200);
+    const token = phone.json.data.accessToken;
+    const userId = phone.json.data.user.id;
+    const date = Date.parse('2025-02-01T10:30:00+05:30');
+    const alerts = Array.from({ length: 51 }, (_, index) => ({
+      id: String(index + 1), date, address: 'VM-HDFCBK',
+      body: index === 50
+        ? 'A/c XX4321 statement entry INR 349.50 at Swiggy. Ref 300000000051.'
+        : `Rs.${index + 1}.00 debited from A/c XX4321 to Test Store UPI Ref ${300000000001 + index}. Avl Bal Rs 9750`,
+    }));
+    const submit = (messages: typeof alerts) => call('POST', '/v1/sms/receipts', {
+      token, body: { deviceId: 'recovery-phone', messages },
+    });
+    const { rawMessages } = await financeCollections(database.db);
+    const dbRows = () => rawMessages.find({ userId }).toArray();
+    const first = await submit(alerts.slice(0, 25));
+    assert.equal(first.status, 202);
+    assert.equal(first.json.data.acknowledged.length, 25);
+    const secondBatch = alerts.slice(25, 50);
+    // Ignore the first response, as if the phone had lost connectivity after the write.
+    await submit(secondBatch);
+    const replay = await submit(secondBatch);
+    assert.equal(replay.status, 202);
+    assert.deepEqual(replay.json.data.acknowledged, secondBatch.map(({ id }) => id));
+    const last = await submit(alerts.slice(50));
+    assert.equal(last.status, 202);
+    assert.deepEqual(last.json.data.acknowledged, ['51']);
+    const queued = await dbRows();
+    assert.equal(queued.length, 51);
+    assert.ok(queued.every(row => row.status === 'pending_rules'));
+
+    const list = (token: string) => call('GET', '/v1/transactions?source=sms&limit=100', { token });
+    assert.equal((await list(token)).json.data.length, 0);
+    finobix.startWorkers();
+    for (let attempt = 0; attempt < 140; attempt++) {
+      if ((await dbRows()).every(row => row.status === 'parsed' || row.status === 'ai_done')) break;
+      await delay(250);
+    }
+    const classified = await dbRows();
+    assert.equal(classified.filter(row => row.status === 'parsed').length, 50);
+    assert.equal(classified.find(row => row.sourceRef === 'recovery-phone:51')?.status, 'ai_done');
+    const webRows = (await list(web)).json.data;
+    assert.equal(webRows.length, 51);
+    assert.deepEqual((await list(token)).json.data, webRows);
+    assert.equal((await call('GET', '/v1/balances', { token: web })).json.data[0].balancePaise, 975000);
   });
 });

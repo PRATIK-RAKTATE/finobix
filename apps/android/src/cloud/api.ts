@@ -2,7 +2,7 @@ import { File } from 'expo-file-system';
 import { downloadReceipt } from './receipt-cache';
 import { Platform } from 'react-native';
 import type { RawSms } from '@finobix/parsers';
-import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
+import type { ItrDocumentDto, AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
 
 /**
  * Finobix server base URL, e.g. "https://api.finobix.app". Set
@@ -14,16 +14,6 @@ export const API_URL = __DEV__ || /^https:\/\//i.test(configuredUrl) ? configure
 
 const TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 90_000;
-
-/** Mirrors IngestResult in apps/server/src/finance/ingest.service.ts. */
-export interface IngestResult {
-  received: number;
-  transactions: number;
-  alreadyReceived: number;
-  duplicates: number;
-  ignored: number;
-  queuedForAi: number;
-}
 
 export interface Session {
   accessToken: string;
@@ -58,12 +48,16 @@ interface RequestInit_ {
   form?: FormData;
   token?: string;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 /** Sends a request and returns the whole `{ data, meta }` envelope. */
 async function send<T>(path: string, init: RequestInit_): Promise<{ data: T; meta: Record<string, unknown> | null }> {
   if (!API_URL) throw new ApiError('No server address is set in this build.', 0);
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  init.signal?.addEventListener('abort', cancel);
+  if (init.signal?.aborted) cancel();
   const timer = setTimeout(() => controller.abort(), init.form ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
   let res: Response;
   let text: string;
@@ -89,6 +83,7 @@ async function send<T>(path: string, init: RequestInit_): Promise<{ data: T; met
     throw new ApiError(aborted ? 'The server took too long to respond.' : `Couldn't reach the server (${API_URL}).`, 0);
   } finally {
     clearTimeout(timer);
+    init.signal?.removeEventListener('abort', cancel);
   }
 
   let json: unknown = null;
@@ -150,14 +145,9 @@ export async function logout(token: string): Promise<void> {
   await request<void>('/v1/auth/logout', { method: 'POST', token });
 }
 
-export function uploadSmsBatch(token: string, deviceId: string, messages: RawSms[]): Promise<IngestResult> {
-  return request<IngestResult>('/v1/sms/batch', {
-    method: 'POST',
-    token,
-    body: {
-      deviceId,
-      messages: messages.map((m) => ({ id: m.id, address: m.address, body: m.body.slice(0, 5000), date: m.date })),
-    },
+export function receiveSms(token: string, deviceId: string, messages: RawSms[], signal: AbortSignal) {
+  return request<{ acknowledged: string[]; excluded: string[] }>('/v1/sms/receipts', {
+    method: 'POST', token, body: { deviceId, messages }, signal,
   });
 }
 
@@ -345,6 +335,13 @@ export function createClient(getToken: () => string | null, onUnauthorized: () =
     balances: () => data<ApiBalance[]>('/v1/balances', { method: 'GET' }),
     summary: (from?: string, to?: string) => data<ApiSummary>(`/v1/summary${queryString({ from, to })}`, { method: 'GET' }),
     categories: getCategories,
+    itrDocuments: () => data<ItrDocumentDto[]>('/v1/itr/documents?limit=50', { method: 'GET' }),
+    uploadItrDocuments(files: ImageFile[], fy: string) {
+      const form = new FormData();
+      form.append('fy', fy);
+      for (const file of files) form.append('files', file as unknown as Blob);
+      return data<ItrDocumentDto[]>('/v1/itr/documents', { method: 'POST', form });
+    },
     captureText: (text: string, note: string | undefined, idempotencyKey: string) =>
       data<ApiCapture>('/v1/captures/text', {
         method: 'POST',

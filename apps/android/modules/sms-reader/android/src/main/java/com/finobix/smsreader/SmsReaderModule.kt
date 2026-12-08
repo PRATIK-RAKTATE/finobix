@@ -68,6 +68,11 @@ class SmsReaderModule : Module() {
       readInbox(sinceMillis.toLong(), limit, oldestFirst)
     }
 
+    AsyncFunction("getPage") { date: Double, id: String, end: Double, limit: Int ->
+      if (!hasPermission(Manifest.permission.READ_SMS)) throw SmsPermissionException()
+      readInbox(date.toLong(), limit, true, id, end.toLong())
+    }
+
     OnStartObserving(EVENT_SMS_RECEIVED) {
       registerReceiver()
     }
@@ -84,7 +89,7 @@ class SmsReaderModule : Module() {
   private fun hasPermission(permission: String): Boolean =
     context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-  private fun readInbox(sinceMillis: Long, limit: Int, oldestFirst: Boolean): List<Map<String, Any>> {
+  private fun readInbox(sinceMillis: Long, limit: Int, oldestFirst: Boolean, afterId: String? = null, end: Long = Long.MAX_VALUE): List<Map<String, Any>> {
     val messages = mutableListOf<Map<String, Any>>()
     val projection = arrayOf(
       Telephony.Sms._ID,
@@ -95,9 +100,9 @@ class SmsReaderModule : Module() {
     context.contentResolver.query(
       Telephony.Sms.Inbox.CONTENT_URI,
       projection,
-      "${Telephony.Sms.DATE} > ?",
-      arrayOf(sinceMillis.toString()),
-      "${Telephony.Sms.DATE} ${if (oldestFirst) "ASC" else "DESC"}",
+      if (afterId == null) "date > ?" else "(date > ? OR (date = ? AND _id > ?)) AND date <= ?",
+      if (afterId == null) arrayOf(sinceMillis.toString()) else arrayOf(sinceMillis.toString(), sinceMillis.toString(), afterId, end.toString()),
+      if (oldestFirst) "date ASC, _id ASC" else "date DESC, _id DESC",
     )?.use { cursor ->
       val idCol = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
       val addressCol = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
@@ -116,7 +121,7 @@ class SmsReaderModule : Module() {
           ),
         )
       }
-    }
+    } ?: error("SMS inbox unavailable")
     return messages
   }
 

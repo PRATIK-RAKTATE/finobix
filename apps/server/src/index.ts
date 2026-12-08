@@ -2,6 +2,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { createApp } from './app.js';
 import { createBrainerManagement } from './brainer/embed.js';
 import { logger } from './brainer/observe.js';
+import { ensureDefaultRoutes } from './shared/ai-routes.js';
 import { createBlobStore } from './shared/blob-store.js';
 import { loadConfig } from './shared/config.js';
 import { connectDatabase } from './shared/db.js';
@@ -14,6 +15,8 @@ try {
   const config = loadConfig(process.env);
   const database = await connectDatabase(config.mongoUri, config.mongoDatabase);
   const management = await createBrainerManagement({ env: process.env });
+  // A fresh or wiped Brainer database gets the default AI models; routes an admin set are kept.
+  await ensureDefaultRoutes(process.env);
   try {
     const blobs = createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir });
     const itrBlobs = blobs.kind === 'r2' ? createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir, caller: 'itr' }) : blobs;

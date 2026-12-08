@@ -1,23 +1,25 @@
 import { logger } from '../brainer/observe.js';
+import type { IngestService } from './ingest.service.js';
 import type { RetentionService } from './retention.service.js';
 import type { CapturesService } from './captures.service.js';
 
 const TICK_MS = 5_000;
 const PER_TICK = 5;
+const SMS_PER_TICK = 25;
 const CATEGORIZE_PAUSE_MS = 10 * 60_000;
 
 /**
  * Background loop for AI work: captures, unparsed messages, categorization.
  * Claims use MongoDB leases, so several server processes can run it safely.
  */
-export function startFinanceWorker(captures: CapturesService, retention: RetentionService): () => Promise<void> {
+export function startFinanceWorker(captures: CapturesService, retention: RetentionService, ingest: IngestService): () => Promise<void> {
   let running: Promise<void> | undefined;
   let stopped = false;
   let categorizePausedUntil = 0;
   let retentionDue = 0;
 
-  async function drain(step: () => Promise<boolean>) {
-    for (let i = 0; i < PER_TICK && !stopped; i++) {
+  async function drain(step: () => Promise<boolean>, limit = PER_TICK) {
+    for (let i = 0; i < limit && !stopped; i++) {
       if (!(await step())) return;
     }
   }
@@ -30,6 +32,7 @@ export function startFinanceWorker(captures: CapturesService, retention: Retenti
         logger.error({ event: 'finance_worker_error', step: 'retention', reason: String(e) });
       });
     }
+    await drain(() => ingest.processNextSms(), SMS_PER_TICK).catch((e) => logger.error({ event: 'finance_worker_error', step: 'sms', reason: String(e) }));
     await drain(() => captures.processNextCapture()).catch((e) => logger.error({ event: 'finance_worker_error', step: 'captures', reason: String(e) }));
     await drain(() => captures.processNextRawMessage()).catch((e) => logger.error({ event: 'finance_worker_error', step: 'messages', reason: String(e) }));
     if (Date.now() >= categorizePausedUntil) {

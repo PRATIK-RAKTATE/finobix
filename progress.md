@@ -29,7 +29,7 @@ Remaining:
 | Item | Owner |
 | --- | --- |
 | ITR screens (Bills / Statements / Settings) per `web_ui_work.md` §6e | Antigravity |
-| Seed Brainer routes (`node --env-file-if-exists=.env apps/server/scripts/seed-itr-routes.mjs`), raise the Brainer budget / OpenRouter key limit, set `ITR_AI_MONTHLY_USD`. This writes to the live Brainer DB, so it waits for the owner. | Owner + Claude Code |
+| Seed Brainer routes (`node --env-file-if-exists=.env apps/server/scripts/seed-ai-routes.mjs`), raise the Brainer budget / OpenRouter key limit, set `ITR_AI_MONTHLY_USD`. This writes to the live Brainer DB, so it waits for the owner. | Owner + Claude Code |
 | Live FY scan on a consented test mailbox; accuracy check on ~50 labelled documents | Owner + Claude Code |
 | Install `tesseract` (and check `@napi-rs/canvas`) on the deploy image for scanned documents | Infra |
 | SOW change request for ITR; Gmail consent / privacy-policy update for attachment reading | Client / owner |

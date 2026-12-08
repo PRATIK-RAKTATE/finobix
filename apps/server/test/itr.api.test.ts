@@ -6,6 +6,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { read } from 'xlsx';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { migrateEmailSourceRefs } from '../src/finance/email-source-ref.js';
+import { financeCollections } from '../src/finance/models.js';
+import type { Extracted } from '../src/finance/extraction.service.js';
 import { createApp } from '../src/app.js';
 import { BrainerError, createBrainer } from '../src/brainer/index.js';
 import type { EmailAccount, EmailAttachment } from '../src/email/models.js';
@@ -79,7 +84,13 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   });
 
   const blobs = createBlobStore(env, { production: false, localDir: uploadDir });
-  const app = await createApp({ config, env, database, blobs, brainer });
+  const receipt: Extracted = {
+    isTransaction: true, direction: 'debit', amount: 75.25, currency: 'INR', occurredOn: '2025-06-20',
+    merchant: 'Phone receipt', categoryId: 'shopping', accountLast4: null, institution: null, channel: 'other',
+  };
+  const app = await createApp({ config, env, database, blobs, brainer, extractor: {
+    async fromImage() { return receipt; }, async fromText() { return receipt; }, async categorize() { return 'shopping'; },
+  } });
   const server = app.app.listen(0, '127.0.0.1');
   t.after(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -119,6 +130,14 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
 
   const a = await account('mail-a');
   const b = await account('mail-b');
+  const expiredId = randomUUID();
+  await database.db.collection<EmailAccount>('email_accounts').insertOne({
+    _id: expiredId, userId: a.userId, email: 'expired@gmail.com', status: 'connected', syncStatus: 'idle',
+    credentials: new CryptoService(config.encryptionSecret).encryptJson({ accessToken: 'expired', expiryDate: 1 }),
+    createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  await api('/itr/mailboxes/primary', 404, { token: a.token, method: 'PUT', data: { accountId: b.accountId } });
+  await api('/itr/mailboxes/primary', 200, { token: a.token, method: 'PUT', data: { accountId: a.accountId } });
   const post = (path: string, token: string, data: unknown = {}, status = 200) => api(path, status, { token, method: 'POST', data });
   const tick = async (count = 1) => { for (let i = 0; i < count; i++) await app.itr!.work.runOnce(); };
   await api(`/itr/bills?fy=${fy}`, 401);
@@ -130,6 +149,11 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   await post('/itr/scan/resume', a.token, { fy });
   await post('/itr/scan', b.token, { fy, consent: true }, 202);
   await tick(6);
+  const { run: scan } = (await api(`/itr/scan/status?fy=${fy}`, 200, a)).data;
+  assert.equal(scan.state, 'completed');
+  assert.deepEqual(scan.mailboxes.find((entry: { accountId: string }) => entry.accountId === expiredId),
+    { accountId: expiredId, email: 'expired@gmail.com', status: 'failed', reason: 'reconnect' });
+  assert.equal(scan.mailboxes.find((entry: { accountId: string }) => entry.accountId === a.accountId).status, 'searched');
   const [billA] = (await api(`/itr/bills?fy=${fy}`, 200, a)).data;
   const [billB] = (await api(`/itr/bills?fy=${fy}`, 200, b)).data;
   assert.equal(billA.status, 'needs_password');
@@ -166,7 +190,9 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   await writeFile(archive, Buffer.from(await zip.arrayBuffer()));
   const ledger = spawnSync('unzip', ['-p', archive, 'ledger.csv'], { encoding: 'utf8' });
   assert.equal(ledger.status, 0, ledger.stderr);
-  assert.match(ledger.stdout, /118\.25/);
+  assert.match(ledger.stdout, /11825/);
+  const ledgerBook = read(spawnSync('unzip', ['-p', archive, 'ledger.xlsx']).stdout, { type: 'buffer', cellNF: true });
+  assert.equal(ledgerBook.Sheets.Ledger.G2.v, 118.25);
   assert.doesNotMatch(ledger.stdout, /SecondReceipt/);
   assert.equal(spawnSync('unzip', ['-t', archive], { encoding: 'utf8' }).status, 0);
 
@@ -208,9 +234,157 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   });
   await api('/itr/statements/' + statement.id, 404, b);
 
+  const documents = new FormData();
+  documents.set('fy', fy);
+  const csv = [
+    'HDFC Bank,,,,,', 'Account No: XX1234,,,,,', 'Opening Balance,1000.00,,,,',
+    'Date,Narration,Reference,Debit,Credit,Balance',
+    '2025-06-14,GOOGLE CLOUD INV-100,ABC123456,118.25,,881.75',
+    '2025-06-15,GOOGLE CLOUD instalment,DEF123456,118.25,,763.50',
+    'Total Debits,236.50,,,,', 'Total Credits,0.00,,,,', 'Transaction Count,2,,,,',
+    'Closing Balance,763.50,,,,',
+  ].join('\n');
+  documents.append('files', new Blob([csv]), 'HDFC Apr.csv');
+  documents.append('files', new Blob(['Tax invoice No. INV-100 for Google Cloud. 2025-06-14 Total Rs 118.25.']), 'Google invoice.txt');
+  const queued = (await api('/itr/documents', 202, { token: a.token, method: 'POST', form: documents })).data;
+  assert.equal(queued.length, 2);
+  await api(`/itr/documents/${queued[0].id}`, 404, b);
+  await tick(14);
+  const status = (await api(`/itr/documents/${queued[0].id}`, 200, a)).data;
+  assert.equal(status.kind, 'statement');
+  assert.equal(status.status, 'ready', status.error);
+  const billStatus = (await api(`/itr/documents/${queued[1].id}`, 200, a)).data;
+  assert.equal(billStatus.kind, 'bill');
+  const uploaded = (await api(`/itr/bills/${billStatus.billIds[0]}`, 200, a)).data;
+  assert.equal(uploaded.origin, 'upload');
+  assert.equal(uploaded.uploadId, queued[1].id);
+  const reviewPath = `/itr/statements/${status.statementId}/review`;
+  const review = (await api(reviewPath, 200, a)).data;
+  assert.equal(review.statement.verification.status, 'verified');
+  assert.equal(review.statement.verification.check1.printedDebitTotalPaise, 23650);
+  assert.equal(review.rows[0].verification.check2, 'agree');
+  assert.equal(review.rows.length, 2);
+  await api(reviewPath, 404, b);
+  await post(`/itr/transactions/statement/${review.rows[0].id}/confirm`, a.token, { billIds: [billB.id] }, 404);
+  // Deliberately inject a foreign tenant's stale link. Every archive lookup must still be tenant scoped.
+  const matches = database.db.collection('itr_matches');
+  await matches.updateOne({ userId: a.userId, transactionId: review.rows[0].id }, { $set: { status: 'confirmed', billIds: [billA.id, billB.id] } });
+  await matches.updateOne({ userId: a.userId, transactionId: review.rows[1].id }, { $set: { status: 'confirmed', billIds: [billA.id] } });
+  const packPath = `/itr/statements/${status.statementId}/pack`;
+  await api(packPath, 404, b);
+  await api(packPath + '?include=invalid', 422, a);
+  const pack = await request(packPath, a);
+  assert.equal(pack.status, 200);
+  assert.match(pack.headers.get('content-disposition') ?? '', /HDFC Apr\.zip/);
+  const packFile = join(uploadDir, 'statement.zip');
+  await writeFile(packFile, Buffer.from(await pack.arrayBuffer()));
+  const names = spawnSync('unzip', ['-Z1', packFile], { encoding: 'utf8' }).stdout.trim().split('\n');
+  assert.deepEqual(names, [
+    'HDFC Apr/HDFC Apr.csv',
+    'HDFC Apr/bills/001_2025-06-14_Google Cloud_INV-100.pdf',
+    'HDFC Apr/HDFC Apr_records.xlsx',
+  ]);
+  assert.equal(spawnSync('unzip', ['-p', packFile, names[0]], { encoding: 'utf8' }).stdout, csv);
+  assert.deepEqual(spawnSync('unzip', ['-p', packFile, names[1]]).stdout, pdfs['mail-a']);
+  const book = read(spawnSync('unzip', ['-p', packFile, names[2]]).stdout, { type: 'buffer', cellNF: true });
+  assert.deepEqual(book.SheetNames, ['Transactions', 'Bills without payment', 'Summary']);
+  assert.equal(book.Sheets.Transactions.E2.v, 118.25);
+  assert.match(book.Sheets.Transactions.E2.z, /₹/);
+  assert.equal(book.Sheets.Transactions.N2.l.Target, 'bills/001_2025-06-14_Google Cloud_INV-100.pdf');
+  assert.equal(book.Sheets.Transactions.N3.l.Target, book.Sheets.Transactions.N2.l.Target);
+
+  const totalsOff = new FormData();
+  totalsOff.set('fy', fy);
+  totalsOff.set('files', new Blob([csv.replace('Transaction Count,2', 'Transaction Count,3')]), 'needs-review.csv');
+  const [wrongCount] = (await api('/itr/documents', 202, { token: a.token, method: 'POST', form: totalsOff })).data;
+  await tick(6);
+  const inReview = (await api(`/itr/documents/${wrongCount.id}`, 200, a)).data;
+  assert.equal(inReview.status, 'needs_review');
+  const checkPath = `/itr/statements/${inReview.statementId}`;
+  const discrepancy = (await api(checkPath + '/review', 200, a)).data;
+  assert.equal(discrepancy.statement.verification.status, 'needs_review');
+  assert.equal(discrepancy.totals.high, 0);
+  await post(checkPath + '/accept-verification', b.token, { revision: discrepancy.statement.verification.revision, issues: ['printed_transaction_count'] }, 404);
+  await post(checkPath + '/accept-verification', a.token, { revision: randomUUID(), issues: ['printed_transaction_count'] }, 409);
+  const accepted = (await post(checkPath + '/accept-verification', a.token, {
+    revision: discrepancy.statement.verification.revision, issues: ['printed_transaction_count'],
+  })).data;
+  assert.equal(accepted.verification.status, 'verified');
+
+  const multiPdf = await PDFDocument.create();
+  const font = await multiPdf.embedFont(StandardFonts.Helvetica);
+  for (const line of [
+    'Tax Invoice No. INV-100 Google Cloud 2025-06-14 Total Rs 118.25',
+    'Tax Invoice No. INV-200 SecondReceipt 2025-06-14 Total Rs 39.41',
+  ]) multiPdf.addPage().drawText(line, { x: 25, y: 750, font });
+  const combined = new FormData();
+  combined.set('fy', fy);
+  combined.set('files', new Blob([new Uint8Array(await multiPdf.save())], { type: 'application/pdf' }), 'multi.pdf');
+  const [toSplit] = (await api('/itr/documents', 202, { token: a.token, method: 'POST', form: combined })).data;
+  await tick(10);
+  const split = (await api(`/itr/documents/${toSplit.id}`, 200, a)).data;
+  assert.equal(split.billIds.length, 2, split.error);
+  for (const [index, id] of split.billIds.entries()) {
+    const bill = (await api(`/itr/bills/${id}`, 200, a)).data;
+    assert.deepEqual(bill.pages, { from: index + 1, to: index + 1 });
+    const slice = await request(`/itr/bills/${id}/file`, a);
+    assert.equal((await PDFDocument.load(await slice.arrayBuffer())).getPageCount(), 1);
+  }
+
+  const photo = new FormData();
+  photo.set('file', new Blob([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')], { type: 'image/png' }), 'receipt.png');
+  const capture = (await api('/captures/image', 202, { token: a.token, method: 'POST', form: photo })).data;
+  await app.finance.runWorkerOnce();
+  const processed = (await api('/captures/' + capture.id, 200, a)).data;
+  assert.equal(processed.status, 'done');
+  await tick(6);
+  const recentDocuments = (await api('/itr/documents', 200, a)).data;
+  const phoneDocument = recentDocuments.find((item: { origin: string }) => item.origin === 'capture');
+  assert.ok(phoneDocument);
+  const phoneBill = (await api(`/itr/bills/${phoneDocument.billIds[0]}`, 200, a)).data;
+  assert.equal(phoneBill.transactionId, processed.transactionId);
+  assert.equal(phoneBill.foundIn, 'Phone capture');
+  await api(`/itr/documents/${phoneDocument.id}`, 404, b);
+
+  const otherStatement = new FormData();
+  otherStatement.set('fy', fy);
+  otherStatement.set('file', new Blob([
+    'HDFC Bank,Account No XX5678,,,\nOpening Balance,100.00,,,\nDate,Narration,Debit,Credit,Balance\n' +
+    '2025-06-14,GOOGLE CLOUD INV-200,39.41,,60.59\nClosing Balance,60.59,,,',
+  ]), 'card.csv');
+  const other = (await api('/itr/statements', 202, { token: b.token, method: 'POST', form: otherStatement })).data;
+  await tick(8);
+  const high = (await api(`/itr/statements/${other.id}/review`, 200, b)).data;
+  assert.equal(high.rows[0].band, 'high');
+  assert.equal(high.rows[0].bestInvoice.foundIn, 'mail-b@gmail.com');
+  assert.deepEqual((await post(`/itr/statements/${other.id}/confirm-all-high`, b.token)).data, { confirmed: 1, skipped: [] });
+  assert.equal((await api(`/itr/statements/${other.id}/review`, 200, b)).data.rows[0].match.status, 'confirmed');
+
+  const alert = {
+    id: 'gmail-legacy',
+    fromEmail: 'alerts@hdfcbank.net',
+    subject: 'You have done a UPI txn',
+    text: 'Rs.499.00 has been debited from account **4321 to VPA zomato@hdfcbank ZOMATO on 14-06-25. UPI transaction reference number is 499912345678.',
+    date: Date.parse(occurredAt),
+  };
+  assert.equal((await app.finance.ingestEmails(a.userId, [alert])).transactions, 1);
+  const finance = await financeCollections(database.db);
+  await migrateEmailSourceRefs(database.db, finance);
+  assert.equal(await finance.rawMessages.countDocuments({ userId: a.userId, sourceRef: 'legacy:gmail-legacy' }), 1);
+  assert.equal(await finance.transactions.countDocuments({ userId: a.userId, sourceRef: 'legacy:gmail-legacy' }), 1);
+  // The first mailbox to re-deliver a legacy message claims the stored record: no second copy, no second AI call.
+  assert.equal((await app.finance.ingestEmails(a.userId, [alert], a.accountId)).alreadyReceived, 1);
+  assert.equal(await finance.rawMessages.countDocuments({ userId: a.userId, sourceRef: 'legacy:gmail-legacy' }), 0);
+  assert.equal(await finance.transactions.countDocuments({ userId: a.userId, sourceRef: a.accountId + ':gmail-legacy' }), 1);
+  assert.equal((await app.finance.ingestEmails(a.userId, [alert], expiredId)).duplicates, 1);
+  assert.equal((await app.finance.ingestEmails(a.userId, [{ ...alert,
+    text: alert.text.replace('Rs.499.00', 'Rs.799.00').replace('499912345678', '799912345678'),
+  }], expiredId)).alreadyReceived, 1);
+  assert.equal(await finance.rawMessages.countDocuments({ userId: a.userId, sourceRef: { $in: [a.accountId + ':gmail-legacy', expiredId + ':gmail-legacy'] } }), 2);
+
   const exported = (await api('/me/export', 200, a)).data;
-  assert.equal(exported.itrBills[0].id, billA.id);
-  assert.equal(exported.itrStatementTransactions[0].id, row.id);
+  assert.ok(exported.itrBills.some((bill: { id: string }) => bill.id === billA.id));
+  assert.ok(exported.itrStatementTransactions.some((transaction: { id: string }) => transaction.id === row.id));
   assert.doesNotMatch(JSON.stringify(exported), /storageKey|ciphertext|ABCDE1234F/);
   await api('/me', 204, { method: 'DELETE', token: a.token, data: { password: 'example-password' } });
   for (const { name } of await database.db.listCollections().toArray()) {

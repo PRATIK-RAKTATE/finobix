@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ItrMatchDto } from '@finobix/contracts';
 import type { AnyBulkWriteOperation } from 'mongodb';
 import type { TransactionDoc } from '../../finance/models.js';
-import { institutionKey, toApi } from '../../finance/transactions.service.js';
+import { toApi } from '../../finance/transactions.service.js';
 import { ApiError } from '../../shared/http.js';
 import { fyOf, fyRange } from '../extraction.types.js';
 import type { Bill, ItrCollections, Match, Statement, StatementRow, TransactionCollection } from '../models.js';
@@ -11,8 +11,9 @@ import { LOCKED_MATCH_STATUSES, matchTiebreakSchema } from '../statement.types.j
 import type { ItrAiService } from './ai.service.js';
 import { billDto, billFields, type BillsService } from './bills.service.js';
 import { parseJsonLoose } from './expense-extractor.service.js';
-import { assignMatches, domainLabel, MAX_TIEBREAKS, merchantTokens, paymentFor, scorePair, statementLabel, type MatchBill, type MatchDecision, type MatchTxn } from './match-rules.js';
-import { analyzeNarration, isStatementVerified } from './statement-parser.service.js';
+import { assignMatches, domainLabel, MAX_TIEBREAKS, paymentFor, scorePair, statementLabel, type MatchBill, type MatchDecision, type MatchTxn } from './match-rules.js';
+import { analyzeNarration } from './statement-parser.service.js';
+import { rowChecksPassed } from './statement-verification.js';
 import { rowDto } from './statements.service.js';
 
 const DAY = 86_400_000;
@@ -27,7 +28,7 @@ function itemId(source: Match['source'], id: string) {
   return source + ':' + id;
 }
 
-function isMatchableBill(bill: Bill) {
+export function isMatchableBill(bill: Bill) {
   const fields = billFields(bill);
   return !bill.duplicateOf && BILL_STATUSES.includes(bill.status) && fields
     && !NON_BILLS.includes(fields.documentType) && ((fields.totalPaise ?? 0) > 0 || (fields.foreignAmount?.amountMinor ?? 0) > 0);
@@ -79,8 +80,8 @@ function uploadedRow(doc: StatementRow, statement: Statement): SourceRow {
   return {
     source: 'statement', doc, fy: doc.fy, label: statementLabel({ ...statement, kind: statement.kind ?? 'unknown' }),
     txn: {
-      ...doc, _id: itemId('statement', doc._id), originalMinor: doc.foreignAmount?.amountMinor,
-      originalCurrency: doc.foreignAmount?.currency, grounded: doc.grounded && statement.parseMethod !== 'pdf_vision_ai',
+      ...doc, _id: itemId('statement', doc._id), cardLast4: doc.cardLast4 ?? (statement.kind === 'credit_card' ? statement.accountMask?.slice(-4) : undefined), originalMinor: doc.foreignAmount?.amountMinor,
+      originalCurrency: doc.foreignAmount?.currency, grounded: rowChecksPassed(doc.verification) && doc.verification?.corroboration !== 'conflict',
       match: toRuleMatch(),
     },
   };
@@ -129,6 +130,10 @@ export class MatchService {
     const filter = { userId, source, transactionId };
     const previous = await this.c.matches.findOne(filter);
     const selected = [...new Set(billIds.length ? billIds : previous?.billIds ?? [])];
+    if (action === 'reject' && billIds.length) {
+      const owned = await this.c.bills.countDocuments({ userId, _id: { $in: selected } });
+      if (owned !== selected.length) throw new ApiError('RESOURCE_NOT_FOUND', 'A bill was not found.');
+    }
     if (action === 'confirm') {
       if (!selected.length) throw new ApiError('VALIDATION_ERROR', 'Select at least one bill.');
       const bills = await this.c.bills.find({ userId, _id: { $in: selected } }).toArray();
@@ -140,16 +145,24 @@ export class MatchService {
           if (error instanceof ApiError && error.status === 404) return null;
           throw error;
         });
-        if (other?.txn.direction === 'debit') throw new ApiError('RESOURCE_CONFLICT', 'A selected bill already has a confirmed payment.');
+        const samePayment = other?.source === 'finance' && row.source === 'statement' && row.doc.corroboratingTransactionId === other.doc._id
+          || other?.source === 'statement' && row.source === 'finance' && other.doc.corroboratingTransactionId === row.doc._id;
+        const sameStatement = other?.source === 'statement' && row.source === 'statement' && other.doc.statementId === row.doc.statementId;
+        if (other?.txn.direction === 'debit' && !samePayment && !sameStatement) throw new ApiError('RESOURCE_CONFLICT', 'A selected bill already has a confirmed payment.');
       }
     }
     const ids = action === 'confirm' ? selected : [];
     const rejectedBillIds = action === 'reject' ? [...new Set([...(previous?.rejectedBillIds ?? []), ...selected])]
       : action === 'unlink' ? [] : (previous?.rejectedBillIds ?? []).filter(id => !ids.includes(id));
     const statuses = { confirm: 'confirmed', reject: 'rejected', ignore: 'ignored', unlink: 'unmatched' } as const;
+    const same = action === 'confirm' && ids.length === previous?.billIds.length && ids.every(id => previous.billIds.includes(id));
+    const choice = action === 'confirm' && ids.length === 1 ? previous?.candidates.find(candidate => candidate.billId === ids[0]) : undefined;
+    const score = same ? previous?.score : choice?.score;
+    const reasons = (same ? previous?.reasons : choice?.reasons) ?? [];
     await this.c.matches.updateOne(filter, {
-      $set: { fy, status: statuses[action], billIds: ids, rejectedBillIds, reasons: [], candidates: [], updatedAt: Date.now() },
-      $setOnInsert: { _id: randomUUID(), ...filter }, $unset: { score: '' },
+      $set: { fy, status: statuses[action], billIds: ids, rejectedBillIds, reasons, candidates: action === 'confirm' ? previous?.candidates ?? [] : [],
+        updatedAt: Date.now(), ...(score === undefined ? {} : { score }) },
+      $setOnInsert: { _id: randomUUID(), ...filter }, ...(score === undefined ? { $unset: { score: '' } } : {}),
     }, { upsert: true });
     await this.syncPayments(userId, new Set([...(previous?.billIds ?? []), ...ids]));
     return this.detail(userId, source, transactionId);
@@ -176,23 +189,23 @@ export class MatchService {
     const aliases = Object.entries(settings.merchantAliases);
     const alias = (value: string) => aliases.find(([from]) => value.toLowerCase().includes(from.toLowerCase()))?.[1] ?? value;
     const candidates = bills.flatMap(bill => adaptBill(bill, alias) ?? []);
-    const all = finance.map(financeRow);
     const currentIds = new Set<string>();
-    const finRefs = new Set(finance.flatMap(t => t.reference ? [`${t.direction}:${t.reference.toLowerCase()}`] : []));
-    const finKeys = new Set(finance.flatMap(t => t.accountLast4 && t.institution
-      ? [`${t.direction}:${istDate(t.occurredAt.getTime())}:${t.amountPaise}:${institutionKey(t.institution)}:${t.accountLast4}`] : []));
-    const seen = new Set<string>();
+    const mirrored = new Map<string, Match>();
+    const statementItems: SourceRow[] = [];
+    const superseded = new Set<string>();
     for (const row of statementRows) {
       const statement = byStatement.get(row.statementId);
       if (!statement) continue;
-      const locked = choices.get(itemId('statement', row._id));
-      const linkedFinance = (row.ref && finRefs.has(`${row.direction}:${row.ref.toLowerCase()}`))
-        || (statement.accountMask && statement.institution && finKeys.has(
-          `${row.direction}:${row.date}:${row.amountPaise}:${institutionKey(statement.institution)}:${statement.accountMask.slice(-4)}`));
-      if ((linkedFinance || seen.has(row.dedupeKey)) && !(locked && LOCKED_MATCH_STATUSES.includes(locked.status))) continue;
-      all.push(uploadedRow(row, statement));
-      seen.add(row.dedupeKey);
+      const item = uploadedRow(row, statement);
+      statementItems.push(item);
+      const corroborating = row.corroboratingTransactionId;
+      if (!corroborating || !item.txn.grounded || statement.verification?.status !== 'verified') continue;
+      superseded.add(corroborating);
+      const prior = choices.get(itemId('finance', corroborating));
+      if (prior?.status === 'confirmed') mirrored.set(item.txn._id, prior);
     }
+    const all = [...statementItems, ...finance.filter(txn => !superseded.has(txn._id) ||
+      LOCKED_MATCH_STATUSES.includes(choices.get(itemId('finance', txn._id))?.status ?? 'unmatched')).map(financeRow)];
     for (const item of all) {
       const txn = item.txn;
       currentIds.add(txn._id);
@@ -200,8 +213,19 @@ export class MatchService {
       const previous = choices.get(txn._id);
       txn.match = toRuleMatch(previous);
     }
-    const unverified = new Set(statements.filter(s => !isStatementVerified(s.checks)).map(s => s._id));
+    const unverified = new Set(statements.filter(s => s.verification?.status !== 'verified').map(s => s._id));
     const decisions = assignMatches({ txns: all.map(r => r.txn), bills: candidates, takenBillIds: new Set(), unverifiedStatementIds: unverified });
+    for (const decision of decisions) {
+      const confirmed = mirrored.get(decision.txnId);
+      if (!confirmed) continue;
+      const rejected = new Set(choices.get(decision.txnId)?.rejectedBillIds);
+      const ids = confirmed.billIds.filter(id => !rejected.has(id) && candidates.some(bill => bill._id === id));
+      if (!ids.length) continue;
+      decision.status = 'suggested';
+      decision.expenseIds = ids;
+      decision.score = confirmed.score;
+      decision.reasons = [{ code: 'corroborated_payment', detail: 'Invoice confirmed on the corroborating transaction', positive: true }];
+    }
     const sourceById = new Map(all.map(row => [row.txn._id, row]));
     const byBill = new Map(candidates.map(bill => [bill._id, bill]));
     const focus = new Set(bills.filter(bill => bill.fy === fy).map(bill => bill._id));
@@ -222,7 +246,7 @@ export class MatchService {
       else counts.unmatched++;
       updates.push({ updateOne: { filter, update: {
         $set: {
-          fy: item.fy, billIds, status, reasons, candidates: possible.map(p => ({ billId: p.expenseId, score: p.score })),
+          fy: item.fy, billIds, status, reasons, candidates: possible.map(p => ({ billId: p.expenseId, score: p.score, reasons: p.reasons })),
           updatedAt: Date.now(), ...(score !== undefined ? { score } : {}),
         },
         $setOnInsert: { _id: randomUUID(), ...filter, rejectedBillIds: [] },
@@ -319,14 +343,5 @@ export class MatchService {
     await this.c.bills.bulkWrite([...billIds].map(id => ({
       updateOne: { filter: { userId, _id: id }, update: { $set: { payment: paymentFor(byBill.get(id) ?? [], labels) } } },
     })));
-  }
-
-  findEmailQuery(row: SourceRow) {
-    const merchant = row.txn.merchant ?? row.txn.narration;
-    const ref = row.txn.ref?.match(/^[A-Za-z0-9/-]{5,64}$/)?.[0];
-    const tokens = merchantTokens(merchant).filter(token => /^[a-z0-9]{3,25}$/.test(token)).slice(0, 3);
-    const terms = [...(ref ? [ref] : []), ...tokens];
-    if (!terms.length) throw new ApiError('VALIDATION_ERROR', 'This transaction does not have a searchable merchant or reference.');
-    return { fy: row.fy, query: `{${terms.map(term => '"' + term + '"').join(' ')}}` };
   }
 }

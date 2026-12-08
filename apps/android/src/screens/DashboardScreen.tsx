@@ -13,7 +13,6 @@ interface Props {
   client: ApiClient;
   dataVersion: number;
   syncing: boolean;
-  onRescanSms: () => void;
   onOpen: (id: string) => void;
   onReview: () => void;
   onSeeAll: () => void;
@@ -24,7 +23,7 @@ interface Props {
 
 const STALE_MS = 7 * 86_400_000;
 
-export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onOpen, onReview, onSeeAll, onInsights, onReviewCount }: Props) {
+export function DashboardScreen({ client, dataVersion, syncing, onOpen, onReview, onSeeAll, onInsights, onReviewCount }: Props) {
   const categories = useCategories();
   const [summary, reloadSummary] = useLoadable<ApiSummary>(() => {
     const { from, to } = periodRange('thisMonth');
@@ -61,10 +60,7 @@ export function DashboardScreen({ client, dataVersion, syncing, onRescanSms, onO
       refreshControl={
         <RefreshControl
           refreshing={summary.loading && !!summary.data}
-          onRefresh={() => {
-            onRescanSms();
-            void reloadAll();
-          }}
+          onRefresh={() => void reloadAll()}
           colors={[colors.primary]}
           tintColor={colors.primary}
         />

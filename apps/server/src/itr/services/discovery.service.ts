@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { EmailSource, RemoteEmailRef } from '../../email/services/attachment.service.js';
 import { MAX_ITR_FILE_BYTES } from '../../email/services/attachment.service.js';
-import { fyRange } from '../extraction.types.js';
+import { fyOf, fyRange } from '../extraction.types.js';
 import type { Bill, ItrCollections, Run, Settings } from '../models.js';
 import { detectDocumentKind, MIN_IMAGE_BYTES } from './document.service.js';
 import { skipReasonForNotice } from './expense-validation.js';
@@ -25,13 +25,15 @@ export function discoveryQuery(fy: string, senderDomains: string[], extra?: stri
 export async function discoverCandidate(
   c: ItrCollections, email: EmailSource, run: Run, ref: RemoteEmailRef,
   settings: Pick<Settings, 'senderDomains'>, signal: AbortSignal,
+  targeted?: { from: number; to: number },
 ) {
   const message = await email.getMessage(run.userId, ref);
   signal.throwIfAborted();
   if (!message || message.isTrash || (message.folders.includes('sent') && !message.folders.includes('inbox'))) return;
-  const range = fyRange(run.fy);
+  const range = targeted ? { start: targeted.from, end: targeted.to } : fyRange(run.fy);
   if (message.date < range.start || message.date >= range.end) return;
 
+  const fy = targeted ? fyOf(message.date) : run.fy;
   const domain = message.fromEmail.split('@').at(-1)?.toLowerCase();
   const sender = settings.senderDomains.some((item) => domain === item || domain?.endsWith('.' + item));
   const attachments = message.attachments.filter((item) => {
@@ -51,21 +53,23 @@ export async function discoverCandidate(
     signal.throwIfAborted();
     const now = Date.now();
     const bill: Bill = {
-      _id: randomUUID(), userId: run.userId, fy: run.fy, runId: run._id, accountId: ref.accountId,
-      messageId: saved.message._id,
+      _id: randomUUID(), userId: run.userId, fy, runId: run._id, accountId: ref.accountId,
+      origin: 'gmail', mailbox: ref.mailbox, messageId: saved.message._id,
       ...(attachment ? { attachmentId: attachment._id } : {}),
       documentSource: attachment ? 'attachment' : 'email_body',
       filename: attachment?.filename ?? 'email.txt', mimeType: attachment?.mimeType ?? 'text/plain',
       subject: saved.message.subject, fromEmail: saved.message.fromEmail, emailDate: saved.message.date,
       reasons: ['gmail_query', ...(sender ? ['sender_domain' as const] : []),
         ...(attachment && DOCUMENT_NAME.test(attachment.filename) ? ['attachment_name' as const] : [])],
-      status: 'candidate', createdAt: now, updatedAt: now,
+      status: 'candidate', ...(targeted ? { standalone: true } : {}), createdAt: now, updatedAt: now,
     };
     try {
-      const identity = { userId: run.userId, fy: run.fy, messageId: bill.messageId, attachmentId: bill.attachmentId ?? { $exists: false } };
+      const identity = { userId: run.userId, fy, messageId: bill.messageId, attachmentId: bill.attachmentId ?? { $exists: false } };
       await c.bills.updateOne(identity, { $setOnInsert: bill }, { upsert: true });
-      await c.bills.updateOne({ ...identity, status: { $in: ['candidate', 'processing'] }, runId: { $ne: run._id } }, {
-        $set: { runId: run._id, status: 'candidate', updatedAt: now },
+      if (ref.mailbox) await c.bills.updateOne({ ...identity, mailbox: { $exists: false } }, { $set: { mailbox: ref.mailbox } });
+      await c.bills.updateOne({ ...identity, $or: [{ status: { $in: ['candidate', 'processing'] }, runId: { $ne: run._id } }, { storedOnly: true, status: 'needs_review', originalReady: { $ne: true } }] }, {
+        $set: { runId: run._id, mailbox: ref.mailbox, status: 'candidate', updatedAt: now, ...(targeted ? { standalone: true } : {}) },
+        $unset: { storedOnly: '' },
       });
     } catch (error) {
       if ((error as { code?: number })?.code !== 11000) throw error;

@@ -34,6 +34,8 @@ export interface AiSettings {
   version: number;
   prompts: AiPrompts;
   categories: AiCategory[];
+  /** Extra AI call per rule-parsed debit the rules left uncategorized. Off by default: it is costly and nothing depends on it. */
+  aiCategorization: boolean;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -43,6 +45,7 @@ interface SettingsDoc {
   version: number;
   prompts: AiPrompts;
   categories: AiCategory[];
+  aiCategorization?: boolean;
   updatedAt: Date;
   updatedBy: string;
 }
@@ -52,9 +55,16 @@ interface HistoryDoc {
   version: number;
   prompts: AiPrompts;
   categories: AiCategory[];
+  aiCategorization?: boolean;
   updatedAt: Date;
   updatedBy: string;
 }
+
+/** Shown before an admin turns AI categorization on; enabling it requires acknowledging this. */
+export const AI_CATEGORIZATION_WARNING =
+  'AI categorization makes one extra AI call for every bank debit the rules could not categorize, for every user, ' +
+  'starting with all existing uncategorized debits. With many users this can cost ₹5,000 or more a month. ' +
+  'No feature depends on it: without it those transactions stay "Uncategorized", and users can still pick a category or add category rules.';
 
 /** Placeholder replaced with the enabled categories when a prompt is used. */
 export const CATEGORIES_PLACEHOLDER = '{{categories}}';
@@ -115,7 +125,7 @@ export class AiSettingsService {
   }
 
   private static fromDoc(doc: SettingsDoc | null): AiSettings {
-    if (!doc) return { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, updatedAt: null, updatedBy: null };
+    if (!doc) return { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, updatedAt: null, updatedBy: null };
     // Built-ins added to the code later appear automatically.
     const ids = new Set(doc.categories.map((c) => c.id));
     const missing = DEFAULT_CATEGORIES.filter((c) => !ids.has(c.id));
@@ -123,6 +133,7 @@ export class AiSettingsService {
       version: doc.version,
       prompts: doc.prompts,
       categories: [...doc.categories, ...missing],
+      aiCategorization: doc.aiCategorization ?? false,
       updatedAt: doc.updatedAt.toISOString(),
       updatedBy: doc.updatedBy,
     };
@@ -173,12 +184,26 @@ export class AiSettingsService {
     if (!input.categories.find((c) => c.id === 'uncategorized')?.enabled) {
       throw new ApiError('VALIDATION_ERROR', '"uncategorized" must stay enabled; AI falls back to it.');
     }
+    return this.save(current, { prompts: input.prompts, categories: input.categories.map((c) => ({ ...c, builtIn: BUILT_IN_IDS.has(c.id) })) }, actorEmail);
+  }
+
+  /** Turns the extra AI categorization pass on or off for everyone. */
+  async setAiCategorization(enabled: boolean, actorEmail: string): Promise<AiSettings> {
+    this.cache = null;
+    const current = await this.get();
+    if (current.aiCategorization === enabled) return current;
+    return this.save(current, { aiCategorization: enabled }, actorEmail);
+  }
+
+  /** Writes the next version over `current`, keeping the fields not given. */
+  private async save(current: AiSettings, change: Partial<Pick<SettingsDoc, 'prompts' | 'categories' | 'aiCategorization'>>, actorEmail: string): Promise<AiSettings> {
     const now = new Date();
     const doc: SettingsDoc = {
       _id: 'global',
       version: current.version + 1,
-      prompts: input.prompts,
-      categories: input.categories.map((c) => ({ ...c, builtIn: BUILT_IN_IDS.has(c.id) })),
+      prompts: change.prompts ?? current.prompts,
+      categories: change.categories ?? current.categories,
+      aiCategorization: change.aiCategorization ?? current.aiCategorization,
       updatedAt: now,
       updatedBy: actorEmail,
     };
@@ -195,7 +220,8 @@ export class AiSettingsService {
       this.cache = null;
       throw new ApiError('RESOURCE_CONFLICT', 'Settings were changed by someone else. Reload and try again.');
     }
-    await this.history.insertOne({ _id: randomUUID(), version: doc.version, prompts: doc.prompts, categories: doc.categories, updatedAt: now, updatedBy: actorEmail });
+    const { _id: _global, ...history } = doc;
+    await this.history.insertOne({ _id: randomUUID(), ...history });
     const value = AiSettingsService.fromDoc(doc);
     this.cache = { value, at: Date.now() };
     return value;
@@ -203,6 +229,6 @@ export class AiSettingsService {
 
   async listHistory(limit = 30) {
     const rows = await this.history.find({}).sort({ version: -1 }).limit(limit).toArray();
-    return rows.map((r) => ({ version: r.version, prompts: r.prompts, categories: r.categories, updatedAt: r.updatedAt.toISOString(), updatedBy: r.updatedBy }));
+    return rows.map((r) => ({ version: r.version, prompts: r.prompts, categories: r.categories, aiCategorization: r.aiCategorization ?? false, updatedAt: r.updatedAt.toISOString(), updatedBy: r.updatedBy }));
   }
 }

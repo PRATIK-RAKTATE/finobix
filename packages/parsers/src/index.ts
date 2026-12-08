@@ -1,4 +1,4 @@
-export { parseSms, parseTransactionText, isOtp, shouldIngestSms } from './sms/parseSms';
+export { parseSms, parseTransactionText, isOtp, isFinancialSmsCandidate, isNonTransactionNotice, shouldIngestSms } from './sms/parseSms';
 export type { RawSms, ParsedSms, TextParseInput } from './sms/parseSms';
 export { parseEmail, institutionForEmail, isFinancialEmail, FINANCIAL_EMAIL_QUERY } from './email/parseEmail';
 export type { EmailInput } from './email/parseEmail';

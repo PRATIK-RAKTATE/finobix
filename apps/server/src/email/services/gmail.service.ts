@@ -51,10 +51,11 @@ export type ParsedGmailMessage = {
   attachments: ParsedGmailAttachment[];
 };
 
-export class HistoryExpiredError extends Error {
-  constructor() {
-    super('Gmail history cursor expired');
-    this.name = 'HistoryExpiredError';
+/** A Gmail API call that failed with an HTTP status (404: message gone, 400: bad page token, ...). */
+export class GmailApiError extends Error {
+  constructor(readonly status: number, detail: string) {
+    super(`Gmail API ${status}: ${detail.slice(0, 240)}`);
+    this.name = 'GmailApiError';
   }
 }
 
@@ -201,10 +202,29 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
 
 /**
  * Read-only Gmail client, adapted from the amailer email module.
- * Finobix only reads financial mail, so it requests `gmail.readonly`
- * (never modify/send) and drops the compose, label and draft APIs.
+ * Finobix only reads financial mail: it requests `gmail.readonly` and nothing
+ * else, refuses tokens that carry any write scope, and only issues GET requests
+ * to the Gmail API. There is no send, draft, label, modify or delete code.
  */
 export const GMAIL_SCOPES = 'openid email https://www.googleapis.com/auth/gmail.readonly';
+
+/** Scopes that would let us change or send mail. A token carrying any of them is refused. */
+const WRITE_SCOPES = [
+  'https://mail.google.com/',
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/gmail.compose',
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.insert',
+  'https://www.googleapis.com/auth/gmail.labels',
+  'https://www.googleapis.com/auth/gmail.settings.basic',
+  'https://www.googleapis.com/auth/gmail.settings.sharing',
+];
+
+/** True when the granted scopes allow reading Gmail and nothing more. */
+export function isReadOnlyGmailGrant(scope: string | undefined): boolean {
+  const granted = (scope ?? '').split(/\s+/).filter(Boolean);
+  return granted.includes('https://www.googleapis.com/auth/gmail.readonly') && !granted.some((s) => WRITE_SCOPES.includes(s));
+}
 
 export class GmailService {
   constructor(
@@ -241,7 +261,6 @@ export class GmailService {
       scope: GMAIL_SCOPES,
       access_type: 'offline',
       prompt: 'consent',
-      include_granted_scopes: 'true',
       state,
     });
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -320,18 +339,22 @@ export class GmailService {
   async revokeAccountToken(account: EmailAccount): Promise<void> {
     if (!account.credentials) return;
     try {
-      const creds = this.crypto.decryptJson<OAuthCredentials>(account.credentials);
-      const token = creds.refreshToken || creds.accessToken;
-      if (!token) return;
-      await fetch('https://oauth2.googleapis.com/revoke', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token }),
-        signal: AbortSignal.timeout(8_000),
-      });
+      await this.revokeCredentials(this.crypto.decryptJson<OAuthCredentials>(account.credentials));
     } catch {
       // Best-effort revocation; account is still disconnected locally.
     }
+  }
+
+  /** Best-effort: tells Google to drop the grant. */
+  async revokeCredentials(creds: OAuthCredentials): Promise<void> {
+    const token = creds.refreshToken || creds.accessToken;
+    if (!token) return;
+    await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token }),
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => undefined);
   }
 
 
@@ -393,20 +416,13 @@ export class GmailService {
   }
 
 
-  private async gmailRequest<T>(
-    account: EmailAccount,
-    path: string,
-    options: { method?: string; body?: unknown; timeoutMs?: number } = {}
-  ): Promise<T> {
+  /** GET-only: this client never changes anything in the mailbox. */
+  private async gmailRequest<T>(account: EmailAccount, path: string, timeoutMs = 20_000): Promise<T> {
     let token = await this.getValidAccessToken(account, false);
     const run = async (bearer: string) => fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
-      method: options.method ?? 'GET',
-      headers: {
-        Authorization: `Bearer ${bearer}`,
-        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bearer}` },
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     let res = await run(token);
@@ -414,55 +430,34 @@ export class GmailService {
       token = await this.getValidAccessToken(account, true);
       res = await run(token);
     }
-    const method = (options.method ?? 'GET').toUpperCase();
-    for (let attempt = 0; attempt < 3 && method === 'GET' && (res.status === 429 || res.status === 403); attempt++) {
-      const txt = await res.clone().text().catch(() => '');
-      if (res.status === 403 && !/quota|rateLimit/i.test(txt)) break;
-      await delay(2000 * (attempt + 1));
+    // Rate limits and Google-side errors: back off and retry.
+    for (let attempt = 0; attempt < 5 && (res.status === 429 || res.status === 403 || res.status >= 500); attempt++) {
+      if (res.status === 403) {
+        const txt = await res.clone().text().catch(() => '');
+        if (!/quota|rateLimit/i.test(txt)) break;
+      }
+      await delay(2000 * 2 ** attempt);
       res = await run(token);
     }
-    if (res.status === 404 && path.startsWith('/history')) {
-      throw new HistoryExpiredError();
-    }
-    if (!res.ok) {
-      const txt = await res.text();
-      throw new Error(`Gmail API ${res.status}: ${txt.slice(0, 240)}`);
-    }
-    if (res.status === 204) return undefined as T;
+    if (!res.ok) throw new GmailApiError(res.status, await res.text());
     return await res.json() as T;
   }
-
 
   async getProfile(account: EmailAccount): Promise<{ emailAddress: string; historyId: string }> {
     return this.gmailRequest(account, '/profile');
   }
 
-
-  async listMessageIds(account: EmailAccount, options: { query?: string; maxTotal?: number } = {}): Promise<string[]> {
-    const ids: string[] = [];
-    let pageToken: string | undefined;
-    const maxTotal = options.maxTotal ?? 50_000;
-    do {
-      const batch = Math.min(500, maxTotal - ids.length);
-      if (batch <= 0) break;
-      const page = await this.listMessagePage(account, options.query, batch, pageToken);
-      for (const item of page.messages ?? []) ids.push(item.id);
-      pageToken = page.nextPageToken;
-    } while (pageToken && ids.length < maxTotal);
-    return ids;
-  }
-
-
-  async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
-    const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`);
-    return parseGmailMessage(raw);
-  }
-
-  private listMessagePage(account: EmailAccount, query: string | undefined, batch: number, pageToken?: string) {
+  /** One page (up to 500) of message ids matching a Gmail search, newest first. */
+  listMessagePage(account: EmailAccount, query: string | undefined, batch: number, pageToken?: string) {
     const params = new URLSearchParams({ maxResults: String(batch), includeSpamTrash: 'false' });
     if (query) params.set('q', query);
     if (pageToken) params.set('pageToken', pageToken);
     return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string }>(account, `/messages?${params}`);
+  }
+
+  async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
+    const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`);
+    return parseGmailMessage(raw);
   }
 
   async *searchRemoteMessageIds(account: EmailAccount, query: string): AsyncGenerator<string> {

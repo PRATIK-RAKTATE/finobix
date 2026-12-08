@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { ItrBillDto, ItrBillEdits, ItrBillFields, ItrSettingsInput } from '@finobix/contracts';
@@ -8,8 +8,10 @@ import { putImmutable, type BlobStore } from '../../shared/blob-store.js';
 import { ApiError } from '../../shared/http.js';
 import type { Bill, ItrCollections, Settings } from '../models.js';
 import { ItrVisionUnavailable, redactSensitive, type ItrAiService } from './ai.service.js';
-import { extractDocumentText, MAX_EXTRACTED_CHARS } from './document.service.js';
+import { extractDocumentText, joinPdfPages, MAX_EXTRACTED_CHARS } from './document.service.js';
 import { groupDuplicateItems } from './expense-dedupe.js';
+import { MAX_UPLOAD_BYTES } from './document-upload.js';
+import { invoicePageRanges, MAX_SCANNED_INVOICE_PAGES, readScannedInvoices, sliceInvoicePdf } from './invoice-pdf.js';
 import { ExpenseExtractor } from './expense-extractor.service.js';
 import { isDateInFy, isValidGstin, skipReasonForExtraction, validateExpense } from './expense-validation.js';
 import { storedFields } from './money.js';
@@ -37,6 +39,8 @@ export function billFields(bill: Bill): ItrBillFields | null {
 export function billDto(bill: Bill): ItrBillDto {
   return {
     id: bill._id, fy: bill.fy, filename: bill.filename, mimeType: bill.mimeType, documentSource: bill.documentSource,
+    origin: bill.origin ?? 'gmail', uploadId: bill.uploadId, pages: bill.pages, transactionId: bill.transactionId,
+    foundIn: bill.origin === 'upload' ? 'Uploaded' : bill.origin === 'capture' ? 'Phone capture' : bill.mailbox,
     emailDate: new Date(bill.emailDate).toISOString(), subject: bill.subject, fromEmail: bill.fromEmail,
     status: bill.status, fields: billFields(bill), evidence: bill.evidence ?? [], validation: bill.validation ?? null,
     duplicateOf: bill.duplicateOf ?? null, payment: bill.payment ?? null, error: bill.error ?? null,
@@ -93,6 +97,8 @@ export class BillsService {
   }
 
   async original(bill: Bill, allowFetch = true) {
+    if (bill.storageKey) return this.blobs.get(bill.userId, bill.storageKey);
+    if (!bill.messageId) throw new ApiError('RESOURCE_NOT_FOUND', 'Bill source not found.');
     if (bill.attachmentId) return (await this.email.getAttachment(bill.userId, bill.attachmentId, allowFetch)).bytes;
     const message = await this.email.getSavedMessage(bill.userId, bill.messageId);
     if (!message) throw new ApiError('RESOURCE_NOT_FOUND', 'Email source not found.');
@@ -128,21 +134,54 @@ export class BillsService {
     };
     const passwords = await this.passwords(userId, bill.password);
     const cache = await this.readCached(bill);
-    const bytes = cache === null ? await this.original(bill) : undefined;
+    const bytes = cache === null ? await this.original(bill, !bill.storedOnly).catch(error => {
+      if (bill.storedOnly && error instanceof ApiError && error.status === 404) return undefined;
+      throw error;
+    }) : undefined;;
+    if (cache === null && !bytes) {
+      await set({ status: 'needs_review', error: 'The attachment is not stored locally. Search Gmail to retrieve it.' });
+      return;
+    }
     if (bytes) await set({ originalReady: true });
     if (/\.(?:xls[x]?|csv|tsv)$/i.test(bill.filename) && bill.attachmentId) {
       await set({ status: 'needs_review', error: 'Spreadsheet statement. Import it from Statements to parse transactions.' }, true);
       return;
     }
-    const document = cache !== null
-      ? { ok: true as const, method: 'plain' as const, text: cache, pages: 1, images: [] }
-      : await extractDocumentText({ bytes: bytes!, filename: bill.filename, mimeType: bill.mimeType, passwords });
+    let document = cache !== null
+      ? { ok: true as const, method: 'plain' as const, text: cache, pages: 1, images: [], pageTexts: undefined }
+      : await extractDocumentText({ bytes: bytes!, filename: bill.filename, mimeType: bill.mimeType, passwords, explicitUpload: !!bill.uploadId });
     if (!document.ok) {
       await set({
         status: document.reason === 'needs_password' ? 'needs_password' : 'needs_review',
         error: document.reason === 'needs_password' ? document.message : 'Review the original. Text could not be read.',
       }, true);
       return;
+    }
+    if (bill.uploadId && !bill.pages && bytes && document.method === 'pdf_vision' && document.pages > 1) {
+      if (document.pages > MAX_SCANNED_INVOICE_PAGES) {
+        await set({ status: 'needs_review', error: `Split the scanned PDF into files of up to ${MAX_SCANNED_INVOICE_PAGES} pages.` }, true);
+        return;
+      }
+      const pageTexts = await readScannedInvoices(bytes, passwords, signal).catch(error => {
+        if (error instanceof ItrVisionUnavailable) return undefined;
+        throw error;
+      });
+      if (pageTexts) document = {
+        ...document, pageTexts, text: joinPdfPages(pageTexts).slice(0, MAX_EXTRACTED_CHARS), images: [],
+      };
+    }
+    if (bill.uploadId && !bill.pages && bytes && document.pageTexts) {
+      const ranges = invoicePageRanges(document.pageTexts);
+      if (ranges.length > 1) {
+        const pageTexts = document.pageTexts;
+        const split = await this.splitUpload(bill, bytes, ranges, pageTexts, passwords, signal);
+        if (!split) {
+          await set({ status: 'needs_review', error: 'The invoice PDF could not be split. Review the original.' }, true);
+          return;
+        }
+        await set({ storageKey: split, pages: ranges[0] });
+        document = { ...document, text: joinPdfPages(pageTexts.slice(0, ranges[0].to)).slice(0, MAX_EXTRACTED_CHARS), pages: ranges[0].to };
+      }
     }
     if (cache === null && document.text && !document.images.length) {
       signal.throwIfAborted();
@@ -178,19 +217,93 @@ export class BillsService {
     }
   }
 
+  private async splitUpload(bill: Bill, original: Buffer, ranges: NonNullable<Bill['pages']>[], pageTexts: string[],
+    passwords: string[], signal: AbortSignal) {
+    const { userId, uploadId } = bill;
+    let parts: Buffer[];
+    try {
+      parts = await sliceInvoicePdf(original, ranges, passwords, signal);
+    } catch {
+      signal.throwIfAborted();
+      return undefined;
+    }
+    if (parts.some(bytes => bytes.length > MAX_UPLOAD_BYTES)) return undefined;
+    const ids = [bill._id];
+    let first: string | undefined;
+    for (const [index, pages] of ranges.entries()) {
+      signal.throwIfAborted();
+      const bytes = parts[index];
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const storageKey = `itr/docs/uploads/${uploadId}/pages/${pages.from}-${pages.to}-${hash}`;
+      await this.c.originals.updateOne({ userId, key: storageKey }, {
+        $setOnInsert: { _id: randomUUID(), userId, key: storageKey },
+      }, { upsert: true });
+      await putImmutable(this.blobs, userId, storageKey, bytes, 'application/pdf');
+      if (index === 0) { first = storageKey; continue; }
+      const filter = { userId, uploadId, 'pages.from': pages.from };
+      const existing = await this.c.bills.findOne(filter);
+      if (existing) { ids.push(existing._id); continue; }
+      const _id = randomUUID();
+      const text = joinPdfPages(pageTexts.slice(pages.from - 1, pages.to)).slice(0, MAX_EXTRACTED_CHARS);
+      const textKey = await this.cacheText(userId, _id, text);
+      const child: Bill = {
+        _id, userId, uploadId, fy: bill.fy, origin: bill.origin, documentSource: 'upload', status: 'candidate',
+        pages, storageKey, textKey, filename: bill.filename, mimeType: 'application/pdf', originalReady: true,
+        subject: bill.subject, fromEmail: '', reasons: [], emailDate: bill.emailDate,
+        transactionId: bill.transactionId, createdAt: bill.createdAt + index, updatedAt: Date.now(),
+      };
+      await this.c.bills.insertOne(child);
+      ids.push(_id);
+    }
+    await this.c.documents.updateOne({ userId, _id: uploadId }, { $set: { billIds: ids } });
+    return first;
+  }
+
   async dedupe(userId: string, fy: string) {
-    const bills = await this.c.bills.find({ userId, fy, status: { $in: MATCHABLE } }).toArray();
+    const [bills, primaryMailbox] = await Promise.all([
+      this.c.bills.find({ userId, fy, status: { $in: MATCHABLE } }).toArray(),
+      this.email.primaryMailbox?.(userId),
+    ]);
     const groups = groupDuplicateItems(bills.flatMap(bill => {
       const fields = billFields(bill);
       if (!fields || (fields.totalPaise === null && !fields.invoiceNumber) || fields.foreignAmount) return [];
       return [{
-        _id: bill._id, status: bill.status, vendor: fields.vendorName, invoiceNumber: fields.invoiceNumber,
+        _id: bill._id, status: bill.status, primaryMailbox: Boolean(primaryMailbox && bill.accountId === primaryMailbox), vendor: fields.vendorName, invoiceNumber: fields.invoiceNumber,
         amount: fields.totalPaise, date: fields.invoiceDate ? Date.parse(fields.invoiceDate) : bill.emailDate,
         documentType: fields.documentType, documentSource: bill.documentSource, emailDate: bill.emailDate,
       }];
     }));
     const primaryIds = new Map(groups.flatMap(group => group.duplicateIds.map(id => [id, group.primaryId] as const)));
-    const changes = bills.filter(bill => bill.duplicateOf !== primaryIds.get(bill._id) && bill.status !== 'approved');
+    const byId = new Map(bills.map(bill => [bill._id, bill]));
+    for (const group of groups) {
+      const winner = byId.get(group.primaryId)!;
+      if (winner.accountId !== primaryMailbox || !primaryMailbox) continue;
+      const replaced = group.duplicateIds.filter(id => byId.get(id)?.accountId && byId.get(id)?.accountId !== primaryMailbox);
+      const approved = replaced.map(id => byId.get(id)!).find(bill => bill.status === 'approved');
+      if (approved && winner.status !== 'approved') {
+        await this.c.bills.updateOne({ userId, _id: winner._id, status: { $in: ['extracted', 'needs_review'] } }, {
+          $set: { status: 'approved', updatedAt: Date.now(), ...(approved.edits ? { edits: approved.edits } : {}),
+            ...(approved.payment ? { payment: approved.payment } : {}) },
+        });
+      }
+      if (replaced.length) {
+        const replace = (field: 'billIds' | 'rejectedBillIds') => ({
+          $reduce: {
+            input: '$' + field, initialValue: [],
+            in: { $let: { vars: { billId: { $cond: [{ $in: ['$$this', replaced] }, winner._id, '$$this'] } },
+              in: { $cond: [{ $in: ['$$billId', '$$value'] }, '$$value', { $concatArrays: ['$$value', ['$$billId']] }] } } },
+          },
+        });
+        await this.c.matches.updateMany({
+          userId, $or: [{ billIds: { $in: replaced } }, { rejectedBillIds: { $in: replaced } }],
+        }, [{ $set: { billIds: replace('billIds'), rejectedBillIds: replace('rejectedBillIds'), updatedAt: Date.now() } }]);
+      }
+    }
+    const changes = bills.filter(bill => {
+      const winner = byId.get(primaryIds.get(bill._id) ?? '');
+      const replacedMailbox = winner?.accountId === primaryMailbox && bill.accountId && bill.accountId !== primaryMailbox;
+      return bill.duplicateOf !== winner?._id && (bill.status !== 'approved' || replacedMailbox);
+    });
     if (changes.length) await this.c.bills.bulkWrite(changes.map(bill => {
       const primary = primaryIds.get(bill._id);
       return { updateOne: { filter: { userId, _id: bill._id }, update: primary ? { $set: { duplicateOf: primary } } : { $unset: { duplicateOf: '' } } } };

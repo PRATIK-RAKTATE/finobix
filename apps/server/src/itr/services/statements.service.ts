@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { ItrAcceptVerification } from '@finobix/contracts';
+import type { z } from 'zod';
 import type { ItrColumnMapping, ItrStatementDto, ItrStatementRowDto } from '@finobix/contracts';
 import type { CryptoService } from '../../email/services/crypto.service.js';
 import type { NewTransaction, TransactionsService } from '../../finance/transactions.service.js';
@@ -8,11 +10,14 @@ import { fyOf } from '../extraction.types.js';
 import type { ItrCollections, Statement, StatementRow } from '../models.js';
 import { ItrVisionUnavailable, type ItrAiService } from './ai.service.js';
 import type { BillsService } from './bills.service.js';
+import { detectDocumentKind } from './document.service.js';
 import { foreignMinor, minorUnits } from './money.js';
-import { analyzeNarration, computeChecks, dedupeKeys, detectStatementFormat, STATEMENT_MIME, StatementParser } from './statement-parser.service.js';
+import { analyzeNarration, dedupeKeys, detectStatementFormat, STATEMENT_MIME, StatementParser } from './statement-parser.service.js';
+
+import { rowChecksPassed, verificationStatus, verifyStatement } from './statement-verification.js';
 
 export function statementDto(statement: Statement): ItrStatementDto {
-  const { _id, userId: _userId, storageKey: _key, sha256: _hash, password: _password, usage, createdAt, updatedAt, ...fields } = statement;
+  const { _id, userId: _userId, storageKey: _key, uploadId: _uploadId, sha256: _hash, password: _password, matchingPending: _matching, emailSearchAfter: _searchAfter, usage, createdAt, updatedAt, ...fields } = statement;
   return {
     id: _id, ...fields, createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(),
     costUsd: (usage ?? []).reduce((sum, call) => sum + (call.usd ?? 0), 0),
@@ -21,7 +26,7 @@ export function statementDto(statement: Statement): ItrStatementDto {
 }
 
 export function rowDto(row: StatementRow): ItrStatementRowDto {
-  const { _id, userId: _userId, dedupeKey: _key, createdAt, updatedAt, ...fields } = row;
+  const { _id, userId: _userId, dedupeKey: _key, corroboratingTransactionId: _corroborating, createdAt, updatedAt, ...fields } = row;
   return { id: _id, ...fields, createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(updatedAt).toISOString() };
 }
 
@@ -41,16 +46,18 @@ export class StatementsService {
     return entry;
   }
 
-  async store(userId: string, fy: string, filename: string, bytes: Buffer, billId?: string) {
+  async store(userId: string, fy: string, filename: string, bytes: Buffer, billId?: string, upload?: { id: string; storageKey: string; mimeType: string }) {
     const format = detectStatementFormat(bytes, filename);
-    if (!bytes.length || !format) throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Upload a PDF, XLS, XLSX or CSV statement.');
+    const kind = upload && detectDocumentKind(upload.mimeType, filename, bytes);
+    if (!bytes.length || (!format && kind !== 'image' && kind !== 'docx')) throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Upload a PDF, XLS, XLSX or CSV statement.');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const now = Date.now();
     const id = randomUUID();
     const initial: Statement = {
       _id: id, userId, fy, filename: filename.slice(0, 200), ...(billId ? { billId } : {}),
-      source: billId ? 'email' : 'upload', mimeType: STATEMENT_MIME[format], size: bytes.length, sha256,
-      storageKey: `itr/statements/${id}/original`, status: 'storing', createdAt: now, updatedAt: now,
+      source: billId ? 'email' : 'upload', mimeType: upload?.mimeType ?? STATEMENT_MIME[format!], size: bytes.length, sha256,
+      ...(upload ? { uploadId: upload.id } : {}),
+      storageKey: upload?.storageKey ?? `itr/statements/${id}/original`, status: 'storing', createdAt: now, updatedAt: now,
     };
     const record = await this.c.statements.findOneAndUpdate({ userId, sha256 }, { $setOnInsert: initial }, { upsert: true, returnDocument: 'after' });
     if (record!.status !== 'storing') return { statement: record!, created: false };
@@ -73,12 +80,12 @@ export class StatementsService {
         ...(options.mapping ? { columnMapping: options.mapping } : {}),
         ...(options.password ? { password: this.crypto.encryptJson(options.password) } : {}),
       },
-      $unset: { error: '' },
+      $unset: { error: '', matchingPending: '', emailSearchStatus: '', emailSearchAfter: '', mailboxes: '', missingSms: '', corroborationConflicts: '', verification: '' },
     });
     return statementDto(await this.get(userId, _id));
   }
 
-  async process(statement: Statement, signal: AbortSignal) {
+  async process(statement: Statement, signal: AbortSignal, stage?: (status: 'check1' | 'check2' | 'crosscheck') => Promise<void>) {
     const { userId, _id } = statement;
     const passwords = await this.bills.passwords(userId, statement.password);
     const bytes = await this.original(statement);
@@ -93,8 +100,10 @@ export class StatementsService {
     });
     signal.throwIfAborted();
     const set = async (fields: Partial<Statement>) => {
+      const clear = ['institution', 'accountMask', 'periodFrom', 'periodTo', 'openingBalancePaise', 'closingBalancePaise', 'pages', 'mappingPreview'] as const;
+      const absent = fields.status === 'parsed' ? Object.fromEntries(clear.filter(key => fields[key] === undefined).map(key => [key, ''])) : {};
       await this.c.statements.updateOne({ userId, _id, status: 'parsing' }, {
-        $set: { ...fields, updatedAt: Date.now() }, $unset: { password: '' },
+        $set: { ...fields, updatedAt: Date.now() }, $unset: { password: '', ...absent },
       });
     };
     if (parsed.status === 'needs_mapping') {
@@ -110,6 +119,9 @@ export class StatementsService {
       return;
     }
     const { meta, txns } = parsed;
+    await stage?.('check1');
+    const checked = verifyStatement(txns, parsed.secondRead ?? [], meta, parsed.printed ?? {}, parsed.secondMethod ?? 'unavailable');
+    await stage?.('check2');
     const keys = dedupeKeys(meta.accountMask && meta.institution ? `${meta.institution}:${meta.accountMask}` : _id, txns);
     let debitTotalPaise = 0;
     let creditTotalPaise = 0;
@@ -124,7 +136,7 @@ export class StatementsService {
       return {
         ...rest, ...details, narration, ref: rest.ref?.slice(0, 200) ?? details.ref,
         _id: `${_id}:${keys[i]}`, userId, statementId: _id, fy: fyOf(Date.parse(rest.date)),
-        amountPaise, ...(balance !== undefined ? { balancePaise: minorUnits(balance) } : {}),
+        amountPaise, verification: checked.rows[i], ...(balance !== undefined ? { balancePaise: minorUnits(balance) } : {}),
         ...(originalAmount !== undefined && originalCurrency && /^[A-Z]{3}$/.test(originalCurrency) && originalCurrency !== 'INR'
           ? { foreignAmount: foreignMinor(originalCurrency, originalAmount) } : {}),
         dedupeKey: keys[i], createdAt: now, updatedAt: now,
@@ -148,7 +160,7 @@ export class StatementsService {
       }, { upsert: true });
     }
     await set({
-      status: 'parsed', error: '', kind: meta.kind, parseMethod: parsed.method, usage: parsed.usage,
+      status: 'parsed', error: '', matchingPending: true, kind: meta.kind, parseMethod: parsed.method, usage: parsed.usage,
       ...(meta.institution ? { institution: meta.institution } : {}),
       ...(meta.accountMask ? { accountMask: meta.accountMask } : {}),
       ...(meta.periodFrom ? { periodFrom: meta.periodFrom } : {}), ...(meta.periodTo ? { periodTo: meta.periodTo } : {}),
@@ -157,8 +169,37 @@ export class StatementsService {
       ...(parsed.pages ? { pages: parsed.pages } : {}),
       ...(parsed.columnMapping ? { columnMapping: parsed.columnMapping } : {}),
       ...(parsed.headerFingerprint ? { headerFingerprint: parsed.headerFingerprint } : {}),
-      checks: computeChecks(txns, meta), txnCount: rows.length, debitTotalPaise, creditTotalPaise,
+      checks: checked.baseline, verification: checked.verification, txnCount: rows.length, debitTotalPaise, creditTotalPaise,
     });
+  }
+
+  async acceptVerification(statement: Statement, input: z.infer<typeof ItrAcceptVerification>) {
+    const { userId, _id } = statement;
+    const verification = statement.verification;
+    if (statement.status !== 'parsed' || verification?.revision !== input.revision) {
+      throw new ApiError('RESOURCE_CONFLICT', 'Review the current verification results. They may have changed.');
+    }
+    const eligible = new Set([...verification.check1.issues, ...verification.check2.extraRows.map(row => row.id)]);
+    if (input.issues.some(issue => !eligible.has(issue))) throw new ApiError('VALIDATION_ERROR', 'An issue does not belong to this verification.');
+    const filter = { userId, statementId: _id };
+    const rows = await this.c.rows.find({ ...filter, _id: { $in: input.rows.map(row => row.id) } }).toArray();
+    const byId = new Map(rows.map(row => [row._id, row.verification]));
+    for (const row of input.rows) {
+      const checks = byId.get(row.id);
+      if (!checks || row.checks.some(check => check === 'check1' ? checks.check1 === 'pass' : checks.check2 === 'agree')) {
+        throw new ApiError('VALIDATION_ERROR', 'Choose a failed check on a row in this statement.');
+      }
+    }
+    if (input.rows.length) await this.c.rows.bulkWrite(input.rows.map(row => ({
+      updateOne: { filter: { ...filter, _id: row.id }, update: { $addToSet: { 'verification.acceptedChecks': { $each: row.checks } } } },
+    })));
+    const wasVerified = verification.status === 'verified';
+    verification.acceptedIssues = [...new Set([...verification.acceptedIssues, ...input.issues])];
+    const all = await this.c.rows.find(filter, { projection: { verification: 1 } }).toArray();
+    verification.status = verificationStatus(verification, all.map(row => row.verification));
+    await this.c.statements.updateOne({ userId, _id, 'verification.revision': input.revision },
+      { $set: { verification, ...(!wasVerified && verification.status === 'verified' ? { matchingPending: true } : {}), updatedAt: Date.now() } });
+    return this.get(userId, _id);
   }
 
   async importRows(statement: Statement, ids: string[]) {
@@ -169,7 +210,7 @@ export class StatementsService {
     let duplicates = 0;
     let skipped = 0;
     for (const row of rows) {
-      if (!row.grounded) { skipped++; continue; }
+      if (statement.verification?.status !== 'verified' || !rowChecksPassed(row.verification)) { skipped++; continue; }
       const input: NewTransaction = {
         source: 'csv', sourceRef: `itr:${row.dedupeKey}`, direction: row.direction, amountPaise: row.amountPaise, currency: 'INR',
         occurredAt: new Date(`${row.date}T00:00:00+05:30`), institution: statement.institution ?? null,

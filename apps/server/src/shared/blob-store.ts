@@ -33,7 +33,7 @@ function resolveR2FilesEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefine
     R2_FILES_SECRET_ACCESS_KEY: secretAccessKey,
     R2_OPERATION_TIMEOUT_MS: env.R2_OPERATION_TIMEOUT_MS || '30000',
     R2_MAX_ATTEMPTS: env.R2_MAX_ATTEMPTS || '2',
-    R2_MAX_OBJECT_BYTES: String(15 * 1024 * 1024),
+    R2_MAX_OBJECT_BYTES: String(25 * 1024 * 1024),
   };
 }
 

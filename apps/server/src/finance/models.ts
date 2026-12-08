@@ -13,7 +13,7 @@ export interface TransactionDoc {
   _id: string;
   userId: string;
   source: TransactionSource;
-  /** Unique per user + source: SMS "<deviceId>:<smsId>", Gmail message id, capture id, idempotency key. */
+  /** Unique per user + source: SMS "<deviceId>:<smsId>", Gmail "<accountId>:<messageId>", capture id, idempotency key. */
   sourceRef: string;
   direction: TransactionDirection;
   amountPaise: number;
@@ -61,7 +61,7 @@ export interface RawMessageDoc {
    * parsed: rules produced a transaction / balance. duplicate: same spend already stored.
    * ignored: not a transaction. pending_ai: rules failed, waiting for AI extraction.
    */
-  status: 'parsed' | 'duplicate' | 'ignored' | 'pending_ai' | 'ai_done' | 'failed';
+  status: 'pending_rules' | 'parsed' | 'duplicate' | 'ignored' | 'pending_ai' | 'ai_done' | 'failed';
   transactionId: string | null;
   attempts: number;
   claimUntil: Date | null;
@@ -86,6 +86,10 @@ export interface CaptureDoc {
   attempts: number;
   claimUntil: Date | null;
   error: string | null;
+  /** A completed receipt is copied to ITR under the user's ITR work lease. */
+  itrForward?: boolean;
+  itrDocumentId?: string;
+  itrForwardAfter?: Date;
   transactionId: string | null;
   createdAt: Date;
   updatedAt: Date;

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { read, utils, type WorkBook } from 'xlsx';
 import { BrainerError } from '../../brainer/index.js';
-import { ItrVisionUnavailable, type ItrAi } from './ai.service.js';
+import { ItrVisionUnavailable, localOcr, type ItrAi } from './ai.service.js';
 import type { ModelUsage } from '../extraction.types.js';
 import {
   columnMappingSchema,
@@ -26,8 +26,9 @@ import {
   buildStatementChunkMessages,
   buildStatementVisionMessages,
 } from '../prompts/statement.js';
-import { MIN_TEXT_CHARS_PER_PAGE, fileExtension, openWithPasswords, renderPdfPage } from './document.service.js';
+import { MIN_TEXT_CHARS_PER_PAGE, extractDocumentText, fileExtension, openWithPasswords, renderPdfPage } from './document.service.js';
 import { parseJsonLoose, usageEntry } from './expense-extractor.service.js';
+import { alternateSpreadsheetRead, layoutStatementRead, printedSummary, type PrintedSummary } from './statement-verification.js';
 import { minorUnits } from './money.js';
 import { amountsInText, normalizeIsoDate, roundMoney, toIsoDate } from './expense-validation.js';
 
@@ -60,7 +61,7 @@ export const STATEMENT_MIME: Record<StatementFormat, string> = {
 export function detectStatementFormat(bytes: Buffer, filename: string): StatementFormat | undefined {
   const ext = fileExtension(filename);
   if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
-  if (bytes[0] === 0x50 && bytes[1] === 0x4b && ext !== 'xls') return 'xlsx';
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && (ext === 'xlsx' || bytes.includes('xl/workbook.xml'))) return 'xlsx';
   if (bytes.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))) return 'xls';
   if (ext === 'xls' || ext === 'xlsx') return 'xls';
   if (ext === 'csv' || ext === 'tsv' || ext === 'txt') return 'csv';
@@ -382,6 +383,15 @@ function labelledAmount(rows: unknown[][], label: RegExp, headerRow: number): nu
   return undefined;
 }
 
+function printedPeriod(text: string) {
+  const date = '(\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}|\\d{1,2}[- ]?[a-z]{3}[- ]?\\d{2,4})';
+  const match = new RegExp('(?:statement\\s+(?:period|from)|period\\s+from|date\\s+range)\\s*[:=]?\\s*(?:from\\s*[:=]?\\s*)?' + date +
+    '\\s*(?:to|through|until|–|—)\\s*[:=]?\\s*' + date, 'i').exec(text);
+  const periodFrom = parseStatementDate(match?.[1]);
+  const periodTo = parseStatementDate(match?.[2]);
+  return periodFrom && periodTo && periodFrom <= periodTo ? { periodFrom, periodTo } : {};
+}
+
 export function sheetMeta(rows: unknown[][], filename: string, headerRow: number): StatementMeta {
   const top = rows.slice(0, Math.max(headerRow, 0)).map(row => row.map(cellText).join(' ')).join('\n');
   const text = `${filename}\n${top}`;
@@ -392,7 +402,7 @@ export function sheetMeta(rows: unknown[][], filename: string, headerRow: number
   return {
     ...(institution ? { institution } : {}),
     ...(accountMask ? { accountMask } : {}),
-    kind: detectKind(text),
+    kind: detectKind(text), ...printedPeriod(top),
     ...(opening !== undefined ? { openingBalance: opening } : {}),
     ...(closing !== undefined ? { closingBalance: closing } : {}),
   };
@@ -650,7 +660,7 @@ function isOptionalModelError(error: unknown) {
 // ---------------------------------------------------------------------------
 
 export type StatementParseInput = {
-  statement: Pick<BankStatement, '_id' | 'filename' | 'columnMapping'>;
+  statement: Pick<BankStatement, '_id' | 'filename' | 'columnMapping'> & { mimeType?: string };
   bytes: Buffer;
   passwords: string[];
   signal: AbortSignal;
@@ -667,6 +677,9 @@ export type StatementParseResult =
       headerFingerprint?: string;
       meta: StatementMeta;
       txns: ParsedTxn[];
+      secondRead?: ParsedTxn[];
+      secondMethod?: 'layout' | 'alternate_mapping' | 'ai';
+      printed?: PrintedSummary;
       usage: ModelUsage[];
     }
   | { status: 'needs_mapping'; headerFingerprint?: string; mappingPreview: NonNullable<BankStatement['mappingPreview']>; message: string; usage: ModelUsage[] }
@@ -674,6 +687,31 @@ export type StatementParseResult =
   | { status: 'error'; message: string; usage: ModelUsage[] };
 
 type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
+
+async function positionedPdfText(pdf: PdfProxy) {
+  const pages: string[] = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const text = await page.getTextContent();
+    const lines = new Map<number, { x: number; width: number; text: string }[]>();
+    for (const item of text.items) {
+      if (!('str' in item) || !item.str.trim()) continue;
+      const y = Math.round(item.transform[5] / 2) * 2;
+      const line = lines.get(y) ?? [];
+      line.push({ x: item.transform[4], width: item.width, text: item.str });
+      lines.set(y, line);
+    }
+    pages.push([...lines].sort(([a], [b]) => b - a).map(([, line]) => {
+      let end = -1;
+      return line.sort((a, b) => a.x - b.x).map(part => {
+        const separator = end < 0 ? '' : part.x - end > 8 ? '\t' : ' ';
+        end = part.x + part.width;
+        return separator + part.text;
+      }).join('');
+    }).join('\n'));
+  }
+  return pages;
+}
 
 export function sheetsOf(workbook: WorkBook): SheetRows[] {
   return workbook.SheetNames.map(name => ({
@@ -698,7 +736,7 @@ export function parseWithMapping(sheets: SheetRows[], mapping: ColumnMapping, fi
   const txns = rowsFromMapping(sheet.rows, mapping, meta.kind);
   if (!txns.length) return undefined;
   const dates = txns.map(t => t.date).sort();
-  return { txns, meta: { ...meta, periodFrom: dates[0], periodTo: dates.at(-1) } };
+  return { txns, meta: { ...meta, periodFrom: meta.periodFrom ?? dates[0], periodTo: meta.periodTo ?? dates.at(-1) } };
 }
 
 export class StatementParser {
@@ -706,14 +744,32 @@ export class StatementParser {
 
   async parse(input: StatementParseInput): Promise<StatementParseResult> {
     const format = detectStatementFormat(input.bytes, input.statement.filename);
-    if (!format) return { status: 'error', message: 'Unsupported file: upload a PDF, XLSX, XLS or CSV statement', usage: [] };
     try {
+      if (!format) return await this.parseDocument(input);
       return format === 'pdf' ? await this.parsePdf(input) : await this.parseSpreadsheet(input, format);
     } catch (error) {
       // Model errors (budget, no route, throttling) and aborts propagate so the worker can retry or report them.
       if (error instanceof BrainerError || error instanceof ItrVisionUnavailable || input.signal.aborted) throw error;
       return { status: 'error', message: errorMessage(error), usage: [] };
     }
+  }
+
+  private async parseDocument(input: StatementParseInput): Promise<StatementParseResult> {
+    const document = await extractDocumentText({ ...input, filename: input.statement.filename, mimeType: input.statement.mimeType ?? '', explicitUpload: true });
+    if (!document.ok) return { status: 'error', message: document.message, usage: [] };
+    const text = document.text || await localOcr(input.bytes, input.signal);
+    const usage: ModelUsage[] = [];
+    const { chunks, txns } = await this.readText([text], 1, input, usage);
+    if (!txns.length) return { status: 'error', message: 'No transactions found in this document', usage };
+    const meta = mergeChunkMeta(chunks, input.statement.filename);
+    const dates = txns.map(txn => txn.date).sort();
+    return {
+      status: 'parsed', method: 'document_text_ai', pages: 1, usage,
+      meta: { ...meta, periodFrom: meta.periodFrom ?? dates[0], periodTo: meta.periodTo ?? dates.at(-1) },
+      txns: txns.map((row, rowIndex) => ({ ...row, rowIndex })),
+      secondRead: layoutStatementRead([text], meta.kind), secondMethod: 'layout',
+      printed: printedSummary([text.split('\n').map(line => line.split(/\t+| {2,}/))]),
+    };
   }
 
   // ----- spreadsheets -----
@@ -726,7 +782,13 @@ export class StatementParser {
     const usage: ModelUsage[] = [];
     const done = (mapping: ColumnMapping, fingerprint?: string): StatementParseResult | undefined => {
       const parsed = parseWithMapping(sheets, mapping, input.statement.filename);
-      return parsed ? { status: 'parsed', method, columnMapping: mapping, ...(fingerprint ? { headerFingerprint: fingerprint } : {}), ...parsed, usage } : undefined;
+      if (!parsed) return undefined;
+      const orderedSheets = [...sheets.filter(sheet => sheet.name !== mapping.sheet), ...sheets.filter(sheet => sheet.name === mapping.sheet)];
+      return {
+        status: 'parsed', method, columnMapping: mapping, ...(fingerprint ? { headerFingerprint: fingerprint } : {}), ...parsed, usage,
+        secondRead: alternateSpreadsheetRead(sheets, mapping.sheet, parsed.meta.kind, mapping.headerRow),
+        secondMethod: 'alternate_mapping', printed: printedSummary(orderedSheets.map(sheet => sheet.rows)),
+      };
     };
 
     if (input.statement.columnMapping) {
@@ -808,14 +870,41 @@ export class StatementParser {
       const usage: ModelUsage[] = [];
       const scanned = meaningful / Math.max(totalPages, 1) < MIN_TEXT_CHARS_PER_PAGE;
       if (scanned && totalPages > MAX_VISION_PAGES) return { status: 'error', message: 'Split scanned PDFs into files of at most 12 pages.', usage };
-      const { chunks, txns } = scanned
-        ? await this.readScanned(pdf, totalPages, input, usage)
-        : await this.readText(pageTexts, totalPages, input, usage);
+      const layoutPages = scanned ? await mapPool(chunkPages(Array.from({ length: totalPages }, (_, i) => i + 1), 1), 2, async ([page]) => {
+        try {
+          const url = await renderPdfPage(pdf, page);
+          return await localOcr(Buffer.from(url.split(',', 2)[1], 'base64'), input.signal);
+        } catch (error) {
+          input.signal.throwIfAborted();
+          if (error instanceof ItrVisionUnavailable) return '';
+          throw error;
+        }
+      }) : await positionedPdfText(pdf);
+      const sourceText = layoutPages.join('\n');
+      const printed = printedSummary(layoutPages.map(page => page.split('\n').map(line => line.split(/\t+| {2,}/))));
+      const layoutMeta = { ...mergeChunkMeta([], input.statement.filename + '\n' + sourceText.slice(0, 8000)), ...printedPeriod(sourceText) };
+      // Use only locally read labels to anchor the layout reader.
+      layoutMeta.accountMask = detectAccountMask(sourceText);
+      for (const [field, label] of [['openingBalance', 'opening'], ['closingBalance', 'closing']] as const) {
+        const match = new RegExp(label + '\\s+bal(?:ance)?[.:\\s]*(?:(?:rs\\.?|inr|₹)\\s*)?([\\d,]+\\.\\d{2})', 'i').exec(sourceText);
+        if (match) layoutMeta[field] = parseStatementAmount(match[1])?.value;
+      }
+      const layoutCandidates = layoutStatementRead(layoutPages, layoutMeta.kind, layoutMeta.openingBalance);
+      const datedLines = layoutPages.reduce((total, page) => total + page.split('\n').filter(line =>
+        /^\s*(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.][\da-z]{1,3}[-/.]\d{2,4})\s/i.test(line)).length, 0);
+      let read: Awaited<ReturnType<StatementParser['readText']>> | undefined;
+      try {
+        read = scanned ? await this.readScanned(pdf, totalPages, input, usage) : await this.readText(pageTexts, totalPages, input, usage);
+      } catch (error) {
+        if (!isOptionalModelError(error) || !layoutCandidates.length || layoutCandidates.length < datedLines) throw error;
+      }
+      const aiMeta = read?.txns.length ? mergeChunkMeta(read.chunks, input.statement.filename) : undefined;
+      const meta = aiMeta ? { ...layoutMeta, ...aiMeta, kind: aiMeta.kind === 'unknown' ? layoutMeta.kind : aiMeta.kind } : layoutMeta;
+      const local = meta.kind === layoutMeta.kind ? layoutCandidates : layoutStatementRead(layoutPages, meta.kind, layoutMeta.openingBalance);
+      const txns = read?.txns.length ? read.txns : local;
       if (!txns.length) return { status: 'error', message: 'No transactions found in this PDF', usage };
-
-      const meta = mergeChunkMeta(chunks, input.statement.filename);
       const ordered = txns.map((txn, rowIndex) => ({ ...txn, rowIndex }));
-      if (scanned) {
+      if (scanned && read?.txns.length) {
         // No text layer to ground against: a row counts as verified when its printed balance follows from the row before.
         const chain = balanceChain(ordered, meta.kind, meta.openingBalance);
         ordered.forEach((txn, i) => { txn.grounded = chain[i]; });
@@ -823,11 +912,11 @@ export class StatementParser {
       const dates = ordered.map(t => t.date).sort();
       return {
         status: 'parsed',
-        method: scanned ? 'pdf_vision_ai' : 'pdf_text_ai',
+        method: read?.txns.length ? (scanned ? 'pdf_vision_ai' : 'pdf_text_ai') : 'pdf_layout',
         pages: totalPages,
         meta: { ...meta, periodFrom: meta.periodFrom ?? dates[0], periodTo: meta.periodTo ?? dates.at(-1) },
-        txns: ordered,
-        usage,
+        txns: ordered, usage, printed,
+        secondRead: read?.txns.length ? local : [], secondMethod: read?.txns.length ? 'layout' : 'ai',
       };
     } finally {
       await pdf.loadingTask.destroy().catch(() => undefined);

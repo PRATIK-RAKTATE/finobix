@@ -1,5 +1,5 @@
 import {
-  AUTO_MATCH_LEAD, AUTO_MATCH_SCORE, LOCKED_MATCH_STATUSES, SUGGEST_SCORE,
+  AUTO_MATCH_LEAD, AUTO_MATCH_SCORE, HIGH_CONFIDENCE, LOCKED_MATCH_STATUSES, MEDIUM_CONFIDENCE, SUGGEST_SCORE, TIE_MARGIN,
   type BankStatement, type ExpensePayment, type MatchReason, type MatchStatus, type StatementTxn,
 } from '../statement.types.js';
 import { formatPaise } from './money.js';
@@ -8,7 +8,6 @@ export const WEIGHTS = { amount: 0.45, date: 0.2, merchant: 0.3, payment: 0.05 }
 export const WINDOW = { before: -5, after: 45 } as const;
 const REF_SCORE = 0.95;
 const SUM_SCORE = 0.7;
-const TIE_MARGIN = 0.05;
 export const MAX_TIEBREAKS = 20;
 
 const DAY_MS = 86_400_000;
@@ -83,7 +82,7 @@ export type MatchDecision = {
   expenseIds: string[];
   score?: number;
   reasons: MatchReason[];
-  candidates: { expenseId: string; score: number }[];
+  candidates: { expenseId: string; score: number; reasons?: MatchReason[] }[];
   method?: 'rules' | 'ai_tiebreak';
   /** Near-equal candidates for the AI tie-break (rules pick first). */
   tie?: { expenseId: string; score: number }[];
@@ -351,9 +350,12 @@ export function assignMatches(ctx: MatchContext): MatchDecision[] {
     scored.set(txn._id, list);
   }
 
+  const openById = new Map(open.map(txn => [txn._id, txn]));
+  const mayAutoMatch = (txn: MatchTxn) => txn.grounded && !ctx.unverifiedStatementIds.has(txn.statementId);
   const pairs = [...scored.entries()]
-    .flatMap(([txnId, list]) => list.filter(entry => entry.pair.score >= SUGGEST_SCORE).map(entry => ({ txnId, ...entry })))
-    .sort((a, b) => b.pair.score - a.pair.score || a.txnId.localeCompare(b.txnId) || a.bill._id.localeCompare(b.bill._id));
+    .flatMap(([txnId, list]) => list.filter(entry => entry.pair.score >=
+      (openById.get(txnId)!.statementId === 'finance' ? SUGGEST_SCORE : MEDIUM_CONFIDENCE)).map(entry => ({ txnId, ...entry })))
+    .sort((a, b) => Number(mayAutoMatch(openById.get(b.txnId)!)) - Number(mayAutoMatch(openById.get(a.txnId)!)) || b.pair.score - a.pair.score || a.txnId.localeCompare(b.txnId) || a.bill._id.localeCompare(b.bill._id));
   const bestForBill = new Map<string, { txnId: string; score: number }[]>();
   for (const pair of pairs) {
     const list = bestForBill.get(pair.bill._id) ?? [];
@@ -362,24 +364,25 @@ export function assignMatches(ctx: MatchContext): MatchDecision[] {
   }
 
   const decisions = new Map<string, MatchDecision>();
-  const openById = new Map(open.map(txn => [txn._id, txn]));
   const used = new Set<string>();
-  const candidatesOf = (txnId: string) => (scored.get(txnId) ?? []).slice(0, 5).map(entry => ({ expenseId: entry.bill._id, score: entry.pair.score }));
+  const candidatesOf = (txnId: string) => (scored.get(txnId) ?? []).slice(0, 5).map(entry => ({ expenseId: entry.bill._id, score: entry.pair.score, reasons: entry.pair.reasons }));
 
   for (const pair of pairs) {
     if (decisions.has(pair.txnId) || used.has(pair.bill._id)) continue;
-    used.add(pair.bill._id);
     const txn = openById.get(pair.txnId)!;
+    const verified = mayAutoMatch(txn);
+    if (verified) used.add(pair.bill._id);
     const others = (scored.get(pair.txnId) ?? []).filter(entry => entry.bill._id !== pair.bill._id);
-    const rivalTxn = (bestForBill.get(pair.bill._id) ?? []).find(entry => entry.txnId !== pair.txnId)?.score ?? 0;
+    const rivalTxn = (bestForBill.get(pair.bill._id) ?? []).find(entry => entry.txnId !== pair.txnId && mayAutoMatch(openById.get(entry.txnId)!))?.score ?? 0;
     const runnerUp = Math.max(others[0]?.pair.score ?? 0, rivalTxn);
     const lead = pair.pair.score - runnerUp;
-    const verified = txn.grounded && !ctx.unverifiedStatementIds.has(txn.statementId);
+    const threshold = txn.statementId === 'finance' ? AUTO_MATCH_SCORE : HIGH_CONFIDENCE;
+    const requiredLead = txn.statementId === 'finance' ? AUTO_MATCH_LEAD : TIE_MARGIN;
     const reasons = [...pair.pair.reasons];
-    if (!verified && pair.pair.score >= AUTO_MATCH_SCORE) {
-      reasons.push({ code: 'statement_unverified', detail: 'The statement failed its balance checks, so this needs a person to confirm', positive: false });
+    if (!verified && pair.pair.score >= threshold) {
+      reasons.push({ code: 'statement_unverified', detail: 'Review the statement checks or payment conflict before confirming', positive: false });
     }
-    const auto = pair.pair.score >= AUTO_MATCH_SCORE && lead >= AUTO_MATCH_LEAD && verified;
+    const auto = pair.pair.score >= threshold && lead >= requiredLead && verified;
     const decision: MatchDecision = {
       txnId: pair.txnId,
       status: auto ? 'auto_matched' : 'suggested',
@@ -408,7 +411,7 @@ export function assignMatches(ctx: MatchContext): MatchDecision[] {
       .sort((a, b) => Math.abs(daysBetween(txn.date, a.date)) - Math.abs(daysBetween(txn.date, b.date)));
     const subset = pool.length >= 2 ? subsetsSummingTo(pool, txn.amountPaise) : undefined;
     if (!subset) continue;
-    subset.forEach(bill => used.add(bill._id));
+    if (mayAutoMatch(txn)) subset.forEach(bill => used.add(bill._id));
     decisions.set(txn._id, {
       txnId: txn._id,
       status: 'suggested',
@@ -441,7 +444,8 @@ export function assignMatches(ctx: MatchContext): MatchDecision[] {
         const parentFirm = current.status === 'auto_matched' || current.status === 'confirmed';
         decisions.set(txn._id, {
           txnId: txn._id,
-          status: parentFirm && txn.grounded && !ctx.unverifiedStatementIds.has(txn.statementId) ? 'auto_matched' : 'suggested',
+          status: parentFirm && mayAutoMatch(txn) ? 'auto_matched' : 'suggested',
+          ...(parentFirm ? { score: HIGH_CONFIDENCE } : {}),
           expenseIds: [...current.expenseIds],
           reasons: [{ code: 'fx_fee_of', detail: `Forex fee for the ${parent.date} purchase of ₹${formatPaise(parent.amountPaise)}`, positive: true }],
           candidates: [],

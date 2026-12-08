@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { isFinancialEmail, isPhoneNumberSender, parseEmail, parseSms, shouldIngestSms, type EmailInput, type ParsedSms, type RawSms } from '@finobix/parsers';
+import { isFinancialEmail, isFinancialSmsCandidate, isNonTransactionNotice, isPhoneNumberSender, parseEmail, parseSms, shouldIngestSms, type EmailInput, type ParsedSms, type RawSms } from '@finobix/parsers';
+import type { AnyBulkWriteOperation } from 'mongodb';
+import { claimLegacyEmail } from './email-source-ref.js';
 import type { FinanceCollections, RawMessageDoc, TransactionDoc } from './models.js';
 import { fromParsed, type TransactionsService } from './transactions.service.js';
 
@@ -58,6 +60,12 @@ export class IngestService {
       createdAt: now,
       updatedAt: now,
     };
+    // Email ingested before mailbox-scoped references: claim the old record instead of storing it again.
+    const scopedEmail = raw.source === 'email' && /^[^:]+:/.test(raw.sourceRef) && !raw.sourceRef.startsWith('legacy:');
+    if (scopedEmail && await claimLegacyEmail(this.c, userId, raw.sourceRef.slice(raw.sourceRef.indexOf(':') + 1), raw.sourceRef)) {
+      result.alreadyReceived++;
+      return;
+    }
     const upsert = await this.c.rawMessages.updateOne(
       { userId, source: raw.source, sourceRef: raw.sourceRef },
       { $setOnInsert: doc },
@@ -93,11 +101,77 @@ export class IngestService {
     else result.duplicates++;
   }
 
-  /**
-   * Bank SMS uploaded by the Android app. The app already drops personal
-   * numbers; the server re-checks and also drops OTPs and messages with no
-   * money amount, so they are never stored.
-   */
+  /** The receipt acknowledges durable storage. Rules and extraction run on the worker. */
+  async receiveSms(userId: string, deviceId: string, messages: RawSms[]) {
+    const acknowledged: string[] = [];
+    const excluded: string[] = [];
+    const writes: AnyBulkWriteOperation<RawMessageDoc>[] = [];
+    const now = new Date();
+    for (const sms of messages) {
+      if (!isFinancialSmsCandidate(sms)) {
+        excluded.push(sms.id);
+        continue;
+      }
+      const key = { userId, source: 'sms' as const, sourceRef: `${deviceId}:${sms.id}` };
+      writes.push({ updateOne: {
+        filter: key,
+        update: { $setOnInsert: {
+          ...key, _id: randomUUID(), deviceId, sender: sms.address, subject: null, body: sms.body,
+          receivedAt: new Date(sms.date), status: 'pending_rules', transactionId: null,
+          attempts: 0, claimUntil: null, error: null, createdAt: now, updatedAt: now,
+        } },
+        upsert: true,
+      } });
+      acknowledged.push(sms.id);
+    }
+    if (writes.length) await this.c.rawMessages.bulkWrite(writes, { ordered: false, writeConcern: { w: 'majority', j: true } });
+    return { acknowledged, excluded };
+  }
+
+  async processNextSms(): Promise<boolean> {
+    const now = new Date();
+    const claimUntil = new Date(now.getTime() + 60_000);
+    const raw = await this.c.rawMessages.findOneAndUpdate(
+      { status: 'pending_rules', $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }] },
+      { $set: { claimUntil }, $inc: { attempts: 1 } },
+      { sort: { receivedAt: -1 }, returnDocument: 'after' },
+    );
+    if (!raw) return false;
+    try {
+      await this.classifySms(raw, claimUntil);
+    } catch (error) {
+      await this.c.rawMessages.updateOne({ _id: raw._id, status: 'pending_rules', claimUntil }, {
+        $set: {
+          status: raw.attempts >= 5 ? 'failed' : 'pending_rules',
+          claimUntil: raw.attempts >= 5 ? null : new Date(Date.now() + 30_000 * raw.attempts),
+          error: 'SMS classification failed', updatedAt: new Date(),
+        },
+      });
+      throw error;
+    }
+    return true;
+  }
+
+  private async classifySms(raw: RawMessageDoc, claimUntil: Date) {
+    const sms = { id: raw.sourceRef, address: raw.sender, body: raw.body ?? '', date: raw.receivedAt.getTime() };
+    const parsed = parseSms(sms);
+    const unverified = isPhoneNumberSender(raw.sender);
+    const needsExtraction = !unverified && !isNonTransactionNotice(sms.body);
+    let status: RawMessageDoc['status'] = parsed ? 'parsed' : needsExtraction ? 'pending_ai' : 'ignored';
+    if (parsed?.balance && !unverified) await this.transactions.recordBalance(raw.userId, parsed.balance, raw.sourceRef);
+    let transactionId = null;
+    if (parsed?.transaction) {
+      const stored = await this.transactions.insert(raw.userId, {
+        ...fromParsed(parsed.transaction, raw.sourceRef), rawMessageId: raw._id,
+        ...(unverified ? { status: 'needs_review' as const } : {}),
+      }, { checkDuplicates: true });
+      transactionId = stored.doc._id;
+      if (stored.duplicateOf) status = 'duplicate';
+    }
+    await this.c.rawMessages.updateOne({ _id: raw._id, status: 'pending_rules', claimUntil },
+      { $set: { status, transactionId, attempts: 0, claimUntil: null, error: null, updatedAt: new Date() } });
+  }
+
   async ingestSms(userId: string, deviceId: string, messages: RawSms[]): Promise<IngestResult> {
     const result: IngestResult = { received: messages.length, transactions: 0, alreadyReceived: 0, duplicates: 0, ignored: 0, queuedForAi: 0 };
     for (const sms of messages) {
@@ -138,7 +212,7 @@ export class IngestService {
    */
   async reparseSms(userId?: string): Promise<ReparseResult> {
     const result: ReparseResult = { scanned: 0, updated: 0, created: 0, removed: 0, unchanged: 0 };
-    const cursor = this.c.rawMessages.find({ source: 'sms', status: { $ne: 'ai_done' }, ...(userId ? { userId } : {}) });
+    const cursor = this.c.rawMessages.find({ source: 'sms', status: { $nin: ['ai_done', 'pending_rules'] }, ...(userId ? { userId } : {}) });
     for await (const raw of cursor) {
       if (raw.body === undefined || raw.transactionPurged) continue;
       result.scanned++;
@@ -215,7 +289,7 @@ export class IngestService {
   }
 
   /** Financial emails from a connected Gmail account (called by the email module after each sync). */
-  async ingestEmails(userId: string, emails: EmailInput[]): Promise<IngestResult> {
+  async ingestEmails(userId: string, emails: EmailInput[], accountId?: string): Promise<IngestResult> {
     const result: IngestResult = { received: emails.length, transactions: 0, alreadyReceived: 0, duplicates: 0, ignored: 0, queuedForAi: 0 };
     for (const email of emails) {
       if (!isFinancialEmail(email)) {
@@ -227,7 +301,7 @@ export class IngestService {
         userId,
         {
           source: 'email',
-          sourceRef: email.id,
+          sourceRef: accountId ? accountId + ':' + email.id : email.id,
           deviceId: null,
           sender: email.fromEmail,
           subject: email.subject.slice(0, 300),

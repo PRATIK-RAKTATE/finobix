@@ -7,7 +7,7 @@ import type {
   TransactionSource,
 } from '@finobix/contracts';
 import { categorize } from '../categorize';
-import { institutionForSender, institutionFromText, isBusinessSender, isPhoneNumberSender, isPromotionalSender, looksLikeBankAlertFromPhone, senderHeader } from './sender';
+import { institutionForSender, institutionFromText, isBusinessSender, isPhoneNumberSender, isPromotionalSender, isRecognizedBankSender, looksLikeBankAlertFromPhone, senderHeader } from './sender';
 
 /** A raw SMS as read from the device inbox. */
 export interface RawSms {
@@ -53,6 +53,10 @@ const NOT_A_TRANSACTION = [
   /\bhas been set ?up\b/i,
   /\breported your fund bal\b/i,
 ];
+
+export function isNonTransactionNotice(body: string): boolean {
+  return NOT_A_TRANSACTION.some(re => re.test(body));
+}
 
 const OTP_RE = /\botp\b|one[- ]time password|verification code/i;
 
@@ -152,7 +156,7 @@ export interface TextParseInput {
  */
 export function parseTransactionText(input: TextParseInput): ParsedSms | null {
   const body = input.text.replace(/\s+/g, ' ').trim();
-  if (!body || NOT_A_TRANSACTION.some((re) => re.test(body))) return null;
+  if (!body || isNonTransactionNotice(body)) return null;
 
   const known = input.institution;
   const institution = known ?? input.fallbackInstitution ?? 'UNKNOWN';
@@ -231,6 +235,16 @@ export function parseSms(sms: RawSms): ParsedSms | null {
   });
 }
 
+/** Financial sender and content checks before uploading. No transaction parsing here. */
+export function isFinancialSmsCandidate(sms: RawSms): boolean {
+  if (!isRecognizedBankSender(sms.address)) return false;
+  const body = sms.body.replace(/\s+/g, ' ');
+  if (isOtp(body) || /\b(?:passcode|auth(?:entication)? code|security code|verification pin|one[- ]time (?:code|pin))\b/i.test(body)) return false;
+  if (/\b(?:pre-?approved|exclusive offer|limited[- ]time offer|shop now|cashback up ?to|loan (?:of )?up ?to)\b/i.test(body)) return false;
+  if (/\b(?:debited|credited|mandate|repayment|instalments?|installments?|statements?)\b/i.test(body)) return true;
+  return MONEY_HINT.test(body) && /\b(?:a\/c|acct|account|card|bal(?:ance)?|limit|paid|sent|received|spent|withdrawal|withdrawn|transfer(?:red)?|deposit(?:ed)?|payment|purchase|refund(?:ed)?|txn|transaction|upi|bill|due)\b/i.test(body);
+}
+
 const MONEY_HINT = /(?:rs\.?|inr|₹)\s*[\d,]+/i;
 
 /**
@@ -243,6 +257,6 @@ export function shouldIngestSms(sms: RawSms, parsed: ParsedSms | null = parseSms
   // Phone-number senders: only fully parsed bank alerts, never AI fallback.
   if (isPromotionalSender(sms.address) || isPhoneNumberSender(sms.address)) return false;
   const body = sms.body.replace(/\s+/g, ' ');
-  if (isOtp(body) || NOT_A_TRANSACTION.some((re) => re.test(body))) return false;
+  if (isOtp(body) || isNonTransactionNotice(body)) return false;
   return MONEY_HINT.test(body);
 }

@@ -59,7 +59,7 @@ test('ITR work: user requests, review and matching while a scan runs', { skip: !
   });
 
   await t.test('review rejects a stale copy of a bill', async () => {
-    const bills = new BillsService(c, null as never, null as never, null as never, null as never);
+    const bills = new BillsService(c, {} as never, null as never, null as never, null as never);
     const now = Date.now();
     const bill: Bill = {
       _id: randomUUID(), userId, fy: '2025-26', runId: randomUUID(), accountId: randomUUID(), messageId: randomUUID(),

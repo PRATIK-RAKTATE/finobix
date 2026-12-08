@@ -16,6 +16,29 @@ export const ItrDocumentType = z.enum([
   'rent_receipt', 'donation_receipt', 'tuition_fee', 'broker_pnl', 'mf_cas', 'interest_certificate', 'other',
 ]);
 
+export const ItrUploadKind = z.enum(['bill', 'statement']);
+export const ItrBillOrigin = z.enum(['gmail', 'upload', 'capture']);
+export const ItrDocumentStatus = z.enum([
+  'uploaded', 'classifying', 'extracting', 'check1', 'check2', 'crosscheck', 'matching', 'ready', 'needs_review', 'error',
+]);
+export const ItrDocumentUpload = z.object({ fy: ItrFy }).strict();
+export const ItrDocumentOverride = z.object({ kind: ItrUploadKind }).strict();
+export interface ItrDocumentDto {
+  id: string;
+  fy: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  origin: 'upload' | 'capture';
+  kind: z.infer<typeof ItrUploadKind> | null;
+  status: z.infer<typeof ItrDocumentStatus>;
+  statementId: string | null;
+  billIds: string[];
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const ItrBillStatus = z.enum([
   'candidate', 'processing', 'extracted', 'needs_review', 'needs_password', 'approved', 'rejected', 'error',
 ]);
@@ -89,7 +112,12 @@ export interface ItrBillDto {
   fy: string;
   filename: string;
   mimeType: string;
-  documentSource: 'attachment' | 'email_body';
+  documentSource: 'attachment' | 'email_body' | 'upload';
+  origin: z.infer<typeof ItrBillOrigin>;
+  uploadId?: string;
+  transactionId?: string;
+  pages?: { from: number; to: number };
+  foundIn?: string;
   emailDate: string;
   subject: string;
   fromEmail: string;
@@ -113,6 +141,7 @@ export interface ItrRunDto {
   costUsd: number;
   startedAt: string;
   finishedAt: string | null;
+  mailboxes?: ItrMailboxSearch[];
   error: string | null;
 }
 
@@ -137,10 +166,15 @@ export interface ItrStatementDto {
   debitTotalPaise?: number;
   creditTotalPaise?: number;
   txnCount?: number;
-  parseMethod?: 'xlsx_mapped' | 'csv_mapped' | 'pdf_text_ai' | 'pdf_vision_ai';
+  parseMethod?: 'xlsx_mapped' | 'csv_mapped' | 'pdf_text_ai' | 'pdf_vision_ai' | 'document_text_ai' | 'pdf_layout';
   pages?: number;
   columnMapping?: ItrColumnMapping;
   mappingPreview?: { sheet: string; sheets: string[]; rows: string[][] };
+  verification?: ItrStatementVerification;
+  missingSms?: ItrMissingStatementSms[];
+  corroborationConflicts?: number;
+  mailboxes?: ItrMailboxSearch[];
+  emailSearchStatus?: 'queued' | 'searching' | 'complete' | 'failed';
   checks?: { balanceReconciles: boolean | null; runningBalanceBreaks: number; ungroundedRows: number };
   costUsd: number;
   error?: string;
@@ -158,7 +192,7 @@ export interface ItrMatchDto {
   rejectedBillIds: string[];
   score?: number;
   reasons: { code: string; detail: string; positive: boolean }[];
-  candidates: { billId: string; score: number }[];
+  candidates: { billId: string; score: number; reasons?: ItrMatchDto['reasons'] }[];
   updatedAt: string;
 }
 
@@ -175,6 +209,7 @@ export interface ItrStatementRowDto {
   balancePaise?: number;
   foreignAmount?: z.infer<typeof ItrForeignAmount>;
   grounded: boolean;
+  verification?: ItrRowVerification;
   kind: string;
   ref?: string;
   merchant?: string;
@@ -186,3 +221,82 @@ export interface ItrStatementRowDto {
   updatedAt: string;
   match?: ItrMatchDto | null;
 }
+
+export const ItrPackInclude = z.enum(['confirmed', 'high', 'all']);
+export type ItrPackInclude = z.infer<typeof ItrPackInclude>;
+export const ItrConfidenceBand = z.enum(['high', 'medium', 'low', 'not_found']);
+export type ItrConfidenceBand = z.infer<typeof ItrConfidenceBand>;
+
+export const ItrRowVerification = z.object({
+  check1: z.enum(['pass', 'fail', 'n/a']),
+  check2: z.enum(['agree', 'differs', 'missing_in_second']),
+  corroboration: z.enum(['sms', 'email', 'manual', 'none', 'conflict']),
+  acceptedChecks: z.array(z.enum(['check1', 'check2'])).optional(),
+  secondRead: z.object({ date: z.iso.date(), direction: z.enum(['debit', 'credit']), amountPaise: z.number().int() }).optional(),
+});
+export type ItrRowVerification = z.infer<typeof ItrRowVerification>;
+export type ItrStatementVerification = {
+  status: 'verified' | 'needs_review';
+  revision: string;
+  check1: {
+    result: 'pass' | 'fail' | 'n/a';
+    printedDebitTotalPaise?: number;
+    printedCreditTotalPaise?: number;
+    printedTransactionCount?: number;
+    issues: string[];
+  };
+  check2: {
+    result: 'agree' | 'differs' | 'unavailable';
+    method: 'layout' | 'alternate_mapping' | 'ai' | 'unavailable';
+    differences: number;
+    extraRows: (NonNullable<ItrRowVerification['secondRead']> & { id: string })[];
+  };
+  acceptedIssues: string[];
+};
+
+export const ItrAcceptVerification = z.object({
+  revision: z.string().uuid(),
+  rows: z.array(z.object({
+    id: z.string().max(120).regex(/^[a-zA-Z0-9:-]+$/),
+    checks: z.array(z.enum(['check1', 'check2'])).min(1).max(2),
+  }).strict()).max(200).default([]),
+  issues: z.array(z.string().max(100)).max(200).default([]),
+}).strict().refine(value => value.rows.length + value.issues.length > 0, 'Choose at least one difference.');
+
+export type ItrMailboxSearch =
+  | { accountId: string; email: string; status: 'searched' }
+  | { accountId: string; email: string; status: 'failed'; reason: 'reconnect' | 'unavailable' };
+export type ItrMissingStatementSms = {
+  transactionId: string; date: string; amountPaise: number; direction: 'debit' | 'credit';
+  reference?: string;
+};
+
+export interface ItrReviewInvoice {
+  id: string;
+  vendor: string;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  amountPaise: number | null;
+  filename: string;
+  fileUrl: string | null;
+  foundIn: string | null;
+  score?: number;
+  reasons: ItrMatchDto['reasons'];
+}
+
+export interface ItrStatementReview {
+  statement: ItrStatementDto;
+  rows: (ItrStatementRowDto & {
+    bestInvoice: ItrReviewInvoice | null;
+    linkedInvoices: ItrReviewInvoice[];
+    otherCandidates: ItrReviewInvoice[];
+    band: ItrConfidenceBand;
+    reasons: ItrMatchDto['reasons'];
+  })[];
+  totals: Record<ItrConfidenceBand, number>;
+  billsWithoutPayment: ItrReviewInvoice[];
+  missingSms: ItrMissingStatementSms[];
+}
+
+export const ItrPrimaryMailboxInput = z.object({ accountId: z.string().uuid() }).strict();
+export const ItrEmailSearchInput = z.object({ consent: z.literal(true) }).strict();

@@ -16,12 +16,11 @@ const PERIODS: Period[] = ['all', 'thisMonth', 'lastMonth', 'last3Months'];
 interface Props {
   client: ApiClient;
   dataVersion: number;
-  onRescanSms: () => void;
   onOpen: (id: string) => void;
 }
 
 /** Full transaction list (expense statement) with search, filters and CSV export of the current filter. */
-export function TransactionsScreen({ client, dataVersion, onRescanSms, onOpen }: Props) {
+export function TransactionsScreen({ client, dataVersion, onOpen }: Props) {
   const categories = useCategories();
   const [direction, setDirection] = useState<Direction>('all');
   const [period, setPeriod] = useState<Period>('all');
@@ -129,10 +128,7 @@ export function TransactionsScreen({ client, dataVersion, onRescanSms, onOpen }:
         refreshControl={
           <RefreshControl
             refreshing={list.refreshing}
-            onRefresh={() => {
-              onRescanSms();
-              void list.refresh();
-            }}
+            onRefresh={() => void list.refresh()}
             colors={[colors.primary]}
             tintColor={colors.primary}
           />

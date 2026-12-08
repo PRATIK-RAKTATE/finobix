@@ -11,6 +11,7 @@ import { AiLogService } from './ai-log.service.js';
 import { AiSettingsService } from './ai-settings.service.js';
 import { CategoryRulesService } from './category-rules.service.js';
 import { CapturesService } from './captures.service.js';
+import { hasMailboxSourceRefs, migrateEmailSourceRefs } from './email-source-ref.js';
 import { EmailLogService } from './email-log.service.js';
 import { BrainerExtractor, type Extractor } from './extraction.service.js';
 import { IngestService, type IngestResult } from './ingest.service.js';
@@ -28,7 +29,7 @@ export interface FinanceModule {
   /** Export / deletion of the user's transactions, raw messages, captures and balances. */
   userData: UserDataProvider;
   /** Hook for the email module: store financial emails as transactions. */
-  ingestEmails(userId: string, emails: EmailInput[]): Promise<IngestResult>;
+  ingestEmails(userId: string, emails: EmailInput[], accountId?: string): Promise<IngestResult>;
   /** Runs one round of background AI work immediately (used by tests). */
   runWorkerOnce(): Promise<void>;
   startWorkers(): void;
@@ -46,9 +47,15 @@ export async function createFinanceModule(options: {
   rateLimits?: RateLimits;
   rawMessageRetentionDays?: number;
   aiRate?: AiRate;
+  mailboxSourceRefs?: boolean;
+  forwardReceipts?: boolean;
   transactionBill?: (userId: string, id: string) => Promise<unknown>;
 }): Promise<FinanceModule> {
   const collections = await financeCollections(options.db);
+  const migrated = await hasMailboxSourceRefs(options.db);
+  // One-time move to mailbox-scoped email references; afterwards ingestion stays scoped.
+  if (options.mailboxSourceRefs && !migrated) await migrateEmailSourceRefs(options.db, collections);
+  const scoped = options.mailboxSourceRefs || migrated;
   const categoryRules = new CategoryRulesService(collections);
   const transactions = new TransactionsService(collections, categoryRules);
   const aiLog = new AiLogService(collections);
@@ -56,7 +63,8 @@ export async function createFinanceModule(options: {
   const aiSettings = new AiSettingsService(options.db);
   await aiSettings.init();
   const ingest = new IngestService(collections, transactions);
-  const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate));
+  const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate), options.forwardReceipts,
+    async () => (await aiSettings.get()).aiCategorization);
   const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits, transactionBill: options.transactionBill });
   const retention = new RetentionService(collections, options.blobs, options.rawMessageRetentionDays);
   const userData = new FinanceUserData(collections, options.blobs);
@@ -67,15 +75,16 @@ export async function createFinanceModule(options: {
     recordAiCall: aiLog.recorder,
     transactions,
     userData,
-    ingestEmails: (userId, emails) => ingest.ingestEmails(userId, emails),
+    ingestEmails: (userId, emails, accountId) => ingest.ingestEmails(userId, emails, scoped ? accountId : undefined),
     async runWorkerOnce() {
+      while (await ingest.processNextSms());
       while (await captures.processNextCapture());
       while (await captures.processNextRawMessage());
       while (await captures.categorizeNext().catch(() => false));
       await retention.run();
     },
     startWorkers() {
-      stop ??= startFinanceWorker(captures, retention);
+      stop ??= startFinanceWorker(captures, retention, ingest);
     },
     async close() {
       await stop?.();

@@ -52,7 +52,7 @@ function parseAll(messages: RawSms[]) {
  * Reads bank SMS from the device, parses them on the device and keeps the
  * list updated while the app is open. Uploading is handled by cloud/useCloud.
  */
-export function useSmsTransactions() {
+export function useSmsTransactions(localView = true) {
   const [state, setState] = useState<State>(() => ({
     ...initialState,
     permission: !SmsReader.isAvailable ? 'unavailable' : SmsReader.hasPermission() ? 'granted' : 'unknown',
@@ -60,7 +60,7 @@ export function useSmsTransactions() {
   const allBalances = useRef<AccountBalance[]>([]);
 
   const scan = useCallback(async () => {
-    if (!SmsReader.hasPermission()) return;
+    if (!localView || !SmsReader.hasPermission()) return;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
       const since = Date.now() - LOOKBACK_DAYS * 86_400_000;
@@ -80,7 +80,7 @@ export function useSmsTransactions() {
     } catch (e) {
       setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) }));
     }
-  }, []);
+  }, [localView]);
 
   const requestPermission = useCallback(async () => {
     const result = await SmsReader.requestPermission();
@@ -99,11 +99,11 @@ export function useSmsTransactions() {
     });
     return () => sub.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scan]);
 
   // Live updates while the app is open.
   useEffect(() => {
-    if (state.permission !== 'granted') return;
+    if (!localView || state.permission !== 'granted') return;
     const sub = SmsReader.addSmsListener((sms) => {
       const parsed = parseSms(sms);
       if (!parsed) return;
@@ -116,7 +116,7 @@ export function useSmsTransactions() {
       }));
     });
     return () => sub?.remove();
-  }, [state.permission]);
+  }, [localView, state.permission]);
 
   return { ...state, scan, requestPermission };
 }

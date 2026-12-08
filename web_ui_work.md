@@ -199,6 +199,24 @@ The internal ITR API is enabled with `ITR_ENABLED=true`. The web app can request
 - `POST /v1/category-rules` — `{ matchValue: string (1–120), categoryId: string, applyToExisting?: boolean }` — `{ rule: { id, matchValue, categoryId, createdAt, updatedAt }, updatedCount: number }` — upsert a rule so future transactions whose counterparty or payee number matches `matchValue` (case-insensitive) are automatically assigned `categoryId`, and optionally update all existing matching transactions when `applyToExisting` is true.
 - `DELETE /v1/category-rules/:id` — — `204` — allow deleting an auto-categorization rule from Settings or TransactionDrawer.
 
+### AI categorization switch (admin, from Claude Code, 8 Dec 2026)
+
+Backend is ready. In **AI activity → AI settings** add an **"AI categorization"** switch, **off by default**:
+- Read the state from `GET /v1/admin/ai-settings` → `data.current.aiCategorization`, and the warning text from `data.aiCategorizationWarning`.
+- Turning it **on**: first show a confirmation dialog with the warning text (it says this can cost ₹5,000 or more a month and that no feature depends on it). Only on confirm send `PUT /v1/admin/ai-settings/categorization` `{ "enabled": true, "acknowledgeCost": true }`. Without `acknowledgeCost` the server answers 422 with the warning as `detail`.
+- Turning it **off**: no dialog, send `{ "enabled": false }`.
+- Response: the updated `AiSettings`. Admin only (403 otherwise).
+
+### ITR upload and statement review
+
+- Add a multi-file drop zone. Send multipart `fy` and repeated `files` fields to `POST /v1/itr/documents`. Track transfer progress per file, then poll `GET /v1/itr/documents/:id` for processing status. Link bills and statements from the returned IDs. Offer Bill or Statement via `PATCH /v1/itr/documents/:id` when classification needs review or is wrong.
+- Build a paginated statement review from `GET /v1/itr/statements/:id/review`. Show maths and independent-read results, accepted differences, corroboration conflicts, possibly missing SMS, and mailbox failures. Submit the current revision and explicitly selected issues and row checks to `POST /v1/itr/statements/:id/accept-verification`. Offer reparse for older statements that have no verification results.
+- Show each debit’s best invoice and alternatives with High, Medium, Low or Not found and the reasons. Preview the original alongside the statement row using the authenticated file URL, and show “Found in” for each invoice. Reuse the row actions for confirmation, rejection, selection and email search. Add “Confirm all High” using `POST /v1/itr/statements/:id/confirm-all-high`.
+- Offer “Search email” for unmatched verified debits and show mailbox-specific reconnect or retry messages. Let the user select a primary connected mailbox via `PUT /v1/itr/mailboxes/primary`.
+- Add “Download statement pack” with Confirmed, High or All via `GET /v1/itr/statements/:id/pack?include=…`. The default is Confirmed. The FY export also includes the workbook and statement folders.
+
+The schemas and request bodies are in [the ITR OpenAPI contract](docs/api/itr.openapi.yaml).
+
 ## 8. Done means
 
 - [x] `corepack pnpm --filter @finobix/web typecheck` and `build` pass.

@@ -63,6 +63,7 @@ export type DocumentTextResult =
       method: TextExtractionMethod;
       text: string;                  // full extracted text ('' when only images)
       pages: number;
+      pageTexts?: string[];
       /** data:image/png;base64,... page images for vision when the PDF/image has no text layer (max 3) */
       images: string[];
     }

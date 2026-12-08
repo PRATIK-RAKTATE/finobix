@@ -63,6 +63,9 @@ export class CapturesService {
     private readonly transactions: TransactionsService,
     private readonly blobs: BlobStore,
     private readonly extractor: Extractor,
+    private readonly forwardReceipts = false,
+    /** Admin switch for the extra AI categorization pass; off unless turned on. */
+    private readonly categorizationEnabled: () => Promise<boolean> = async () => false,
   ) {}
 
   private async createIdempotent(doc: CaptureDoc): Promise<{ doc: CaptureDoc; created: boolean }> {
@@ -122,6 +125,7 @@ export class CapturesService {
       throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Upload a JPEG, PNG, WebP or HEIC image.');
     }
     const doc = this.base(userId, 'image', idempotencyKey);
+    if (this.forwardReceipts) doc.itrForward = true;
     doc.contentType = file.contentType;
     doc.sizeBytes = file.buffer.length;
     doc.note = note ?? null;
@@ -289,8 +293,10 @@ export class CapturesService {
   /**
    * LLM-assisted categorization (SOW module 7): rule-parsed debits left as
    * "uncategorized" get one AI attempt. User-chosen categories are never touched.
+   * Only runs while an admin has turned it on (AI settings); off by default.
    */
   async categorizeNext(): Promise<boolean> {
+    if (!(await this.categorizationEnabled())) return false;
     const doc = await this.c.transactions.findOneAndUpdate(
       { categoryId: 'uncategorized', categorySource: 'rule', categoryRuleId: null, aiCategorizedAt: null, deletedAt: null },
       { $set: { aiCategorizedAt: new Date() } },

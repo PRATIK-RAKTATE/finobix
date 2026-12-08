@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dedupeTransactions, latestBalances } from '../aggregate';
-import { parseSms, shouldIngestSms, type RawSms } from './parseSms';
+import { isFinancialSmsCandidate, parseSms, shouldIngestSms, type RawSms } from './parseSms';
 import { senderHeader } from './sender';
 
 const at = Date.parse('2026-11-20T10:30:00+05:30');
@@ -167,6 +167,29 @@ describe('shouldIngestSms', () => {
   it('drops OTPs and messages without an amount', () => {
     expect(shouldIngestSms(sms('VM-HDFCBK', '123456 is your OTP for txn of Rs 500 at AMAZON. Do not share.'))).toBe(false);
     expect(shouldIngestSms(sms('VM-HDFCBK', 'Your debit card has been dispatched'))).toBe(false);
+  });
+});
+
+describe('isFinancialSmsCandidate', () => {
+  it('admits financial alerts from listed senders even without a parsed transaction', () => {
+    const statement = sms('VM-HDFCBK-S', 'Your account statement is ready');
+    expect(parseSms(statement)).toBeNull();
+    expect(isFinancialSmsCandidate(statement)).toBe(true);
+    expect(isFinancialSmsCandidate(sms('JD-SBIUPI-S', 'A/C X9876 debited by 1,200.50'))).toBe(true);
+    expect(isFinancialSmsCandidate(sms('VM-HDFCBK', 'Avl Bal Rs 9850'))).toBe(true);
+  });
+
+  it.each([
+    ['VM-HDFCBK', 'Your OTP for Rs 250 is 123456'],
+    ['VM-HDFCBK', 'Use security code 123456 to confirm your purchase of Rs 250'],
+    ['VM-HDFCBK', 'Get a pre-approved loan up to Rs 5,00,000'],
+    ['VM-HDFCBK', 'Your debit card has been dispatched'],
+    ['VM-HDFCBK-P', 'Spend Rs 250 and earn a reward'],
+    ['VM-FAKEHDFCBK', 'Rs 250 debited from A/c XX4321'],
+    ['+919000000000', 'A/c XX4321 debited by Rs. 250 - HDFC Bank'],
+    ['+919000000000', 'Please send Rs 250 for dinner'],
+  ])('keeps ineligible content on device (%s)', (address, body) => {
+    expect(isFinancialSmsCandidate(sms(address, body))).toBe(false);
   });
 });
 

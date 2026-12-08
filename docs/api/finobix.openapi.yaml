@@ -188,6 +188,58 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /sms/receipts:
+    post:
+      tags:
+        - Finance
+      operationId: receiveSmsBatch
+      summary: Store up to 25 financial SMS for background classification
+      description: Inbox IDs must be unique within a request. Retrying the same device and inbox IDs is safe. Acknowledged messages have been durably accepted for processing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SmsBatch"
+                - properties:
+                    messages:
+                      minItems: 1
+                      maxItems: 25
+      responses:
+        "202":
+          description: Receipt with the inbox IDs accepted or excluded
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                      - acknowledged
+                      - excluded
+                    properties:
+                      acknowledged:
+                        type: array
+                        items:
+                          type: string
+                      excluded:
+                        type: array
+                        items:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /sms/batch:
     post:
       tags:
@@ -1338,6 +1390,54 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/ai-settings/categorization:
+    put:
+      tags:
+        - AI
+      operationId: setAiCategorization
+      summary: Turn the extra AI categorization pass on or off for every user
+      description: >-
+        Off by default. When on, every rule-parsed debit the rules left uncategorized gets one extra AI call,
+        starting with all existing ones; this can cost ₹5,000 or more a month and no feature depends on it.
+        Turning it on is refused with 422 (detail = the warning text, also in `aiCategorizationWarning` of
+        GET /admin/ai-settings) unless `acknowledgeCost` is true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - enabled
+              properties:
+                enabled:
+                  type: boolean
+                acknowledgeCost:
+                  type: boolean
+                  description: Must be true to turn it on.
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiSettings"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/ai-settings/history:
     get:
       tags:
@@ -2145,6 +2245,7 @@ components:
         - lastSyncedAt
         - lastSyncError
         - lastSyncResult
+        - syncProgress
         - createdAt
       properties:
         id:
@@ -2173,6 +2274,27 @@ components:
           anyOf:
             - $ref: "#/components/schemas/IngestResult"
             - type: "null"
+        syncProgress:
+          type: object
+          description: Mail is read from `from` (1 March 2025, IST) onwards and never earlier.
+          required:
+            - from
+            - syncedThrough
+            - failedMessages
+          properties:
+            from:
+              type: string
+              format: date-time
+            syncedThrough:
+              description: Every matching email up to this time has been read; null before the first slice finishes.
+              type:
+                - string
+                - "null"
+              format: date-time
+            failedMessages:
+              description: Emails Gmail would not return yet; retried on every sync.
+              type: integer
+              minimum: 0
         createdAt:
           type: string
           format: date-time
@@ -2493,12 +2615,16 @@ components:
         - version
         - prompts
         - categories
+        - aiCategorization
         - updatedAt
         - updatedBy
       properties:
         version:
           type: integer
           minimum: 0
+        aiCategorization:
+          type: boolean
+          description: Extra AI call per uncategorized rule-parsed debit. Off by default.
         prompts:
           type: object
           required:
@@ -2584,10 +2710,14 @@ components:
         - current
         - defaults
         - placeholder
+        - aiCategorizationWarning
         - rendered
       properties:
         current:
           $ref: "#/components/schemas/AiSettings"
+        aiCategorizationWarning:
+          type: string
+          description: Show this before the admin turns AI categorization on.
         defaults:
           type: object
           required:
@@ -2632,6 +2762,8 @@ components:
       type: object
       required: [version, prompts, categories, updatedAt, updatedBy]
       properties:
+        aiCategorization:
+          type: boolean
         prompts:
           type: object
           required: [extraction, categorize]

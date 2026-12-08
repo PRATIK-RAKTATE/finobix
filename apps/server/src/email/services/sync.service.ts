@@ -1,28 +1,50 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Collection } from 'mongodb';
+import type { Collection, UpdateFilter } from 'mongodb';
 import { FINANCIAL_EMAIL_QUERY, isFinancialEmail, type EmailInput } from '@finobix/parsers';
 import type { IngestResult } from '../../finance/ingest.service.js';
 import type { EmailAccount } from '../models.js';
-import { GmailAuthError, type GmailService } from './gmail.service.js';
+import { GmailApiError, GmailAuthError, type GmailService } from './gmail.service.js';
 
-/** First sync looks back this far. */
-const INITIAL_LOOKBACK_DAYS = 90;
-/** Re-scan a little before the last sync so mail delivered late isn't missed. Duplicates are ignored downstream. */
+/** Oldest mail Finobix reads: 1 March 2025, 00:00 IST. Nothing older is ever fetched. */
+export const EMAIL_SYNC_FLOOR = Date.parse('2025-03-01T00:00:00+05:30');
+/** History is read oldest first in slices this long; the cursor moves forward after each slice. */
+const SLICE_MS = 7 * 86_400_000;
+/** Re-scan a little before the cursor so mail delivered late isn't missed. Duplicates are ignored downstream. */
 const OVERLAP_MS = 2 * 60 * 60_000;
-const MAX_PER_SYNC = 2000;
-const CONCURRENCY = 4;
+const PAGE_SIZE = 500;
+/** Parallel message fetches per mailbox (Gmail allows ~50 messages.get a second per user). */
+const CONCURRENCY = 8;
+const FETCH_ATTEMPTS = 3;
+/** A crashed or restarted server's claim on a mailbox expires after this; the next run resumes its progress. */
+const LEASE_MS = 5 * 60_000;
+const MAX_FAILED_IDS = 5000;
+const MAX_PARALLEL_ACCOUNTS = 4;
 
-export type EmailSink = (userId: string, emails: EmailInput[]) => Promise<IngestResult>;
+export type EmailSink = (userId: string, emails: EmailInput[], accountId: string) => Promise<IngestResult>;
+type SyncSummary = NonNullable<EmailAccount['lastSyncResult']>;
+
+class LeaseLostError extends Error {
+  constructor() {
+    super('Another sync took over this mailbox');
+    this.name = 'LeaseLostError';
+  }
+}
 
 /**
  * Pulls only likely-financial mail from Gmail (search query on bank domains
  * and payment subjects) and hands it to the finance module. Personal mail is
- * never downloaded or stored. Adapted from amailer's sync service: same
- * per-mailbox locking and error recording, but query-window based instead of
- * full-history import.
+ * never downloaded or stored, and nothing in the mailbox is ever changed.
+ *
+ * Every mailbox is read from EMAIL_SYNC_FLOOR to now, however much mail that
+ * is. Progress (cursor, current slice and Gmail page token) is saved after
+ * every page of up to 500 messages, so a restart, crash or Gmail error loses
+ * at most one page, and the next run carries on from there. A lease in the
+ * database keeps two servers from reading the same mailbox at once.
  */
 export class EmailSyncService {
-  private readonly active = new Set<string>();
+  private readonly runs = new Map<string, Promise<SyncSummary | undefined>>();
+  private readonly stopping = new AbortController();
 
   constructor(
     private readonly accounts: Collection<EmailAccount>,
@@ -31,68 +53,215 @@ export class EmailSyncService {
   ) {}
 
   isSyncing(accountId: string) {
-    return this.active.has(accountId);
+    return this.runs.has(accountId);
   }
 
-  async syncAll(): Promise<void> {
-    const accounts = await this.accounts.find({ status: { $in: ['connected', 'error'] }, credentials: { $exists: true } }).toArray();
-    for (const account of accounts) {
-      if (this.active.has(account._id)) continue;
-      await this.syncAccount(account._id).catch(() => undefined); // error saved on the account
-    }
+  /** Starts a run for every mailbox that isn't already syncing, a few at a time. Doesn't wait for them. */
+  async tick(): Promise<void> {
+    if (this.stopping.signal.aborted) return;
+    const free = MAX_PARALLEL_ACCOUNTS - this.runs.size;
+    if (free <= 0) return;
+    const now = Date.now();
+    const due = await this.accounts
+      .find(
+        {
+          status: { $in: ['connected', 'error'] },
+          credentials: { $exists: true },
+          _id: { $nin: [...this.runs.keys()] },
+          $or: [{ syncLease: { $exists: false } }, { 'syncLease.until': { $lt: now } }],
+        },
+        { projection: { _id: 1 }, sort: { lastSyncedAt: 1 }, limit: free },
+      )
+      .toArray();
+    for (const { _id } of due) void this.syncAccount(_id).catch(() => undefined); // error saved on the account
   }
 
-  async syncAccount(accountId: string): Promise<EmailAccount['lastSyncResult']> {
-    if (this.active.has(accountId)) throw new Error('Sync already in progress for this mailbox');
-    this.active.add(accountId);
+  /** Resolves when the run ends; undefined if another server is syncing this mailbox. */
+  syncAccount(accountId: string): Promise<SyncSummary | undefined> {
+    if (this.runs.has(accountId)) return Promise.reject(new Error('Sync already in progress for this mailbox'));
+    const run = this.run(accountId).finally(() => this.runs.delete(accountId));
+    this.runs.set(accountId, run);
+    return run;
+  }
+
+  /** Stops every run after its current page and waits for them; progress is kept for the next start. */
+  async stop(): Promise<void> {
+    this.stopping.abort(new Error('Server is shutting down'));
+    await Promise.allSettled(this.runs.values());
+  }
+
+  private async run(accountId: string): Promise<SyncSummary | undefined> {
+    const owner = randomUUID();
     const startedAt = Date.now();
-    await this.accounts.updateOne({ _id: accountId }, { $set: { syncStatus: 'syncing', updatedAt: startedAt } });
+    const account = await this.accounts.findOneAndUpdate(
+      {
+        _id: accountId,
+        status: { $ne: 'disconnected' },
+        credentials: { $exists: true },
+        $or: [{ syncLease: { $exists: false } }, { 'syncLease.until': { $lt: startedAt } }],
+      },
+      { $set: { syncLease: { owner, until: startedAt + LEASE_MS }, syncStatus: 'syncing', updatedAt: startedAt } },
+      { returnDocument: 'after' },
+    );
+    if (!account) return undefined;
+
+    const lost = new AbortController();
+    const signal = AbortSignal.any([this.stopping.signal, lost.signal]);
+    const renew = setInterval(() => {
+      this.accounts
+        .updateOne({ _id: accountId, 'syncLease.owner': owner }, { $set: { 'syncLease.until': Date.now() + LEASE_MS } })
+        .then((r) => r.matchedCount || lost.abort(new LeaseLostError()))
+        .catch(() => undefined); // a later renewal or save will notice
+    }, LEASE_MS / 5);
+    renew.unref();
+
+    /** Writes only while this run still holds the lease. */
+    const save = async (update: UpdateFilter<EmailAccount>) => {
+      const r = await this.accounts.updateOne({ _id: accountId, 'syncLease.owner': owner }, update);
+      if (!r.matchedCount) throw new LeaseLostError();
+    };
+
+    const summary: SyncSummary = { scanned: 0, transactions: 0, queuedForAi: 0 };
+    const ingest = async (emails: EmailInput[]) => {
+      if (!emails.length) return;
+      const result = await this.sink(account.userId, emails, account._id);
+      summary.transactions += result.transactions;
+      summary.queuedForAi += result.queuedForAi;
+    };
+
     try {
-      const account = await this.accounts.findOne({ _id: accountId });
-      if (!account?.credentials || account.status === 'disconnected') throw new Error('Mailbox is disconnected');
-
-      const since = account.syncCursor ? account.syncCursor - OVERLAP_MS : startedAt - INITIAL_LOOKBACK_DAYS * 86_400_000;
-      const query = `${FINANCIAL_EMAIL_QUERY} after:${Math.floor(since / 1000)}`;
-      const ids = await this.gmail.listMessageIds(account, { query, maxTotal: MAX_PER_SYNC });
-
-      const emails: EmailInput[] = [];
-      let failed = 0;
-      for (let i = 0; i < ids.length; i += CONCURRENCY) {
-        const batch = await Promise.allSettled(ids.slice(i, i + CONCURRENCY).map((id) => this.gmail.getMessage(account, id)));
-        for (const r of batch) {
-          if (r.status === 'rejected') {
-            if (r.reason instanceof GmailAuthError) throw r.reason;
-            failed++;
-            continue;
-          }
-          const m = r.value;
-          const email: EmailInput = { id: m.gmailMessageId, fromEmail: m.fromEmail, subject: m.subject, text: m.textBody, date: m.date };
-          if (isFinancialEmail(email)) emails.push(email);
-        }
-        await delay(100);
+      // Mailboxes connected before the fixed floor (or under a different floor) read their history again from the floor.
+      // Mail already received is skipped by the finance module, so this only costs Gmail reads.
+      if (account.syncFloor !== EMAIL_SYNC_FLOOR) {
+        account.syncFloor = EMAIL_SYNC_FLOOR;
+        account.syncCursor = EMAIL_SYNC_FLOOR;
+        account.syncSlice = undefined;
+        await save({ $set: { syncFloor: EMAIL_SYNC_FLOOR, syncCursor: EMAIL_SYNC_FLOOR }, $unset: { syncSlice: '' } });
       }
 
-      const result = await this.sink(account.userId, emails);
-      const summary = { scanned: ids.length, transactions: result.transactions, queuedForAi: result.queuedForAi };
-      const complete = failed === 0;
-      const set: Partial<EmailAccount> = {
-        status: 'connected',
-        syncStatus: complete ? 'idle' : 'error',
-        lastSyncedAt: Date.now(),
-        lastSyncResult: summary,
-        updatedAt: Date.now(),
-      };
-      // Only move the window forward when every message was fetched.
-      if (complete) set.syncCursor = startedAt;
-      else set.lastSyncError = `${failed} messages could not be fetched; will retry.`;
-      await this.accounts.updateOne({ _id: accountId }, complete ? { $set: set, $unset: { lastSyncError: '' } } : { $set: set });
+      let failedIds = account.syncFailedIds ?? [];
+      if (failedIds.length) {
+        const retried = await this.fetchAll(account, failedIds, signal);
+        await ingest(retried.emails);
+        failedIds = retried.failed;
+        await save({ $set: { syncFailedIds: failedIds, lastSyncResult: summary } });
+      }
+
+      // Mail that arrives while this run is going is picked up by the next run (2 minutes later).
+      const target = Date.now();
+      let slice = account.syncSlice;
+      let cursor = account.syncCursor ?? EMAIL_SYNC_FLOOR;
+      while (slice || cursor < target) {
+        signal.throwIfAborted();
+        if (!slice) {
+          const start = Math.max(EMAIL_SYNC_FLOOR, cursor - OVERLAP_MS);
+          const end = Math.min(cursor + SLICE_MS, target);
+          // after:/before: take epoch seconds; widen by a second on each side, overlaps are harmless.
+          slice = { query: `${FINANCIAL_EMAIL_QUERY} after:${Math.floor(start / 1000) - 1} before:${Math.ceil(end / 1000) + 1}`, end };
+        }
+
+        let page: Awaited<ReturnType<GmailService['listMessagePage']>>;
+        try {
+          page = await this.gmail.listMessagePage(account, slice.query, PAGE_SIZE, slice.pageToken);
+        } catch (error) {
+          // An expired page token: read the slice again from its first page.
+          if (error instanceof GmailApiError && error.status === 400 && slice.pageToken) {
+            slice = { query: slice.query, end: slice.end };
+            await save({ $set: { syncSlice: slice } });
+            continue;
+          }
+          throw error;
+        }
+
+        const ids = (page.messages ?? []).map((m) => m.id);
+        const fetched = await this.fetchAll(account, ids, signal);
+        await ingest(fetched.emails);
+        summary.scanned += ids.length;
+        if (fetched.failed.length) failedIds = [...new Set([...failedIds, ...fetched.failed])].slice(-MAX_FAILED_IDS);
+
+        if (page.nextPageToken) {
+          slice = { ...slice, pageToken: page.nextPageToken };
+          await save({ $set: { syncSlice: slice, syncFailedIds: failedIds, lastSyncResult: summary, updatedAt: Date.now() } });
+        } else {
+          cursor = slice.end;
+          slice = undefined;
+          await save({
+            $set: { syncCursor: cursor, syncFailedIds: failedIds, lastSyncResult: summary, updatedAt: Date.now() },
+            $unset: { syncSlice: '' },
+          });
+        }
+      }
+
+      const complete = failedIds.length === 0;
+      await save({
+        $set: {
+          status: 'connected',
+          syncStatus: complete ? 'idle' : 'error',
+          lastSyncedAt: Date.now(),
+          lastSyncResult: summary,
+          updatedAt: Date.now(),
+          ...(complete ? {} : { lastSyncError: `${failedIds.length} messages could not be fetched; will retry.` }),
+        },
+        $unset: { syncLease: '', ...(complete ? { lastSyncError: '' } : {}) },
+      });
       return summary;
     } catch (error) {
-      const message = error instanceof Error ? error.message.slice(0, 300) : 'Synchronization failed';
-      await this.accounts.updateOne({ _id: accountId }, { $set: { syncStatus: 'error', lastSyncError: message, updatedAt: Date.now() } });
+      const stopped = signal.aborted || error instanceof LeaseLostError;
+      const set: Partial<EmailAccount> = stopped
+        ? { syncStatus: 'idle', updatedAt: Date.now() }
+        : {
+            syncStatus: 'error',
+            lastSyncError: error instanceof Error ? error.message.slice(0, 300) : 'Synchronization failed',
+            updatedAt: Date.now(),
+          };
+      // Progress stays saved; the next run resumes from it.
+      await this.accounts
+        .updateOne({ _id: accountId, 'syncLease.owner': owner }, { $set: set, $unset: { syncLease: '' } })
+        .catch(() => undefined);
       throw error;
     } finally {
-      this.active.delete(accountId);
+      clearInterval(renew);
     }
+  }
+
+  /**
+   * Fetches messages a few at a time. Ids that still fail after retries come back in `failed`;
+   * messages deleted from Gmail meanwhile are dropped. A revoked token stops the run.
+   */
+  private async fetchAll(account: EmailAccount, ids: string[], signal: AbortSignal) {
+    const emails: EmailInput[] = [];
+    const failed: string[] = [];
+    let next = 0;
+    let halted = false;
+    const worker = async () => {
+      while (!halted && next < ids.length) {
+        if (signal.aborted) {
+          halted = true;
+          signal.throwIfAborted();
+        }
+        const id = ids[next++];
+        for (let attempt = 1; ; attempt++) {
+          try {
+            const m = await this.gmail.getMessage(account, id);
+            const email: EmailInput = { id: m.gmailMessageId, fromEmail: m.fromEmail, subject: m.subject, text: m.textBody, date: m.date };
+            if (m.date >= EMAIL_SYNC_FLOOR && isFinancialEmail(email)) emails.push(email);
+            break;
+          } catch (error) {
+            if (error instanceof GmailAuthError || signal.aborted) {
+              halted = true;
+              throw error;
+            }
+            if (error instanceof GmailApiError && error.status === 404) break; // deleted since it was listed
+            if (attempt >= FETCH_ATTEMPTS) {
+              failed.push(id);
+              break;
+            }
+            await delay(1000 * attempt, undefined, { signal });
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, worker));
+    return { emails, failed };
   }
 }

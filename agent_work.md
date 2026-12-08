@@ -114,7 +114,7 @@ The contract was requested in `web_ui_work.md` §7. Build it exactly as written 
 
 **Owner / Claude Code steps 🔒:**
 
-- [ ] Seed the Brainer ITR routes: `node --env-file-if-exists=.env apps/server/scripts/seed-itr-routes.mjs`. This writes to the live Brainer DB.
+- [ ] Seed the Brainer ITR routes: `node --env-file-if-exists=.env apps/server/scripts/seed-ai-routes.mjs`. This writes to the live Brainer DB.
 - [ ] Raise the Brainer budget or OpenRouter key limit; set `ITR_AI_MONTHLY_USD`.
 - [ ] Set `ITR_ENABLED=true` on the target environment.
 - [ ] Live FY scan on a consented test mailbox; accuracy run on about 50 labelled documents.

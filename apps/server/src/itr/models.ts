@@ -1,6 +1,6 @@
 import type { Collection, Db } from 'mongodb';
 import type { z } from 'zod';
-import type { ItrBillDto, ItrBillEdits, ItrBillFields, ItrColumnMapping, ItrRunDto, ItrSettingsInput, ItrStatementStatus } from '@finobix/contracts';
+import type { ItrBillDto, ItrBillEdits, ItrBillFields, ItrColumnMapping, ItrDocumentDto, ItrMailboxSearch, ItrMissingStatementSms, ItrRunDto, ItrRowVerification, ItrSettingsInput, ItrStatementVerification, ItrStatementStatus } from '@finobix/contracts';
 import type { EncryptedSecret } from '../email/models.js';
 import type { ForeignAmount } from '../finance/models.js';
 import type { ModelUsage, ValidationResult } from './extraction.types.js';
@@ -10,9 +10,17 @@ export type Bill = {
   _id: string;
   userId: string;
   fy: string;
-  runId: string;
-  accountId: string;
-  messageId: string;
+  runId?: string;
+  accountId?: string;
+  messageId?: string;
+  origin?: ItrBillDto['origin'];
+  uploadId?: string;
+  storageKey?: string;
+  transactionId?: string;
+  pages?: ItrBillDto['pages'];
+  mailbox?: string;
+  storedOnly?: boolean;
+  standalone?: boolean;
   attachmentId?: string;
   documentSource: ItrBillDto['documentSource'];
   filename: string;
@@ -47,6 +55,7 @@ export type Run = {
   state: ItrRunDto['state'];
   active: boolean;
   discovered: boolean;
+  mailboxes?: ItrMailboxSearch[];
   emailsScanned: number;
   error?: string;
   startedAt: number;
@@ -60,12 +69,28 @@ export type Settings = Omit<ItrSettingsInput, 'pdfPasswords'> & {
   passwords: EncryptedSecret[];
 };
 
+export type ItrDocument = Pick<ItrDocumentDto, 'origin' | 'status' | 'fy' | 'filename' | 'mimeType' | 'size'> & {
+  _id: string;
+  userId: string;
+  sha256: string;
+  storageKey: string;
+  kind?: NonNullable<ItrDocumentDto['kind']>;
+  statementId?: string;
+  billIds?: string[];
+  captureId?: string;
+  transactionId?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type Statement = {
   _id: string;
   userId: string;
   fy: string;
   source: 'upload' | 'email';
   billId?: string;
+  uploadId?: string;
   filename: string;
   mimeType: string;
   sha256: string;
@@ -88,6 +113,13 @@ export type Statement = {
   headerFingerprint?: string;
   mappingPreview?: BankStatement['mappingPreview'];
   checks?: BankStatement['checks'];
+  verification?: ItrStatementVerification;
+  missingSms?: ItrMissingStatementSms[];
+  corroborationConflicts?: number;
+  mailboxes?: ItrMailboxSearch[];
+  emailSearchStatus?: 'queued' | 'searching' | 'complete' | 'failed';
+  emailSearchAfter?: number;
+  matchingPending?: boolean;
   password?: EncryptedSecret;
   usage?: ModelUsage[];
   error?: string;
@@ -98,6 +130,8 @@ export type Statement = {
 export type StatementRow = Omit<StatementTxn, 'amount' | 'balance' | 'originalAmount' | 'originalCurrency' | 'match'> & {
   userId: string;
   amountPaise: number;
+  verification?: ItrRowVerification;
+  corroboratingTransactionId?: string;
   balancePaise?: number;
   foreignAmount?: ForeignAmount;
 };
@@ -113,7 +147,7 @@ export type Match = {
   rejectedBillIds: string[];
   score?: number;
   reasons: MatchReason[];
-  candidates: { billId: string; score: number }[];
+  candidates: { billId: string; score: number; reasons?: MatchReason[] }[];
   updatedAt: number;
 };
 
@@ -125,6 +159,7 @@ export type UserWork = {
 
 export async function itrCollections(db: Db) {
   const c = {
+    documents: db.collection<ItrDocument>('itr_documents'),
     bills: db.collection<Bill>('itr_bills'),
     runs: db.collection<Run>('itr_runs'),
     statements: db.collection<Statement>('itr_statements'),
@@ -136,8 +171,21 @@ export async function itrCollections(db: Db) {
     budgets: db.collection<{ _id: string; userId: string; month: string; reservedMicros: number }>('itr_ai_budgets'),
     originals: db.collection<{ _id: string; userId: string; key: string }>('itr_blobs'),
   };
+  await c.bills.createIndex({ userId: 1, fy: 1, messageId: 1, attachmentId: 1 }, {
+    name: 'gmail_bill_identity', unique: true, partialFilterExpression: { messageId: { $type: 'string' } },
+  });
+  // The prototype's full unique index treated every uploaded bill as the same null message.
+  await c.bills.dropIndex('userId_1_fy_1_messageId_1_attachmentId_1').catch(error => {
+    if (error?.code !== 27 && error?.code !== 26) throw error;
+  });
   await Promise.all([
-    c.bills.createIndex({ userId: 1, fy: 1, messageId: 1, attachmentId: 1 }, { unique: true }),
+    c.documents.createIndex({ userId: 1, fy: 1, sha256: 1, captureId: 1 }, { unique: true }),
+    c.documents.createIndex({ status: 1, userId: 1, createdAt: 1 }),
+    c.documents.createIndex({ userId: 1, createdAt: -1, _id: -1 }),
+    c.bills.createIndex({ userId: 1, uploadId: 1 }),
+    c.bills.createIndex({ userId: 1, uploadId: 1, 'pages.from': 1 }, {
+      unique: true, partialFilterExpression: { uploadId: { $type: 'string' }, 'pages.from': { $type: 'number' } },
+    }),
     c.bills.createIndex({ userId: 1, fy: 1, status: 1, createdAt: -1, _id: -1 }),
     c.bills.createIndex({ userId: 1, runId: 1, status: 1 }),
     c.runs.createIndex({ userId: 1, active: 1 }, { unique: true, partialFilterExpression: { active: true } }),
@@ -146,6 +194,7 @@ export async function itrCollections(db: Db) {
     c.statements.createIndex({ userId: 1, fy: 1, createdAt: -1, _id: -1 }),
     c.rows.createIndex({ userId: 1, statementId: 1, dedupeKey: 1 }, { unique: true }),
     c.rows.createIndex({ userId: 1, fy: 1, date: -1, _id: -1 }),
+    c.rows.createIndex({ userId: 1, statementId: 1, rowIndex: 1 }),
     c.settings.createIndex({ userId: 1 }, { unique: true }),
     c.matches.createIndex({ userId: 1, source: 1, transactionId: 1 }, { unique: true }),
     c.matches.createIndex({ userId: 1, billIds: 1, status: 1 }),

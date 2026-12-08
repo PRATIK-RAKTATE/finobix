@@ -27,6 +27,12 @@ export function institutionForSender(address: string): string | null {
   return match?.code ?? null;
 }
 
+/** Only configured bank sender IDs qualify for the historical cloud upload. */
+export function isRecognizedBankSender(address: string): boolean {
+  const header = /^(?:[A-Z]{2}-)?([A-Z0-9]+)(?:-[ST])?$/.exec(address.trim().toUpperCase())?.[1];
+  return !!header && INSTITUTIONS.some(inst => inst.senderHeaders.includes(header));
+}
+
 /** True if the sender is an alphanumeric business header (not a person). */
 export function isBusinessSender(address: string): boolean {
   return senderHeader(address) !== null;

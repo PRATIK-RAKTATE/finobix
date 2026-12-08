@@ -31,7 +31,7 @@ export function redactSensitive(text: string, secrets: string[] = []): string {
 
 export class ItrVisionUnavailable extends Error {}
 
-function localOcr(bytes: Buffer, signal?: AbortSignal): Promise<string> {
+export function localOcr(bytes: Buffer, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const deadline = AbortSignal.timeout(30_000);
     const child = spawn('tesseract', ['stdin', 'stdout', '--dpi', '150'], {

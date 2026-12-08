@@ -1,17 +1,29 @@
 import { createHash } from 'node:crypto';
+import type { ItrMailboxSearch } from '@finobix/contracts';
 import type { Collection, Db } from 'mongodb';
 import { putImmutable, type BlobStore } from '../../shared/blob-store.js';
 import { ApiError } from '../../shared/http.js';
 import type { EmailAccount, EmailAttachment, EmailMessageLite } from '../models.js';
-import type { GmailService, ParsedGmailAttachment, ParsedGmailMessage } from './gmail.service.js';
+import { GmailAuthError, type GmailService, type ParsedGmailAttachment, type ParsedGmailMessage } from './gmail.service.js';
 
 export const MAX_ITR_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 200_000;
 
-export type RemoteEmailRef = { accountId: string; gmailMessageId: string };
+export type RemoteEmailRef = { accountId: string; gmailMessageId: string; mailbox?: string };
+type SearchOptions = { report?: (result: ItrMailboxSearch) => void; limitPerMailbox?: number; signal?: AbortSignal };
+
+export function mailboxFailure(ref: { accountId: string; mailbox?: string }, error: unknown): ItrMailboxSearch {
+  return { accountId: ref.accountId, email: ref.mailbox ?? '', status: 'failed',
+    reason: error instanceof GmailAuthError ? 'reconnect' : 'unavailable' };
+}
 
 export interface EmailSource {
-  search(userId: string, query: string, accountIds?: string[]): AsyncIterable<RemoteEmailRef>;
+  search(userId: string, query: string, accountIds?: string[], options?: SearchOptions): AsyncIterable<RemoteEmailRef>;
+  savedCandidates?(userId: string, from: number, to: number, limit: number): Promise<EmailMessageLite[]>;
+  savedAttachments?(userId: string, messageId: string): Promise<EmailAttachment[]>;
+  mailbox?(userId: string, accountId: string): Promise<string | undefined>;
+  primaryMailbox?(userId: string): Promise<string | undefined>;
+  setPrimaryMailbox?(userId: string, accountId: string): Promise<void>;
   getMessage(userId: string, ref: RemoteEmailRef): Promise<ParsedGmailMessage | null>;
   saveCandidate(userId: string, ref: RemoteEmailRef, message: ParsedGmailMessage, attachments: ParsedGmailAttachment[]): Promise<{
     message: EmailMessageLite;
@@ -30,6 +42,7 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
   const messages = db.collection<EmailMessageLite>('email_messages_lite');
   const attachments = db.collection<EmailAttachment>('email_attachments');
   await Promise.all([
+    messages.createIndex({ userId: 1, date: 1 }),
     messages.createIndex({ userId: 1, accountId: 1, gmailMessageId: 1 }, { unique: true }),
     attachments.createIndex({ userId: 1, messageId: 1, gmailAttachmentId: 1 }, { unique: true }),
   ]);
@@ -38,21 +51,58 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
   const resolve = (userId: string, accountId: string) => accounts.findOne({ userId, _id: accountId, ...connected });
 
   return {
-    async *search(userId, query, accountIds) {
+    async *search(userId, query, accountIds, options) {
       const chosen = accountIds?.length ? { _id: { $in: accountIds } } : {};
-      const owned = await accounts.find({ userId, ...connected, ...chosen }).toArray();
-      if (!owned.length) throw new ApiError('RESOURCE_CONFLICT', 'Connect a Gmail mailbox to scan.');
-      const failures: string[] = [];
-      for (const entry of owned) {
-        const account = await resolve(userId, entry._id);
-        if (!account) continue;
-        try {
-          for await (const gmailMessageId of gmail.searchRemoteMessageIds(account, query)) yield { accountId: account._id, gmailMessageId };
-        } catch {
-          failures.push('A connected mailbox could not be searched.');
+      const owned = await accounts.find({ userId, ...connected, ...chosen }).sort({ itrPrimary: -1, createdAt: 1 }).toArray();
+      if (!owned.length && !options?.report) throw new ApiError('RESOURCE_CONFLICT', 'Connect a Gmail mailbox to scan.');
+      const open = new Map<number, {
+        iterator: AsyncGenerator<string>; account: EmailAccount; count: number; next: Promise<IteratorResult<string> | { error: unknown }>;
+      }>();
+      let index = 0;
+      const readNext = (iterator: AsyncGenerator<string>) => iterator.next().catch((error: unknown) => ({ error }));
+      const fill = () => {
+        while (open.size < 3 && index < owned.length) {
+          const account = owned[index];
+          const iterator = gmail.searchRemoteMessageIds(account, query);
+          open.set(index++, { iterator, account, count: 0, next: readNext(iterator) });
         }
+      };
+      try {
+        fill();
+        while (open.size) {
+          options?.signal?.throwIfAborted();
+          const [slot, result] = await Promise.race([...open].map(async ([key, item]) => [key, await item.next] as const));
+          const entry = open.get(slot)!;
+          const { account } = entry;
+          if ('error' in result || result.done) {
+            options?.report?.('error' in result
+              ? mailboxFailure({ accountId: account._id, mailbox: account.email }, result.error)
+              : { accountId: account._id, email: account.email, status: 'searched' });
+            open.delete(slot);
+            fill();
+            continue;
+          }
+          yield { accountId: account._id, gmailMessageId: result.value, mailbox: account.email };
+          if (++entry.count >= (options?.limitPerMailbox ?? 50_000)) {
+            await entry.iterator.return(undefined);
+            options?.report?.({ accountId: account._id, email: account.email, status: 'searched' });
+            open.delete(slot);
+            fill();
+          } else entry.next = readNext(entry.iterator);
+        }
+      } finally {
+        await Promise.allSettled([...open.values()].map(entry => entry.iterator.return(undefined)));
       }
-      if (failures.length) throw new ApiError('SERVICE_UNAVAILABLE', failures[0]);
+    },
+
+    savedCandidates: (userId, from, to, limit) => messages.find({ userId, date: { $gte: from, $lt: to } }).sort({ date: 1 }).limit(limit).toArray(),
+    savedAttachments: (userId, messageId) => attachments.find({ userId, messageId }).toArray(),
+    mailbox: async (userId, accountId) => (await accounts.findOne({ userId, _id: accountId }, { projection: { email: 1 } }))?.email,
+    primaryMailbox: async userId => (await accounts.findOne({ userId, itrPrimary: true, ...connected }, { projection: { _id: 1 } }))?._id,
+    async setPrimaryMailbox(userId, accountId) {
+      if (!(await resolve(userId, accountId))) throw new ApiError('RESOURCE_NOT_FOUND', 'Mailbox not found.');
+      await accounts.updateMany({ userId, itrPrimary: true, _id: { $ne: accountId } }, { $unset: { itrPrimary: '' } });
+      await accounts.updateOne({ userId, _id: accountId, ...connected }, { $set: { itrPrimary: true } });
     },
 
     async getMessage(userId, ref) {
@@ -65,7 +115,7 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
       const message: EmailMessageLite = {
         _id: stableId(userId, ref.accountId, ref.gmailMessageId),
         userId,
-        ...ref,
+        accountId: ref.accountId, gmailMessageId: ref.gmailMessageId,
         fromEmail: parsed.fromEmail.slice(0, 320),
         subject: parsed.subject.slice(0, 500),
         date: parsed.date,

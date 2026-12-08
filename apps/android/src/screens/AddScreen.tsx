@@ -6,15 +6,17 @@ import type { Submission } from '../cloud/outbox';
 import { Button, Card, CategoryPicker, Chip, FieldLabel, categoryName, ui, useCategories } from '../components/ui';
 import { fromDateInput, toDateInput } from '../format';
 import { parseRupeesToPaise } from '../money';
+import { ItrDocuments, removeTemporaryFiles } from './ItrDocuments';
 import { colors, radius, shadows } from '../theme';
 
-type Tab = 'manual' | 'text' | 'image';
-export type InitialCapture = { kind: 'image'; file: ImageFile } | { kind: 'text'; text: string };
+type Tab = 'manual' | 'text' | 'image' | 'documents';
+export type InitialCapture = { kind: 'image'; file: ImageFile } | { kind: 'text'; text: string } | { kind: 'documents'; files: ImageFile[] };
 type Submit = (item: Submission, key: string) => Promise<ApiCapture | ApiTransaction | null>;
 
 interface Props {
   client: ApiClient;
   initial?: InitialCapture;
+  itrEnabled?: boolean;
   submit: Submit;
   onCreated: () => void;
   /** A capture produced a transaction to review. */
@@ -23,24 +25,24 @@ interface Props {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function AddScreen({ client, initial, submit, onCreated, onOpenTransaction }: Props) {
+export function AddScreen({ client, initial, itrEnabled, submit, onCreated, onOpenTransaction }: Props) {
+  const tabs: [Tab, string][] = [['manual', 'MANUAL'], ['text', 'PASTE TEXT'], ['image', 'RECEIPT']];
+  if (itrEnabled) tabs.push(['documents', 'FILES']);
   const [tab, setTab] = useState<Tab>(initial?.kind ?? 'manual');
+  const [documentsOpened, setDocumentsOpened] = useState(initial?.kind === 'documents');
+  useEffect(() => () => {
+    if (initial?.kind === 'image') removeTemporaryFiles([initial.file]);
+  }, [initial]);
   return (
     <KeyboardAvoidingView behavior="height" style={styles.flex}>
       <View style={styles.tabWrap}>
         <View style={styles.tabs}>
-          {(
-            [
-              ['manual', 'MANUAL'],
-              ['text', 'PASTE TEXT'],
-              ['image', 'RECEIPT'],
-            ] as const
-          ).map(([t, label]) => {
+          {tabs.map(([t, label]) => {
             const on = tab === t;
             return (
               <Pressable
                 key={t}
-                onPress={() => setTab(t)}
+                onPress={() => { if (t === 'documents') setDocumentsOpened(true); setTab(t); }}
                 style={[styles.segTab, on && styles.segTabActive]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: on }}
@@ -62,6 +64,11 @@ export function AddScreen({ client, initial, submit, onCreated, onOpenTransactio
         <View style={tab === 'image' ? undefined : styles.hidden}>
           <ImageCapture client={client} submitItem={submit} initial={initial?.kind === 'image' ? initial.file : null} onOpenTransaction={onOpenTransaction} />
         </View>
+        {itrEnabled && documentsOpened && (
+          <View style={tab === 'documents' ? undefined : styles.hidden}>
+            <ItrDocuments client={client} initial={initial?.kind === 'documents' ? initial.files : []} />
+          </View>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );

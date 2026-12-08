@@ -1,3 +1,4 @@
+import { read, utils } from 'xlsx';
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy, renderPageAsImage } from 'unpdf';
 import type { DocumentTextResult } from '../extraction.types.js';
@@ -8,9 +9,9 @@ export const MIN_IMAGE_BYTES = 15 * 1024;
 export const MIN_TEXT_CHARS_PER_PAGE = 40;
 export const MAX_VISION_PAGES = 3;
 
-export type DocumentKind = 'pdf' | 'image' | 'docx' | 'html' | 'plain' | 'unsupported';
+export type DocumentKind = 'pdf' | 'image' | 'docx' | 'html' | 'plain' | 'spreadsheet' | 'unsupported';
 
-type DocumentInput = { bytes: Buffer; mimeType: string; filename: string; passwords: string[] };
+type DocumentInput = { bytes: Buffer; mimeType: string; filename: string; passwords: string[]; explicitUpload?: boolean };
 type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -35,6 +36,7 @@ export function detectDocumentKind(mimeType: string, filename: string, bytes?: B
   if (/^image\/(png|jpe?g|webp|gif)$/.test(mime) || (ext in IMAGE_MIME_BY_EXT && !mime.startsWith('text/'))) return 'image';
   if (mime === DOCX_MIME || ext === 'docx') return 'docx';
   if (mime === 'text/html' || mime === 'application/xhtml+xml' || ext === 'html' || ext === 'htm') return 'html';
+  if (['xlsx', 'xls', 'csv', 'tsv'].includes(ext)) return 'spreadsheet';
   if (mime === 'text/plain' || mime === 'text/csv' || ext === 'txt' || ext === 'csv') return 'plain';
   return 'unsupported';
 }
@@ -115,7 +117,7 @@ async function extractPdf(bytes: Buffer, passwords: string[]): Promise<DocumentT
     const meaningful = pageTexts.reduce((sum, page) => sum + meaningfulChars(page), 0);
 
     if (meaningful / pages >= MIN_TEXT_CHARS_PER_PAGE) {
-      return { ok: true, method: 'pdf_text', text, pages, images: [] };
+      return { ok: true, method: 'pdf_text', text, pages, pageTexts, images: [] };
     }
 
     const images: string[] = [];
@@ -124,12 +126,12 @@ async function extractPdf(bytes: Buffer, passwords: string[]): Promise<DocumentT
         images.push(await renderPdfPage(pdf, pageNo));
       }
     } catch (error) {
-      if (meaningful > 0) return { ok: true, method: 'pdf_text', text, pages, images: [] };
+      if (meaningful > 0) return { ok: true, method: 'pdf_text', text, pages, pageTexts, images: [] };
       return { ok: false, reason: 'error', message: `Could not render scanned PDF: ${errorMessage(error)}` };
     }
 
     if (!images.length) {
-      if (meaningful > 0) return { ok: true, method: 'pdf_text', text, pages, images: [] };
+      if (meaningful > 0) return { ok: true, method: 'pdf_text', text, pages, pageTexts, images: [] };
       return { ok: false, reason: 'empty', message: 'PDF has no pages' };
     }
     return { ok: true, method: 'pdf_vision', text: meaningful > 0 ? text : '', pages, images };
@@ -148,11 +150,16 @@ export async function extractDocumentText(input: DocumentInput): Promise<Documen
       case 'pdf':
         return await extractPdf(bytes, input.passwords);
       case 'image': {
-        if (bytes.byteLength < MIN_IMAGE_BYTES) {
+        if (!input.explicitUpload && bytes.byteLength < MIN_IMAGE_BYTES) {
           return { ok: false, reason: 'unsupported', message: 'Image is too small to be a document (likely a logo)' };
         }
         const dataUrl = `data:${imageMimeType(input.mimeType, input.filename)};base64,${bytes.toString('base64')}`;
         return { ok: true, method: 'image_vision', text: '', pages: 1, images: [dataUrl] };
+      }
+      case 'spreadsheet': {
+        const book = read(bytes, { type: 'buffer', dense: true, sheetRows: 250 });
+        return textResult('plain', book.SheetNames.slice(0, 5).map(name =>
+          utils.sheet_to_csv(book.Sheets[name], { FS: '\t' })).join('\n'));
       }
       case 'docx': {
         const { value } = await mammoth.extractRawText({ buffer: bytes });

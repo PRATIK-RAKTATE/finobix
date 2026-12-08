@@ -6,6 +6,234 @@ servers:
 security:
 - {bearerAuth: []}
 paths:
+  /documents:
+    post:
+      operationId: uploadItrDocuments
+      summary: Queue uploaded bills and statements for classification
+      description: Each document may contain up to 25 MiB. A request may contain up to 40 files and 100 MiB after ZIP expansion. Nested ZIP files are unsupported.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [fy, files]
+              properties:
+                fy: {$ref: '#/components/schemas/FinancialYear'}
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 40
+                  items: {type: string, format: binary}
+      responses:
+        '202':
+          description: Queued documents, including the contents of uploaded archives
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/Document'}}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+    get:
+      operationId: listItrDocuments
+      summary: List document status for the signed-in user
+      parameters:
+      - {name: fy, in: query, schema: {$ref: '#/components/schemas/FinancialYear'}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Document page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/Document'}}
+                  meta:
+                    type: object
+                    properties:
+                      pagination: {$ref: '#/components/schemas/Pagination'}
+        default: {$ref: '#/components/responses/Problem'}
+  /documents/{id}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getItrDocument
+      summary: Read a document's processing status
+      responses:
+        '200': {$ref: '#/components/responses/Document'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: overrideItrDocumentKind
+      summary: Assign a document kind and queue processing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              additionalProperties: false
+              properties:
+                kind: {type: string, enum: [bill, statement]}
+      responses:
+        '202': {$ref: '#/components/responses/Document'}
+        default: {$ref: '#/components/responses/Problem'}
+  /documents/{id}/file:
+    get:
+      operationId: downloadItrDocument
+      summary: Download the original upload
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Original file
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Problem'}
+  /mailboxes/primary:
+    get:
+      operationId: getItrPrimaryMailbox
+      summary: Read the preferred mailbox for invoice deduplication
+      responses:
+        '200': {$ref: '#/components/responses/PrimaryMailbox'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: setItrPrimaryMailbox
+      summary: Prefer the selected connected mailbox when deduplicating invoices
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accountId]
+              additionalProperties: false
+              properties:
+                accountId: {type: string, format: uuid}
+      responses:
+        '200': {$ref: '#/components/responses/PrimaryMailbox'}
+        default: {$ref: '#/components/responses/Problem'}
+  /statements/{id}/review:
+    get:
+      operationId: reviewItrStatement
+      summary: Read verification, corroboration and invoice matches
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Statement review with paginated rows and statement-wide totals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/StatementReview'}
+                  meta:
+                    type: object
+                    properties:
+                      pagination: {$ref: '#/components/schemas/Pagination'}
+        default: {$ref: '#/components/responses/Problem'}
+  /statements/{id}/accept-verification:
+    post:
+      operationId: acceptItrStatementVerification
+      summary: Accept specific differences from the displayed verification revision
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              additionalProperties: false
+              properties:
+                revision: {type: string, format: uuid}
+                rows:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [id, checks]
+                    properties:
+                      id: {type: string}
+                      checks: {type: array, minItems: 1, maxItems: 2, items: {enum: [check1, check2]}}
+                issues: {type: array, maxItems: 200, items: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Statement'}
+        '409': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /statements/{id}/search-email:
+    post:
+      operationId: searchItrStatementEmail
+      summary: Queue a targeted email search for unmatched verified debits
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consent]
+              additionalProperties: false
+              properties:
+                consent: {const: true}
+      responses:
+        '202': {$ref: '#/components/responses/Statement'}
+        '409': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /statements/{id}/confirm-all-high:
+    post:
+      operationId: confirmHighItrStatementMatches
+      summary: Confirm eligible high-confidence matches in this statement
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Number confirmed and any row IDs whose match changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [confirmed, skipped]
+                    properties:
+                      confirmed: {type: integer}
+                      skipped: {type: array, items: {type: string}}
+        '409': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /statements/{id}/pack:
+    get:
+      operationId: downloadItrStatementPack
+      summary: Download a ZIP containing the statement, selected bill files and a workbook
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - name: include
+        in: query
+        schema: {type: string, enum: [confirmed, high, all], default: confirmed}
+        description: High includes confirmed and automatic high-confidence matches. All also includes the best proposal for each row.
+      responses:
+        '200':
+          description: Statement pack. Workbook money cells are in INR and hyperlinks point to relative bill paths.
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Problem'}
   /consent:
     get:
       operationId: getItrConsent
@@ -469,6 +697,7 @@ paths:
         in: query
         required: true
         schema: {$ref: '#/components/schemas/FinancialYear'}
+      description: Includes ledger.xlsx, CSVs with integer paise, and confirmed statement packs under statements/.
       responses:
         '200':
           description: Private file download
@@ -1151,6 +1380,134 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer}
   schemas:
+    Document:
+      type: object
+      required: [id, fy, filename, mimeType, size, origin, kind, status, statementId, billIds, error, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        fy: {$ref: '#/components/schemas/FinancialYear'}
+        filename: {type: string}
+        mimeType: {type: string}
+        size: {type: integer}
+        origin: {enum: [upload, capture]}
+        kind: {enum: [bill, statement, null]}
+        status: {enum: [uploaded, classifying, extracting, check1, check2, crosscheck, matching, ready, needs_review, error]}
+        statementId: {type: [string, 'null'], format: uuid}
+        billIds: {type: array, items: {type: string, format: uuid}}
+        error: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    SecondRead:
+      type: object
+      required: [date, direction, amountPaise]
+      properties:
+        date: {type: string, format: date}
+        direction: {enum: [debit, credit]}
+        amountPaise: {type: integer}
+    RowVerification:
+      type: object
+      required: [check1, check2, corroboration]
+      properties:
+        check1: {enum: [pass, fail, n/a]}
+        check2: {enum: [agree, differs, missing_in_second]}
+        corroboration: {enum: [sms, email, manual, none, conflict]}
+        acceptedChecks: {type: array, items: {enum: [check1, check2]}}
+        secondRead: {$ref: '#/components/schemas/SecondRead'}
+    StatementVerification:
+      type: object
+      required: [status, revision, check1, check2, acceptedIssues]
+      properties:
+        status: {enum: [verified, needs_review]}
+        revision: {type: string, format: uuid}
+        check1:
+          type: object
+          required: [result, issues]
+          properties:
+            result: {enum: [pass, fail, n/a]}
+            printedDebitTotalPaise: {type: integer}
+            printedCreditTotalPaise: {type: integer}
+            printedTransactionCount: {type: integer}
+            issues: {type: array, items: {type: string}}
+        check2:
+          type: object
+          required: [result, method, differences, extraRows]
+          properties:
+            result: {enum: [agree, differs, unavailable]}
+            method: {enum: [layout, alternate_mapping, ai, unavailable]}
+            differences: {type: integer}
+            extraRows:
+              type: array
+              items:
+                allOf:
+                - {$ref: '#/components/schemas/SecondRead'}
+                - {type: object, required: [id], properties: {id: {type: string}}}
+        acceptedIssues: {type: array, items: {type: string}}
+    MailboxSearch:
+      type: object
+      required: [accountId, email, status]
+      properties:
+        accountId: {type: string, format: uuid}
+        email: {type: string}
+        status: {enum: [searched, failed]}
+        reason: {enum: [reconnect, unavailable]}
+    MissingStatementSms:
+      allOf:
+      - {$ref: '#/components/schemas/SecondRead'}
+      - type: object
+        required: [transactionId]
+        properties:
+          transactionId: {type: string}
+          reference: {type: string}
+    ConfidenceBand: {enum: [high, medium, low, not_found]}
+    MatchReason:
+      type: object
+      required: [code, detail, positive]
+      properties:
+        code: {type: string}
+        detail: {type: string}
+        positive: {type: boolean}
+    ReviewInvoice:
+      type: object
+      required: [id, vendor, invoiceNumber, invoiceDate, amountPaise, filename, fileUrl, foundIn, reasons]
+      properties:
+        id: {type: string, format: uuid}
+        vendor: {type: string}
+        invoiceNumber: {type: [string, 'null']}
+        invoiceDate: {type: [string, 'null'], format: date}
+        amountPaise: {type: [integer, 'null']}
+        filename: {type: string}
+        fileUrl: {type: [string, 'null']}
+        foundIn: {type: [string, 'null']}
+        score: {type: number}
+        reasons: {type: array, items: {$ref: '#/components/schemas/MatchReason'}}
+    StatementReview:
+      type: object
+      required: [statement, rows, totals, billsWithoutPayment, missingSms]
+      properties:
+        statement: {$ref: '#/components/schemas/Statement'}
+        rows:
+          type: array
+          items:
+            allOf:
+            - {$ref: '#/components/schemas/StatementRow'}
+            - type: object
+              required: [bestInvoice, linkedInvoices, otherCandidates, band, reasons]
+              properties:
+                bestInvoice: {oneOf: [{$ref: '#/components/schemas/ReviewInvoice'}, {type: 'null'}]}
+                linkedInvoices: {type: array, items: {$ref: '#/components/schemas/ReviewInvoice'}}
+                otherCandidates: {type: array, items: {$ref: '#/components/schemas/ReviewInvoice'}}
+                band: {$ref: '#/components/schemas/ConfidenceBand'}
+                reasons: {type: array, items: {$ref: '#/components/schemas/MatchReason'}}
+        totals:
+          type: object
+          required: [high, medium, low, not_found]
+          properties:
+            high: {type: integer}
+            medium: {type: integer}
+            low: {type: integer}
+            not_found: {type: integer}
+        billsWithoutPayment: {type: array, items: {$ref: '#/components/schemas/ReviewInvoice'}}
+        missingSms: {type: array, items: {$ref: '#/components/schemas/MissingStatementSms'}}
     FinancialYear:
       type: string
       pattern: ^20[0-9]{2}-[0-9]{2}$
@@ -1235,7 +1592,12 @@ components:
         fy: {$ref: '#/components/schemas/FinancialYear'}
         filename: {type: string}
         mimeType: {type: string}
-        documentSource: {type: string, enum: [attachment, email_body]}
+        documentSource: {type: string, enum: [attachment, email_body, upload]}
+        origin: {enum: [gmail, upload, capture]}
+        uploadId: {type: string, format: uuid}
+        transactionId: {type: string, format: uuid}
+        pages: {type: object, required: [from, to], properties: {from: {type: integer}, to: {type: integer}}}
+        foundIn: {type: string}
         emailDate: {type: string, format: date-time}
         subject: {type: string}
         fromEmail: {type: string}
@@ -1282,6 +1644,7 @@ components:
             etaSeconds: {type: [integer, 'null']}
         costUsd: {type: number}
         startedAt: {type: string, format: date-time}
+        mailboxes: {type: array, items: {$ref: '#/components/schemas/MailboxSearch'}}
         finishedAt: {type: [string, 'null']}
         error: {type: [string, 'null']}
     Settings:
@@ -1380,6 +1743,11 @@ components:
               items:
                 type: array
                 items: {type: string}
+        verification: {$ref: '#/components/schemas/StatementVerification'}
+        missingSms: {type: array, items: {$ref: '#/components/schemas/MissingStatementSms'}}
+        corroborationConflicts: {type: integer}
+        mailboxes: {type: array, items: {$ref: '#/components/schemas/MailboxSearch'}}
+        emailSearchStatus: {enum: [queued, searching, complete, failed]}
         checks:
           type: object
           properties:
@@ -1418,6 +1786,7 @@ components:
             properties:
               billId: {type: string, format: uuid}
               score: {type: number}
+              reasons: {type: array, items: {$ref: '#/components/schemas/MatchReason'}}
         updatedAt: {type: string, format: date-time}
     StatementRow:
       type: object
@@ -1436,6 +1805,7 @@ components:
         amountPaise: {type: integer}
         balancePaise: {type: [integer, 'null'], description: Indian paise}
         foreignAmount: {$ref: '#/components/schemas/ForeignAmount'}
+        verification: {$ref: '#/components/schemas/RowVerification'}
         grounded: {type: boolean}
         kind: {type: string}
         page: {type: integer}
@@ -1451,6 +1821,37 @@ components:
           type: array
           items: {$ref: '#/components/schemas/Bill'}
   responses:
+    Document:
+      description: Document status
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: {$ref: '#/components/schemas/Document'}
+    Statement:
+      description: Statement status
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: {$ref: '#/components/schemas/Statement'}
+    PrimaryMailbox:
+      description: Selected mailbox
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                required: [accountId]
+                properties:
+                  accountId: {type: [string, 'null'], format: uuid}
     Problem:
       description: Problem details
       content:

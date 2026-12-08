@@ -14,12 +14,21 @@ export type EmailAccount = {
   userId: string;
   email: string;
   displayName?: string;
+  itrPrimary?: boolean;
   status: 'connected' | 'disconnected' | 'error';
   /** AES-256-GCM encrypted OAuth tokens. Never sent to clients or to AI. */
   credentials?: EncryptedSecret;
   syncStatus: 'idle' | 'syncing' | 'error';
-  /** Gmail search window start for the next sync (epoch ms). */
+  /** Mail from `syncFloor` up to here (epoch ms) has been read. */
   syncCursor?: number;
+  /** The oldest date `syncCursor` was built from; when the floor changes, history is read again from the new floor. */
+  syncFloor?: number;
+  /** The Gmail search being read and the next page token, so a restart resumes on the same page. */
+  syncSlice?: { query: string; end: number; pageToken?: string };
+  /** Messages that could not be fetched; retried on every run until they succeed or are deleted. */
+  syncFailedIds?: string[];
+  /** Which server run is reading this mailbox, until when. An expired lease is taken over by the next run. */
+  syncLease?: { owner: string; until: number };
   lastSyncedAt?: number;
   lastSyncError?: string;
   lastSyncResult?: { scanned: number; transactions: number; queuedForAi: number };

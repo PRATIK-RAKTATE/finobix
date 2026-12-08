@@ -9,6 +9,7 @@ const schema = z.object({
   NODE_ENV: optional,
   HOST: optional,
   PORT: optional,
+  RAILWAY_PUBLIC_DOMAIN: optional,
   /** Finobix's own database. Falls back to the Brainer connection string. */
   MONGODB_URI: optional,
   MONGODB_DATABASE: optional,
@@ -91,6 +92,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 60, 'AI_GLOBAL_RPM');
   if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
 
+  const webAppOrigins = new Set((e.WEB_APP_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean));
+  if (e.RAILWAY_PUBLIC_DOMAIN === 'finobixserver-production.up.railway.app') {
+    webAppOrigins.add('https://finobix.netlify.app');
+  }
+
   return {
     production,
     itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
@@ -98,7 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: Number(e.PORT ?? 4000),
     mongoUri,
     mongoDatabase: e.MONGODB_DATABASE ?? 'finobix',
-    webAppOrigins: (e.WEB_APP_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    webAppOrigins: [...webAppOrigins],
     webAppUrl: e.WEB_APP_URL ?? 'http://localhost:5173',
     encryptionSecret,
     adminPassword: e.ADMIN_PASSWORD,

@@ -9,8 +9,8 @@ import type { UserDataProvider } from '../shared/user-data.js';
 import { emailAccounts, type EmailAccount } from './models.js';
 import { createEmailSource, type EmailSource } from './services/attachment.service.js';
 import { CryptoService } from './services/crypto.service.js';
-import { GmailAuthError, GmailService, type OAuthCredentials } from './services/gmail.service.js';
-import { EmailSyncService, type EmailSink } from './services/sync.service.js';
+import { GmailAuthError, GmailService, isReadOnlyGmailGrant, type OAuthCredentials } from './services/gmail.service.js';
+import { EMAIL_SYNC_FLOOR, EmailSyncService, type EmailSink } from './services/sync.service.js';
 
 const SYNC_INTERVAL_MS = 2 * 60_000;
 
@@ -36,6 +36,12 @@ function accountToApi(a: EmailAccount, syncing: boolean) {
     lastSyncedAt: a.lastSyncedAt ? new Date(a.lastSyncedAt).toISOString() : null,
     lastSyncError: a.lastSyncError ?? null,
     lastSyncResult: a.lastSyncResult ?? null,
+    syncProgress: {
+      // Mail is read from this date onwards, never earlier.
+      from: new Date(EMAIL_SYNC_FLOOR).toISOString(),
+      syncedThrough: a.syncFloor === EMAIL_SYNC_FLOOR && a.syncCursor ? new Date(a.syncCursor).toISOString() : null,
+      failedMessages: a.syncFailedIds?.length ?? 0,
+    },
     createdAt: new Date(a.createdAt).toISOString(),
   };
 }
@@ -44,7 +50,8 @@ function accountToApi(a: EmailAccount, syncing: boolean) {
  * Gmail connection for the web dashboard (SOW: email reading is web-only).
  * Reused from amailer: OAuth flow, encrypted token storage, token refresh,
  * Gmail parsing and the 2-minute sync worker. Removed: compose, drafts,
- * labels, projects and the AI assistant.
+ * labels, projects and the AI assistant. Access is read-only: the `gmail.readonly`
+ * scope only, and a grant that carries any write scope is refused.
  */
 export async function createEmailModule(options: {
   db: Db;
@@ -87,7 +94,9 @@ export async function createEmailModule(options: {
   router.post('/accounts/:id/sync', async (req, res) => {
     const account = await accounts.findOne({ _id: req.params.id, userId: userId(res) });
     if (!account) throw new ApiError('RESOURCE_NOT_FOUND', 'Mailbox not found.');
-    if (sync.isSyncing(account._id)) throw new ApiError('RESOURCE_CONFLICT', 'A sync is already running for this mailbox.');
+    if (sync.isSyncing(account._id) || (account.syncLease && account.syncLease.until > Date.now())) {
+      throw new ApiError('RESOURCE_CONFLICT', 'A sync is already running for this mailbox.');
+    }
     void sync.syncAccount(account._id).catch(() => undefined);
     res.status(202);
     ok(res, accountToApi(account, true), undefined, 202);
@@ -112,7 +121,11 @@ export async function createEmailModule(options: {
       returnTo = state.returnTo;
       if (q.data.error || !q.data.code) throw new GmailAuthError(q.data.error ?? 'Missing authorization code');
       const { credentials, email, displayName } = await gmail.exchangeCode(q.data.code, state.redirectUri);
-      if (!credentials.scope?.includes('gmail.readonly')) throw new GmailAuthError('Gmail read access was not granted');
+      if (!isReadOnlyGmailGrant(credentials.scope)) {
+        // Missing read access, or more than read access: keep nothing.
+        await gmail.revokeCredentials(credentials);
+        throw new GmailAuthError('Only read-only Gmail access is accepted');
+      }
       const now = Date.now();
       const encrypted = crypto.encryptJson<OAuthCredentials>(credentials);
       const result = await accounts.findOneAndUpdate(
@@ -146,7 +159,6 @@ export async function createEmailModule(options: {
   };
 
   let timer: NodeJS.Timeout | undefined;
-  let running: Promise<void> | undefined;
   return {
     router,
     callbackRouter,
@@ -154,16 +166,17 @@ export async function createEmailModule(options: {
     userData,
     startWorkers() {
       if (timer) return;
-      timer = setInterval(() => {
-        running ??= sync.syncAll().finally(() => {
-          running = undefined;
-        });
-      }, SYNC_INTERVAL_MS);
+      const tick = () => void sync.tick().catch((error: unknown) => {
+        logger.warn({ event: 'gmail_sync_tick_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' });
+      });
+      // Start at once so a restart resumes interrupted syncs without waiting for the first interval.
+      tick();
+      timer = setInterval(tick, SYNC_INTERVAL_MS);
       timer.unref();
     },
     async close() {
       if (timer) clearInterval(timer);
-      await running;
+      await sync.stop();
     },
   };
 }
