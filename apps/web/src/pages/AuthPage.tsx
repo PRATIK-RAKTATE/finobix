@@ -407,6 +407,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
 
       <footer className="relative z-10 pb-5 text-center text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-ink-soft)]">
         Finobix · Bank SMS &amp; Gmail Finance Ledger
+        <span className="mt-1.5 flex justify-center gap-4 normal-case tracking-normal">
+          <Link to="/privacy" className="hover:underline">Privacy policy</Link>
+          <Link to="/terms" className="hover:underline">Terms of service</Link>
+        </span>
       </footer>
     </div>
   );

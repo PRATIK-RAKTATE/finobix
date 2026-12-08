@@ -12,6 +12,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { MailsPage } from './pages/MailsPage';
 import { ItrPage } from './pages/itr/ItrPage';
 import { StatementReviewPage } from './pages/itr/StatementReviewPage';
+import { PrivacyPage, TermsPage } from './pages/legal/LegalPages';
 import { ReviewPage } from './pages/ReviewPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
@@ -58,6 +59,8 @@ export function App() {
               <Routes>
                 <Route path="/login" element={<AuthPage mode="login" />} />
                 <Route path="/register" element={<AuthPage mode="register" />} />
+                <Route path="/privacy" element={<PrivacyPage />} />
+                <Route path="/terms" element={<TermsPage />} />
                 <Route element={<ProtectedRoute />}>
                   <Route element={<AppLayout />}>
                     <Route path="/" element={<DashboardPage />} />
