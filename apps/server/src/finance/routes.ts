@@ -105,7 +105,7 @@ const aiListQuery = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     cursor: z.string().max(500).optional(),
-    kind: z.enum(['capture_text', 'capture_image', 'sms', 'email', 'categorize', 'itr_extract', 'itr_statement', 'itr_tiebreak']).optional(),
+    kind: z.enum(['capture_text', 'capture_image', 'sms', 'email', 'categorize', 'itr_extract', 'itr_statement', 'itr_tiebreak', 'mail_classify', 'mail_extract']).optional(),
     status: z.enum(['success', 'error']).optional(),
     from: dateOrDateTime.optional(),
     to: dateOrDateTime.optional(),

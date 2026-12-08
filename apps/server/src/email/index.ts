@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import express, { type RequestHandler, type Router } from 'express';
-import type { Db } from 'mongodb';
+import type { Collection, Db } from 'mongodb';
 import { z } from 'zod';
 import { logger } from '../brainer/observe.js';
 import { ApiError, ok, parse } from '../shared/http.js';
@@ -22,8 +22,21 @@ export interface EmailModule {
   /** Export / deletion of the user's connected mailboxes (tokens are revoked on delete). */
   userData: UserDataProvider;
   source?: EmailSource;
+  /** Read-only Gmail client and the mailbox rows, for the full-mailbox store (`mail` module). */
+  gmail: GmailService;
+  accounts: Collection<EmailAccount>;
   startWorkers(): void;
   close(): Promise<void>;
+}
+
+/**
+ * The same mailbox of the same user always gets the same id (a name-based UUID),
+ * so disconnecting and reconnecting keeps its stored mail and download progress.
+ */
+export function mailboxId(userId: string, email: string): string {
+  const h = createHash('sha256').update(`finobix-mailbox:${userId}:${email.toLowerCase()}`).digest('hex');
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 function accountToApi(a: EmailAccount, syncing: boolean) {
@@ -132,7 +145,7 @@ export async function createEmailModule(options: {
         { userId: state.userId, email },
         {
           $set: { credentials: encrypted, status: 'connected', displayName, updatedAt: now },
-          $setOnInsert: { _id: randomUUID(), userId: state.userId, email, syncStatus: 'idle', createdAt: now },
+          $setOnInsert: { _id: mailboxId(state.userId, email), userId: state.userId, email, syncStatus: 'idle', createdAt: now },
         },
         { upsert: true, returnDocument: 'after' },
       );
@@ -164,6 +177,8 @@ export async function createEmailModule(options: {
     callbackRouter,
     source,
     userData,
+    gmail,
+    accounts,
     startWorkers() {
       if (timer) return;
       const tick = () => void sync.tick().catch((error: unknown) => {

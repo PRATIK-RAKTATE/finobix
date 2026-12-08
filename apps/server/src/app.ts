@@ -6,6 +6,8 @@ import { createEmailModule, type EmailModule } from './email/index.js';
 import { createFinanceModule, type FinanceModule } from './finance/index.js';
 import type { Extractor } from './finance/extraction.service.js';
 import { createItrModule } from './itr/index.js';
+import { createMailModule, type MailModule } from './mail/index.js';
+import { ensureCollections } from './mail/models.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
@@ -17,6 +19,7 @@ export interface FinobixApp {
   finance: FinanceModule;
   email: EmailModule;
   itr?: Awaited<ReturnType<typeof createItrModule>>;
+  mail?: MailModule;
   startWorkers(): void;
   close(): Promise<void>;
 }
@@ -44,11 +47,17 @@ export async function createApp(options: {
   brainer: Brainer;
   blobs: BlobStore;
   itrBlobs?: BlobStore;
+  /** Storage for the full-mailbox store (bodies over 8 KB, attachments). Defaults to `blobs`. */
+  mailBlobs?: BlobStore;
+  /** Override the mail AI (tests). */
+  mailAi?: Parameters<typeof createMailModule>[0]['ai'];
   /** Brainer's management Express app, mounted at /internal/brainer when an admin password is set. */
   brainerConsole?: Express;
   extractor?: Extractor;
 }): Promise<FinobixApp> {
   const { config, database } = options;
+  // Collections first written lazily are created up front: a full cluster then fails here, loudly.
+  await ensureCollections(database.db, ['ai_rate', 'ai_settings', 'ai_settings_history']);
   const auth = await createAuthModule({ db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails });
   const rate = new AiRate(database.db.collection('ai_rate'), config.itr.aiRpm);
   let itr: FinobixApp['itr'];
@@ -86,7 +95,15 @@ export async function createApp(options: {
     monthlyMicros: config.itr.monthlyMicros, encryptionSecret: config.encryptionSecret,
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions,
   });
+  // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
+  const mailDataExists = config.mail.enabled
+    || await database.db.listCollections({ name: 'mail_messages' }, { nameOnly: true }).hasNext();
+  const mail = mailDataExists ? await createMailModule({
+    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer: options.brainer,
+    requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
+  }) : undefined;
   auth.addUserDataProvider(finance.userData);
+  if (mail) auth.addUserDataProvider(mail.userData);
   if (itr) auth.addUserDataProvider(itr.userData);
   auth.addUserDataProvider(email.userData);
 
@@ -119,6 +136,7 @@ export async function createApp(options: {
   v1.use(auth.router);
   v1.use('/email', email.router);
   if (config.itr.enabled && itr) v1.use('/itr', itr.router);
+  if (config.mail.enabled && mail) v1.use('/mail', mail.router);
   v1.use(finance.router);
   app.use('/v1', v1);
 
@@ -130,13 +148,15 @@ export async function createApp(options: {
     finance,
     email,
     itr,
+    mail,
     startWorkers() {
       finance.startWorkers();
       email.startWorkers();
       if (config.itr.enabled) itr?.work.start();
+      if (config.mail.enabled) mail?.startWorkers();
     },
     async close() {
-      await Promise.all([finance.close(), email.close(), itr?.work.close()]);
+      await Promise.all([finance.close(), email.close(), itr?.work.close(), mail?.close()]);
     },
   };
 }

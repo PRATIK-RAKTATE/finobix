@@ -32,6 +32,10 @@ const schema = z.object({
   WORKERS_ENABLED: optional,
   RAW_MESSAGE_RETENTION_DAYS: optional,
   ITR_ENABLED: optional,
+  /** Download, store and AI-process every email of connected mailboxes (docs/plans/full-mailbox-pipeline.md). */
+  MAIL_PIPELINE_ENABLED: optional,
+  /** Emails AI-classified per user per day (cost cap). */
+  MAIL_AI_DAILY_LIMIT: optional,
   ITR_AI_MONTHLY_USD: optional,
   AI_GLOBAL_RPM: optional,
   /** Per-user upload quotas (requests per minute). */
@@ -74,6 +78,7 @@ export interface Config {
   rawMessageRetentionDays?: number;
   rateLimits: RateLimits;
   itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
+  mail: { enabled: boolean; dailyLimit: number };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -100,6 +105,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     production,
     itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
+    mail: { enabled: e.MAIL_PIPELINE_ENABLED === 'true', dailyLimit: positiveInt(e.MAIL_AI_DAILY_LIMIT, 3000, 'MAIL_AI_DAILY_LIMIT') },
     host: e.HOST ?? '127.0.0.1',
     port: Number(e.PORT ?? 4000),
     mongoUri,

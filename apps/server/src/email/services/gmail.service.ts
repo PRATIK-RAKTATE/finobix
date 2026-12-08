@@ -48,7 +48,21 @@ export type ParsedGmailMessage = {
   messageIdHeader?: string;
   referencesHeader?: string;
   date: number;
+  /** Gmail's estimate of the whole message size in bytes. */
+  sizeEstimate?: number;
   attachments: ParsedGmailAttachment[];
+};
+
+/** One page of `history.list`: what changed in the mailbox since a history id. */
+export type GmailHistoryPage = {
+  history?: {
+    messagesAdded?: { message: { id: string; labelIds?: string[] } }[];
+    messagesDeleted?: { message: { id: string } }[];
+    labelsAdded?: { message: { id: string }; labelIds?: string[] }[];
+    labelsRemoved?: { message: { id: string }; labelIds?: string[] }[];
+  }[];
+  historyId?: string;
+  nextPageToken?: string;
 };
 
 /** A Gmail API call that failed with an HTTP status (404: message gone, 400: bad page token, ...). */
@@ -82,6 +96,7 @@ type GmailMessageRaw = {
   labelIds?: string[];
   snippet?: string;
   internalDate?: string;
+  sizeEstimate?: number;
   payload?: GmailPart;
 };
 
@@ -196,6 +211,7 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
     messageIdHeader: headers.get('message-id'),
     referencesHeader: headers.get('references'),
     date: Number.isFinite(parsedDate) ? parsedDate : Date.now(),
+    sizeEstimate: raw.sizeEstimate,
     attachments: state.attachments,
   };
 }
@@ -443,7 +459,7 @@ export class GmailService {
     return await res.json() as T;
   }
 
-  async getProfile(account: EmailAccount): Promise<{ emailAddress: string; historyId: string }> {
+  async getProfile(account: EmailAccount): Promise<{ emailAddress: string; historyId: string; messagesTotal?: number }> {
     return this.gmailRequest(account, '/profile');
   }
 
@@ -452,7 +468,18 @@ export class GmailService {
     const params = new URLSearchParams({ maxResults: String(batch), includeSpamTrash: 'false' });
     if (query) params.set('q', query);
     if (pageToken) params.set('pageToken', pageToken);
-    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string }>(account, `/messages?${params}`);
+    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(account, `/messages?${params}`);
+  }
+
+  /**
+   * Changes since `startHistoryId`, oldest first (messages added or deleted, labels changed).
+   * Gmail answers 404 when the id is too old (about a week); the caller then re-lists instead.
+   */
+  listHistory(account: EmailAccount, startHistoryId: string, pageToken?: string): Promise<GmailHistoryPage> {
+    const params = new URLSearchParams({ startHistoryId, maxResults: '500' });
+    for (const type of ['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved']) params.append('historyTypes', type);
+    if (pageToken) params.set('pageToken', pageToken);
+    return this.gmailRequest<GmailHistoryPage>(account, `/history?${params}`);
   }
 
   async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {

@@ -38,6 +38,11 @@ const KIND_LABELS: Record<AiCallKind, string> = {
   email: 'Read email',
   capture_text: 'Read pasted text',
   capture_image: 'Read receipt image',
+  itr_extract: 'Read ITR bill',
+  itr_statement: 'Read statement',
+  itr_tiebreak: 'Match bill to statement',
+  mail_classify: 'Summarize mail',
+  mail_extract: 'Read finance mail',
 };
 
 const KIND_ICONS: Record<AiCallKind, typeof Tags> = {
@@ -46,6 +51,11 @@ const KIND_ICONS: Record<AiCallKind, typeof Tags> = {
   email: MessageSquareText,
   capture_text: MessageSquareText,
   capture_image: ImageIcon,
+  itr_extract: MessageSquareText,
+  itr_statement: MessageSquareText,
+  itr_tiebreak: Tags,
+  mail_classify: Bot,
+  mail_extract: MessageSquareText,
 };
 
 function usd(n: number | null): string {
@@ -522,7 +532,7 @@ function AiActivityLog() {
               </thead>
               <tbody className="divide-y divide-[var(--color-border-faded)]">
                 {items.map((c) => {
-                  const Icon = KIND_ICONS[c.kind];
+                  const Icon = KIND_ICONS[c.kind] ?? Bot;
                   return (
                     <tr
                       key={c.id}

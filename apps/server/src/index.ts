@@ -20,6 +20,7 @@ try {
   try {
     const blobs = createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir });
     const itrBlobs = blobs.kind === 'r2' ? createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir, caller: 'itr' }) : blobs;
+    const mailBlobs = blobs.kind === 'r2' ? createBlobStore(process.env, { production: config.production, localDir: config.localStorageDir, caller: 'mail' }) : blobs;
     const finobix = await createApp({
       config,
       env: process.env,
@@ -27,6 +28,7 @@ try {
       brainer: management.brainer,
       blobs,
       itrBlobs,
+      mailBlobs,
       brainerConsole: management.app,
     });
 

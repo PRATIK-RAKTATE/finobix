@@ -1228,6 +1228,8 @@ paths:
               - itr_extract
               - itr_statement
               - itr_tiebreak
+              - mail_classify
+              - mail_extract
         - name: status
           in: query
           schema:
@@ -2439,6 +2441,8 @@ components:
             - itr_extract
             - itr_statement
             - itr_tiebreak
+            - mail_classify
+            - mail_extract
         subjectType:
           type: string
         subjectId:
@@ -2568,6 +2572,8 @@ components:
                   - itr_extract
                   - itr_statement
                   - itr_tiebreak
+                  - mail_classify
+                  - mail_extract
               calls:
                 type: integer
                 minimum: 0

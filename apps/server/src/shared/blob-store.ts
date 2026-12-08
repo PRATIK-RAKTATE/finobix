@@ -41,7 +41,7 @@ class R2BlobStore implements BlobStore {
   readonly kind = 'r2' as const;
   private readonly storage;
 
-  constructor(env: NodeJS.ProcessEnv, caller: 'finance' | 'itr') {
+  constructor(env: NodeJS.ProcessEnv, caller: 'finance' | 'itr' | 'mail') {
     this.storage = createStorageModule({
       env,
       grants: { [caller]: { files: ['upload', 'get', 'head', 'delete'] } },
@@ -111,7 +111,7 @@ export async function putImmutable(blobs: BlobStore, userId: string, key: string
   }
 }
 
-export function createBlobStore(env: NodeJS.ProcessEnv, options: { production: boolean; localDir: string; caller?: 'finance' | 'itr' }): BlobStore {
+export function createBlobStore(env: NodeJS.ProcessEnv, options: { production: boolean; localDir: string; caller?: 'finance' | 'itr' | 'mail' }): BlobStore {
   const r2Env = resolveR2FilesEnv(env);
   if (r2Env) return new R2BlobStore(r2Env, options.caller ?? 'finance');
   if (options.production) throw new Error('R2 credentials (R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) are required in production');

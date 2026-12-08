@@ -215,7 +215,17 @@ export interface ApiEmailDetail extends ApiEmail {
   body: string;
 }
 
-export type AiCallKind = 'capture_text' | 'capture_image' | 'sms' | 'email' | 'categorize';
+export type AiCallKind =
+  | 'capture_text'
+  | 'capture_image'
+  | 'sms'
+  | 'email'
+  | 'categorize'
+  | 'itr_extract'
+  | 'itr_statement'
+  | 'itr_tiebreak'
+  | 'mail_classify'
+  | 'mail_extract';
 
 export interface ApiAiCall {
   id: string;

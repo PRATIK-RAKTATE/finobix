@@ -1,0 +1,199 @@
+import type { Collection, Db } from 'mongodb';
+
+/** Bodies up to this many UTF-8 bytes stay in MongoDB; bigger ones go to R2 (gzipped). */
+export const INLINE_BODY_BYTES = 8 * 1024;
+/** First characters of the text kept in MongoDB for search and AI, whatever the body size. */
+export const TEXT_HEAD_CHARS = 2000;
+/** Attachments bigger than this are listed but not copied to R2. */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+export const MAIL_TYPES = [
+  'bank_alert', 'card_alert', 'bill', 'receipt', 'invoice', 'statement', 'tax_doc', 'insurance', 'investment',
+  'salary', 'refund', 'subscription', 'otp_security', 'personal', 'work', 'newsletter', 'promotion', 'social', 'other',
+] as const;
+export type MailType = (typeof MAIL_TYPES)[number];
+
+/** Types that are never about money; "delete non-financial mail" offers these. */
+export const NON_FINANCE_TYPES: readonly MailType[] = ['otp_security', 'personal', 'work', 'newsletter', 'promotion', 'social', 'other'];
+
+/**
+ * Where a message is in the pipeline:
+ * stored (downloaded) → classified (summary + type) → extracted (finance fields) | done (not finance).
+ */
+export type MailStage = 'stored' | 'classified' | 'extracted' | 'done';
+
+export type MailAttachment = {
+  /** Stable id within the message (Gmail's attachment id changes between fetches). */
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  /** stored: bytes in R2 · too_large: over MAX_ATTACHMENT_BYTES, listed only · failed: will be retried. */
+  status: 'stored' | 'too_large' | 'failed';
+  sha256?: string;
+  /** R2 key (content-addressed per user, so the same file in many mails is stored once). */
+  storageKey?: string;
+};
+
+export type MailExtract = {
+  title: string;
+  direction: 'debit' | 'credit' | 'none';
+  /** Rupee amount in paise; null when the amount is in another currency or not shown. */
+  amountPaise: number | null;
+  foreignAmount: { currency: string; amountMinor: number; decimals: number } | null;
+  /** YYYY-MM-DD as shown in the mail, else the mail's date. */
+  txnDate: string;
+  merchant: string | null;
+  invoiceNo: string | null;
+  reference: string | null;
+  accountLast4: string | null;
+  upiVpa: string | null;
+  gstPaise: number | null;
+  summary: string;
+  itrSectionHint: string | null;
+  /** True when the amount as written appears in the mail or its attachments. */
+  amountGrounded: boolean;
+  /** Attachments whose text was read for this extraction. */
+  attachmentsRead: string[];
+};
+
+/** One Gmail message, stored whole. */
+export type MailMessage = {
+  _id: string;
+  userId: string;
+  accountId: string;
+  gmailId: string;
+  threadId: string;
+  from: string;
+  fromEmail: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  snippet: string;
+  date: Date;
+  labelIds: string[];
+  sizeEstimate: number | null;
+  /** Plain-text body when it is at most INLINE_BODY_BYTES; else in R2 at `textRef`. */
+  text: string | null;
+  textRef: string | null;
+  textBytes: number;
+  /** First TEXT_HEAD_CHARS of the text, always present (search, AI). */
+  textHead: string;
+  /** Sanitized HTML body, inline when small, else in R2 at `htmlRef`. */
+  html: string | null;
+  htmlRef: string | null;
+  htmlBytes: number;
+  attachments: MailAttachment[];
+  deletedInGmail: boolean;
+
+  stage: MailStage;
+  /** Pipeline claim, attempts and the last error of the current stage. */
+  claimUntil: Date | null;
+  claimToken: string | null;
+  attempts: number;
+  error: string | null;
+
+  summary: string | null;
+  isFinance: boolean | null;
+  mailType: MailType | null;
+  categoryId: string | null;
+  confidence: number | null;
+  classifiedAt: Date | null;
+
+  extract: MailExtract | null;
+  extractedAt: Date | null;
+
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** Per-mailbox download state of the full-mailbox store. */
+export type MailSyncState = {
+  _id: string; // the email account id
+  userId: string;
+  /** Gmail history id that live sync continues from, set once the listing is complete. */
+  historyId: string | null;
+  /** History id taken before the listing started, so mail arriving during it is picked up afterwards. */
+  startHistoryId: string | null;
+  listing: {
+    /** Gmail search being listed (the floor date, or a catch-up window after a history gap). */
+    query: string;
+    pageToken: string | null;
+    done: boolean;
+    /** Ids seen so far in this listing. */
+    listed: number;
+    /** Gmail's estimate of how many messages the listing has. */
+    estimatedTotal: number | null;
+    startedAt: Date;
+    finishedAt: Date | null;
+  };
+  /** Ids that could not be downloaded; retried on every run. */
+  failedIds: string[];
+  lease: { owner: string; until: number } | null;
+  lastRunAt: Date | null;
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** A message the user deleted from Finobix; never downloaded again. */
+export type MailTombstone = {
+  _id: string; // `${accountId}:${gmailId}`
+  userId: string;
+  accountId: string;
+  gmailId: string;
+  purgedAt: Date;
+};
+
+export type MailCollections = {
+  messages: Collection<MailMessage>;
+  sync: Collection<MailSyncState>;
+  tombstones: Collection<MailTombstone>;
+};
+
+/** Creates every collection up front: a full cluster then fails at start, not silently later. */
+export async function ensureCollections(db: Db, names: string[]): Promise<void> {
+  const existing = new Set((await db.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name));
+  for (const name of names) {
+    if (existing.has(name)) continue;
+    try {
+      await db.createCollection(name);
+    } catch (error) {
+      if ((error as { code?: number })?.code !== 48) throw error; // created meanwhile by another server
+    }
+  }
+}
+
+export async function mailCollections(db: Db): Promise<MailCollections> {
+  await ensureCollections(db, ['mail_messages', 'mail_sync', 'mail_tombstones']);
+  const messages = db.collection<MailMessage>('mail_messages');
+  const sync = db.collection<MailSyncState>('mail_sync');
+  const tombstones = db.collection<MailTombstone>('mail_tombstones');
+  await Promise.all([
+    messages.createIndex({ userId: 1, accountId: 1, gmailId: 1 }, { unique: true }),
+    messages.createIndex({ userId: 1, date: -1, _id: -1 }),
+    messages.createIndex({ userId: 1, mailType: 1, date: -1 }),
+    messages.createIndex({ stage: 1, claimUntil: 1, userId: 1, date: -1 }),
+    messages.createIndex({ userId: 1, 'attachments.sha256': 1 }),
+    // Statement matching: by amount and date, in rupees or in the bill's own currency.
+    messages.createIndex({ userId: 1, 'extract.amountPaise': 1, 'extract.txnDate': 1 }),
+    messages.createIndex({ userId: 1, 'extract.foreignAmount.amountMinor': 1, 'extract.txnDate': 1 }),
+    messages.createIndex({ userId: 1, 'extract.txnDate': 1 }),
+    messages.createIndex(
+      {
+        // The userId prefix keeps every text search inside one user's mail.
+        userId: 1,
+        subject: 'text', fromEmail: 'text', summary: 'text', textHead: 'text',
+        'extract.title': 'text', 'extract.merchant': 'text', 'extract.invoiceNo': 'text', 'extract.reference': 'text',
+      },
+      {
+        name: 'mail_text',
+        weights: { 'extract.invoiceNo': 10, 'extract.reference': 10, 'extract.merchant': 6, 'extract.title': 5, subject: 4, fromEmail: 3, summary: 2, textHead: 1 },
+        default_language: 'none',
+      },
+    ),
+    sync.createIndex({ userId: 1 }),
+    tombstones.createIndex({ userId: 1, accountId: 1 }),
+  ]);
+  return { messages, sync, tombstones };
+}

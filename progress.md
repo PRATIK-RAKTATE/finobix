@@ -12,6 +12,19 @@ Last updated: 8 Dec 2026
 
 ---
 
+## Full-mailbox store · 8 Dec 2026
+
+Plan and owner decisions: [`docs/plans/full-mailbox-pipeline.md`](docs/plans/full-mailbox-pipeline.md). Behind `MAIL_PIPELINE_ENABLED` (default `false`). The old bank/receipt sync keeps running and still creates the transactions.
+
+- [x] Phase 1, fetch and store. Every message since 1 Mar 2025 is listed page by page and resumes after a crash. After that, live sync uses Gmail `history.list`; when Gmail has forgotten the history point, the gap is listed again. Bodies up to 8 KB go in MongoDB `mail_messages`; bigger bodies (gzipped) and every attachment go to R2 through r2store. Attachments are content-addressed per user, and files over 25 MB are listed only. Spam, trash and drafts are skipped. Reconnecting a mailbox keeps its id (`mailboxId`) and its progress.
+- [x] Phase 2, summarize and classify. Every message, 15 per Brainer `decisions.low` call: summary, isFinance, type, category, confidence. Users take turns; there is a per-user daily cap (`MAIL_AI_DAILY_LIMIT`). Temporary Brainer errors back off without using up attempts. Logged as `mail_classify` on the AI activity page.
+- [x] Phase 3, extract (first part). Finance mail is read in full via `decisions.medium` with the text of up to 3 attachments (PDF, DOCX, XLS, CSV, HTML, text): title, amount in paise or foreign amount, date, merchant, invoice and reference, GST, summary, ITR hint, and a check that the amount appears in the text. **Not yet:** creating transactions or ITR bills from it, vision for scanned bills, saved PDF passwords.
+- [~] Phase 4, statement search. `GET /v1/mail/search` and the "Find the bill" box on the Mails tab, by amount (±0.5%), date (−7/+3 days) and narration text; foreign bills match as "approximate". **Not yet** wired into the ITR statement matcher (`match-rules.ts` / `invoice-search.service.ts`).
+- [x] Phase 5, purge and UI. Delete non-financial mail (preview, batches, tombstones so it is never downloaded again, shared attachments kept); per-mail delete, "finance / not finance" corrections, reprocess. Mails tab: totals, per-mailbox download and AI progress, storage in the database and in R2, type filters, search, a mail drawer (summary, payment, text or sandboxed original, attachment download). Account deletion removes all stored mail and its R2 objects.
+- Also fixed: `ai_rate` / `ai_settings` are created at startup (the 8 Dec "cannot create a new collection" failure), and the AI activity page no longer crashes on ITR or mail call kinds.
+- Verification: server typecheck, storage import check, and 141 server tests passing (2 skipped), including `test/mail.test.ts` (10 tests). R2 round trip checked with the env credentials. Web typecheck and build pass. **Not yet run against a real Gmail mailbox:** set `MAIL_PIPELINE_ENABLED=true` on the server.
+- Open: SOW change request; Gmail verification wording; OpenAPI entries for `/v1/mail`; Atlas Flex 5 GB watch.
+
 ## Internal ITR prototype · 6 Dec 2026
 
 - [x] Phase 0. Recorded scope and architecture decisions. The SOW change request is pending and `ITR_ENABLED` defaults to `false`. The imported reference directory stays local and git-ignored.

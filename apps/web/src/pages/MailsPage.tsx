@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { EmailsSection } from '../components/EmailsSection';
+import { FullMailbox, useMailStats } from '../components/mail/FullMailbox';
 import { useToast } from '../components/Toast';
 import { TransactionDrawer } from '../components/TransactionDrawer';
 import {
@@ -179,7 +180,7 @@ function MailboxCard({
 
       <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
         <div className="rounded-[10px] border border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] p-3">
-          <dt className="text-[var(--color-ink-secondary)]">Read in last run</dt>
+          <dt className="text-[var(--color-ink-secondary)]">New in last sync</dt>
           <dd className="font-num mt-1 text-base font-semibold text-[var(--color-ink-primary)]">
             {last?.scanned !== undefined ? nf.format(last.scanned) : '—'}
           </dd>
@@ -311,6 +312,9 @@ export function MailsPage() {
     }
   };
 
+  // The full-mailbox store, when the server runs it (404 otherwise).
+  const fullStats = useMailStats();
+
   const failedFetchTotal = accounts.reduce((n, a) => n + (a.syncProgress?.failedMessages ?? 0), 0);
   const v = (n: number | undefined) => (c ? (n ?? 0) : null);
 
@@ -339,85 +343,179 @@ export function MailsPage() {
         }
       />
 
-      {countsQuery.isError ? (
-        <ErrorBanner
-          message={countsQuery.error instanceof Error ? countsQuery.error.message : 'Could not load email counts.'}
-          onRetry={() => void countsQuery.refetch()}
-        />
-      ) : (
-        <section aria-label="Email totals to date" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-          <StatTile icon={Inbox} label="Captured" value={v(c?.total)} hint="Financial emails read to date" />
-          <StatTile
-            icon={CheckCircle2}
-            label="Saved"
-            value={c ? c.parsed + c.ai_done : null}
-            hint={c ? `${nf.format(c.parsed)} by rules · ${nf.format(c.ai_done)} by AI` : 'Turned into transactions'}
-            tone="positive"
-          />
-          <StatTile icon={Bot} label="Waiting for AI" value={v(c?.pending_ai)} hint="Queued, read soon" />
-          <StatTile icon={Copy} label="Duplicates" value={v(c?.duplicate)} hint="Already recorded from SMS or another mail" />
-          <StatTile icon={EyeOff} label="Not saved" value={v(c?.ignored)} hint="No transaction in the mail" tone="warning" />
-          <StatTile
-            icon={AlertTriangle}
-            label="Failed"
-            value={c ? c.failed + failedFetchTotal : null}
-            hint={
-              c
-                ? `${nf.format(c.failed)} couldn't be read · ${nf.format(failedFetchTotal)} couldn't be fetched`
-                : 'Could not be read or fetched'
-            }
-            tone="danger"
-          />
-        </section>
-      )}
+      {fullStats.data ? (
+        <>
+          <FullMailbox stats={fullStats.data} />
+          <details className="finobix-card group p-5">
+            <summary className="cursor-pointer list-none text-base font-semibold text-[var(--color-ink-primary)]">
+              Bank &amp; receipt sync <span className="text-xs font-normal text-[var(--color-ink-secondary)]">· turns finance mail into transactions · click to open</span>
+            </summary>
+            <div className="mt-5 space-y-6">
+            {countsQuery.isError ? (
+              <ErrorBanner
+                message={countsQuery.error instanceof Error ? countsQuery.error.message : 'Could not load email counts.'}
+                onRetry={() => void countsQuery.refetch()}
+              />
+            ) : (
+              <section aria-label="Email totals to date" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                <StatTile icon={Inbox} label="Captured" value={v(c?.total)} hint="Financial emails read to date" />
+                <StatTile
+                  icon={CheckCircle2}
+                  label="Saved"
+                  value={c ? c.parsed + c.ai_done : null}
+                  hint={c ? `${nf.format(c.parsed)} by rules · ${nf.format(c.ai_done)} by AI` : 'Turned into transactions'}
+                  tone="positive"
+                />
+                <StatTile icon={Bot} label="Waiting for AI" value={v(c?.pending_ai)} hint="Queued, read soon" />
+                <StatTile icon={Copy} label="Duplicates" value={v(c?.duplicate)} hint="Already recorded from SMS or another mail" />
+                <StatTile icon={EyeOff} label="Not saved" value={v(c?.ignored)} hint="No transaction in the mail" tone="warning" />
+                <StatTile
+                  icon={AlertTriangle}
+                  label="Failed"
+                  value={c ? c.failed + failedFetchTotal : null}
+                  hint={
+                    c
+                      ? `${nf.format(c.failed)} couldn't be read · ${nf.format(failedFetchTotal)} couldn't be fetched`
+                      : 'Could not be read or fetched'
+                  }
+                  tone="danger"
+                />
+              </section>
+            )}
 
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
-          <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
-            Read-only. Each mailbox is synced every 2 minutes. To add another, use “Connect another Gmail” and pick
-            the other Google account; disconnect a mailbox in Settings.
-          </p>
-        </div>
-        {notConfigured ? (
-          <div className="flex items-start gap-2.5 rounded-[10px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3.5 text-xs text-[var(--color-warning-text)]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Gmail connection isn&apos;t set up on this server.</span>
-          </div>
-        ) : accountsQuery.isError ? (
+            <section className="space-y-3">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
+                <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
+                  Read-only. Each mailbox is synced every 2 minutes. To add another, use “Connect another Gmail” and pick
+                  the other Google account; disconnect a mailbox in Settings.
+                </p>
+              </div>
+              {notConfigured ? (
+                <div className="flex items-start gap-2.5 rounded-[10px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3.5 text-xs text-[var(--color-warning-text)]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Gmail connection isn&apos;t set up on this server.</span>
+                </div>
+              ) : accountsQuery.isError ? (
+                <ErrorBanner
+                  title="Could not load mailboxes"
+                  message={accountsQuery.error instanceof ApiClientError ? accountsQuery.error.detail : 'Request failed.'}
+                  onRetry={() => void accountsQuery.refetch()}
+                />
+              ) : accountsQuery.isLoading ? (
+                <Skeleton className="h-44 w-full" />
+              ) : accounts.length === 0 ? (
+                <EmptyState
+                  icon={<Mail className="h-5 w-5" />}
+                  title="No Gmail connected"
+                  description="Connect a Gmail account to import bank alerts, card statements and receipts."
+                />
+              ) : (
+                <ul className="grid gap-3 lg:grid-cols-2">
+                  {accounts.map((acc) => (
+                    <MailboxCard
+                      key={acc.id}
+                      acc={acc}
+                      syncDisabled={syncMutation.isPending}
+                      onSync={() => syncMutation.mutate(acc.id)}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <EmailsSection
+              showMailboxSummary={false}
+              onOpenAiCall={(id) => setOpenAiCallId(id)}
+              onOpenTransaction={(txId) => void openTransaction(txId)}
+              hasModalOpen={Boolean(openTx || openAiCallId)}
+            />
+            </div>
+          </details>
+        </>
+      ) : (
+        <>
+        {countsQuery.isError ? (
           <ErrorBanner
-            title="Could not load mailboxes"
-            message={accountsQuery.error instanceof ApiClientError ? accountsQuery.error.detail : 'Request failed.'}
-            onRetry={() => void accountsQuery.refetch()}
-          />
-        ) : accountsQuery.isLoading ? (
-          <Skeleton className="h-44 w-full" />
-        ) : accounts.length === 0 ? (
-          <EmptyState
-            icon={<Mail className="h-5 w-5" />}
-            title="No Gmail connected"
-            description="Connect a Gmail account to import bank alerts, card statements and receipts."
+            message={countsQuery.error instanceof Error ? countsQuery.error.message : 'Could not load email counts.'}
+            onRetry={() => void countsQuery.refetch()}
           />
         ) : (
-          <ul className="grid gap-3 lg:grid-cols-2">
-            {accounts.map((acc) => (
-              <MailboxCard
-                key={acc.id}
-                acc={acc}
-                syncDisabled={syncMutation.isPending}
-                onSync={() => syncMutation.mutate(acc.id)}
-              />
-            ))}
-          </ul>
+          <section aria-label="Email totals to date" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <StatTile icon={Inbox} label="Captured" value={v(c?.total)} hint="Financial emails read to date" />
+            <StatTile
+              icon={CheckCircle2}
+              label="Saved"
+              value={c ? c.parsed + c.ai_done : null}
+              hint={c ? `${nf.format(c.parsed)} by rules · ${nf.format(c.ai_done)} by AI` : 'Turned into transactions'}
+              tone="positive"
+            />
+            <StatTile icon={Bot} label="Waiting for AI" value={v(c?.pending_ai)} hint="Queued, read soon" />
+            <StatTile icon={Copy} label="Duplicates" value={v(c?.duplicate)} hint="Already recorded from SMS or another mail" />
+            <StatTile icon={EyeOff} label="Not saved" value={v(c?.ignored)} hint="No transaction in the mail" tone="warning" />
+            <StatTile
+              icon={AlertTriangle}
+              label="Failed"
+              value={c ? c.failed + failedFetchTotal : null}
+              hint={
+                c
+                  ? `${nf.format(c.failed)} couldn't be read · ${nf.format(failedFetchTotal)} couldn't be fetched`
+                  : 'Could not be read or fetched'
+              }
+              tone="danger"
+            />
+          </section>
         )}
-      </section>
 
-      <EmailsSection
-        showMailboxSummary={false}
-        onOpenAiCall={(id) => setOpenAiCallId(id)}
-        onOpenTransaction={(txId) => void openTransaction(txId)}
-        hasModalOpen={Boolean(openTx || openAiCallId)}
-      />
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
+            <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
+              Read-only. Each mailbox is synced every 2 minutes. To add another, use “Connect another Gmail” and pick
+              the other Google account; disconnect a mailbox in Settings.
+            </p>
+          </div>
+          {notConfigured ? (
+            <div className="flex items-start gap-2.5 rounded-[10px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3.5 text-xs text-[var(--color-warning-text)]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Gmail connection isn&apos;t set up on this server.</span>
+            </div>
+          ) : accountsQuery.isError ? (
+            <ErrorBanner
+              title="Could not load mailboxes"
+              message={accountsQuery.error instanceof ApiClientError ? accountsQuery.error.detail : 'Request failed.'}
+              onRetry={() => void accountsQuery.refetch()}
+            />
+          ) : accountsQuery.isLoading ? (
+            <Skeleton className="h-44 w-full" />
+          ) : accounts.length === 0 ? (
+            <EmptyState
+              icon={<Mail className="h-5 w-5" />}
+              title="No Gmail connected"
+              description="Connect a Gmail account to import bank alerts, card statements and receipts."
+            />
+          ) : (
+            <ul className="grid gap-3 lg:grid-cols-2">
+              {accounts.map((acc) => (
+                <MailboxCard
+                  key={acc.id}
+                  acc={acc}
+                  syncDisabled={syncMutation.isPending}
+                  onSync={() => syncMutation.mutate(acc.id)}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <EmailsSection
+          showMailboxSummary={false}
+          onOpenAiCall={(id) => setOpenAiCallId(id)}
+          onOpenTransaction={(txId) => void openTransaction(txId)}
+          hasModalOpen={Boolean(openTx || openAiCallId)}
+        />
+        </>
+      )}
 
       <AiCallDrawer
         id={openAiCallId}
