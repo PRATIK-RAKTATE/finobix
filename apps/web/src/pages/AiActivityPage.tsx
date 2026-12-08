@@ -167,7 +167,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function DetailDrawer({
+export function DetailDrawer({
   id,
   onClose,
   onOpenTransaction,

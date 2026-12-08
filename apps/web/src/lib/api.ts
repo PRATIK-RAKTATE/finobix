@@ -161,7 +161,17 @@ export interface ApiEmailAccount {
   syncStatus: 'idle' | 'syncing' | 'error' | string;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
-  lastSyncResult: { scanned?: number; imported?: number; duplicates?: number } | null;
+  /** The latest sync run only: messages read from Gmail, transactions saved, emails sent to AI. */
+  lastSyncResult: { scanned?: number; transactions?: number; queuedForAi?: number } | null;
+  /** How far back the mailbox has been read. Older servers may omit it. */
+  syncProgress?: {
+    /** Mail is read from this date onwards, never earlier. */
+    from: string;
+    /** Mail up to here has been read; null until the first pass finishes a window. */
+    syncedThrough: string | null;
+    /** Messages Gmail would not return; retried on every run. */
+    failedMessages: number;
+  };
   createdAt: string;
 }
 

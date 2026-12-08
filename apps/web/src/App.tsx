@@ -9,6 +9,7 @@ import { ThemeProvider } from './lib/theme';
 import { AddPage } from './pages/AddPage';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { MailsPage } from './pages/MailsPage';
 import { ItrPage } from './pages/itr/ItrPage';
 import { StatementReviewPage } from './pages/itr/StatementReviewPage';
 import { ReviewPage } from './pages/ReviewPage';
@@ -65,6 +66,7 @@ export function App() {
                     <Route path="/transactions" element={<TransactionsPage />} />
                     <Route path="/review" element={<ReviewPage />} />
                     <Route path="/add" element={<AddPage />} />
+                    <Route path="/mails" element={<MailsPage />} />
                     <Route path="/ai" element={<AiActivityPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
                   </Route>

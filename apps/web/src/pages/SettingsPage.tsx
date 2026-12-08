@@ -316,7 +316,11 @@ export function SettingsPage() {
             className={FINOBIX_PRIMARY_BTN_CLASS}
           >
             <Mail className="h-4 w-4" aria-hidden="true" />
-            {connectGmailMutation.isPending ? 'Connecting…' : 'Connect Gmail'}
+            {connectGmailMutation.isPending
+              ? 'Connecting…'
+              : (emailAccountsQuery.data?.length ?? 0) > 0
+                ? 'Connect another Gmail'
+                : 'Connect Gmail'}
           </button>
         </div>
 

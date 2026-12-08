@@ -6,6 +6,7 @@ import {
   Landmark,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   Moon,
   PlusCircle,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { to: '/transactions', label: 'TRANSACTIONS', mobileLabel: 'Transactions', icon: ReceiptText },
   { to: '/review', label: 'REVIEW', mobileLabel: 'Needs review', icon: CheckSquare, showReviewBadge: true },
   { to: '/add', label: 'ADD', mobileLabel: 'Add entry', icon: PlusCircle },
+  { to: '/mails', label: 'MAILS', mobileLabel: 'Mails', icon: Mail },
   { to: '/ai', label: 'AI ACTIVITY', mobileLabel: 'AI activity', icon: Sparkles },
   { to: '/settings', label: 'SETTINGS', mobileLabel: 'Settings', icon: Settings },
 ];

@@ -136,7 +136,7 @@ function MailboxSyncSummary({
               {isSyncing ? <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" /> : null}
               {syncLabel}
             </span>
-            {acc.status !== 'active' ? (
+            {acc.status !== 'connected' ? (
               <span className="rounded-[4px] bg-[var(--color-warning-bg)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--color-warning-text)]">
                 {acc.status}
               </span>
@@ -379,10 +379,13 @@ export function EmailsSection({
   onOpenAiCall,
   onOpenTransaction,
   hasModalOpen = false,
+  showMailboxSummary = true,
 }: {
   onOpenAiCall: (aiCallId: string) => void;
   onOpenTransaction: (txId: string) => void;
   hasModalOpen?: boolean;
+  /** The Mails page shows its own, fuller mailbox cards. */
+  showMailboxSummary?: boolean;
 }) {
   const [statusFilter, setStatusFilter] = useState<EmailStatus | ''>('');
   const [openEmailId, setOpenEmailId] = useState<string | null>(null);
@@ -427,7 +430,7 @@ export function EmailsSection({
         </p>
       </div>
 
-      <MailboxSyncSummary
+      {showMailboxSummary ? <MailboxSyncSummary
         accounts={accountsQuery.data}
         isLoading={accountsQuery.isLoading}
         notConfigured={gmailNotConfigured}
@@ -439,7 +442,7 @@ export function EmailsSection({
             : null
         }
         onRetry={() => void accountsQuery.refetch()}
-      />
+      /> : null}
 
       {counts ? (
         <div className="flex flex-wrap gap-2" role="group" aria-label="Filter emails by status">
