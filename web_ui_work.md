@@ -177,6 +177,8 @@ Also: a capture with `status: 'no_transaction'` can now carry an `error` (unknow
 
 ## 6e. ITR documents and statement reconciliation
 
+> **Built (8 Dec 2026, Claude Code, at the owner's request):** `apps/web/src/pages/itr/**`, `components/itr/ItrUi.tsx`, `lib/itr.ts`, the `/itr` routes, the **ITR HELP** nav item and `TransactionItrPanel` in `TransactionDrawer`. Antigravity: restyle freely, but don't rebuild these screens.
+
 The internal ITR API is enabled with `ITR_ENABLED=true`. The web app can request `GET /v1/itr/consent` to discover availability and display the Gmail and retention notice before a scan. Keep the existing Finobix theme and use shared schemas from `@finobix/contracts`. [ITR OpenAPI](docs/api/itr.openapi.yaml)
 
 - Add **ITR** navigation with **Bills**, **Statements** and **Settings** tabs. Let the user choose a financial year and optionally select connected mailboxes. Starting a scan requires `consent: true`.

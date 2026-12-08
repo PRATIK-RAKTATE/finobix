@@ -9,6 +9,7 @@ import { CHANNEL_LABELS, categoryLabel, useCategoryList } from '../lib/categorie
 import { formatIstDateTime, isoToIstInputs, istInputsToIso } from '../lib/date';
 import { formatPaise, formatSignedPaise, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
 import { invalidateFinanceQueries, queryKeys } from '../lib/queries';
+import { TransactionItrPanel } from '../pages/itr/TransactionItrPanel';
 import { CaptureImage } from './CaptureImage';
 import { useToast } from './Toast';
 import {
@@ -461,6 +462,8 @@ export function TransactionDrawer({
                 <CaptureImage captureId={transaction.captureId} />
               </div>
             ) : null}
+
+            <TransactionItrPanel transactionId={transaction.id} occurredAt={transaction.occurredAt} direction={transaction.direction} />
 
             <form id="drawer-edit-form" onSubmit={(e) => handleSaveDetails(e, false)} className="space-y-4">
               {formError ? (

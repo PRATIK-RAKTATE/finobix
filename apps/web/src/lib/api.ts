@@ -300,7 +300,7 @@ export class ApiClientError extends Error {
   }
 }
 
-interface Envelope<T> {
+export interface Envelope<T> {
   data: T;
   meta?: {
     pagination?: PaginationMeta;
@@ -326,7 +326,7 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
   return new ApiClientError(res.status, problem);
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<Envelope<T>> {
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<Envelope<T>> {
   const { auth = true, skipUnauthorizedRedirect = false, headers, ...init } = options;
   const reqHeaders = new Headers(headers);
   if (!reqHeaders.has('Accept')) {
@@ -372,6 +372,56 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<E
   }
 
   return (await res.json()) as Envelope<T>;
+}
+
+/** GET an authenticated binary resource (file previews, ZIP exports). */
+export async function requestBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const token = getToken();
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch {
+    throw new ApiClientError(0, { code: 'NETWORK_ERROR', title: 'Unable to reach server', detail: `Could not connect to ${API_BASE_URL}.` });
+  }
+  if (res.status === 401) {
+    setToken(null);
+    onUnauthorizedHandler?.();
+  }
+  if (!res.ok) throw await parseErrorResponse(res);
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match ? decodeURIComponent(match[1] ?? match[2] ?? '') || null : null;
+  return { blob: await res.blob(), filename };
+}
+
+/** Multipart POST with upload progress (fetch can't report it). */
+export function requestUpload<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<Envelope<T>> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE_URL}${path}`);
+    xhr.setRequestHeader('Accept', 'application/json, application/problem+json');
+    const token = getToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onerror = () => reject(new ApiClientError(0, { code: 'NETWORK_ERROR', title: 'Upload failed', detail: `Could not connect to ${API_BASE_URL}.` }));
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        setToken(null);
+        onUnauthorizedHandler?.();
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(parsed as unknown as Envelope<T>);
+      else reject(new ApiClientError(xhr.status, parsed as ProblemDetails));
+    };
+    xhr.send(form);
+  });
 }
 
 // ─── Endpoint Methods ───────────────────────────────────────────────────────

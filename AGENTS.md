@@ -15,6 +15,7 @@ pnpm workspaces + Turborepo. `nodeLinker: hoisted` (in `pnpm-workspace.yaml`) is
 | Area | Owner | Notes |
 | --- | --- | --- |
 | `apps/web/**` | **Antigravity** (UI agent) | Brief: `web_ui_work.md`. Other agents must not edit `apps/web`. Backend requests from the UI agent go in `web_ui_work.md` §7 |
+| `apps/web/src/pages/itr/**`, `apps/web/src/components/itr/**`, `apps/web/src/lib/itr.ts` | Claude Code (owner's exception, 8 Dec 2026) | The ITR Help screens. Antigravity may restyle them |
 | `apps/server/**` | Claude Code | The UI agent must not edit it |
 | `apps/android/**`, `packages/**` | Claude Code | The UI agent may import from `packages/*` but must not change them |
 | `progress.md`, `AGENTS.md`, `docs/**` | Claude Code | |
