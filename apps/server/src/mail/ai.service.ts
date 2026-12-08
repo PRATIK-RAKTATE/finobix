@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BrainerError, type Brainer } from '../brainer/index.js';
-import type { AiCallRecorder } from '../finance/extraction.service.js';
+import { firstJsonObject, redactImages, type AiCallRecorder } from '../finance/extraction.service.js';
 import type { AiCallKind } from '../finance/models.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import { MAIL_TYPES, type MailType } from './models.js';
@@ -49,13 +49,18 @@ export const Extracted = z.object({
   gstAmount: z.number().nonnegative().max(1e9).nullable(),
   summary: z.string().max(600),
   itrSectionHint: z.string().max(20).nullable(),
+  moneyMoved: z.boolean(),
 });
 export type Extracted = z.infer<typeof Extracted>;
 
 export interface MailAi {
   classify(userId: string, items: ClassifyInput[], categories: { id: string; label: string }[], subjectId: string): Promise<Classified[]>;
-  extract(userId: string, input: { from: string; subject: string; date: string; text: string }, subjectId: string): Promise<Extracted>;
+  extract(userId: string, input: ExtractInput, subjectId: string): Promise<Extracted>;
+  /** Same fields, read from scanned pages or photos (data URLs) when the attachments have no text layer. */
+  extractImages(userId: string, input: ExtractInput, images: string[], subjectId: string): Promise<Extracted>;
 }
+
+export type ExtractInput = { from: string; subject: string; date: string; text: string };
 
 const nullable = (type: string, description: string) => ({ type: [type, 'null'], description });
 
@@ -86,7 +91,7 @@ const classifySchema = (categoryIds: string[]) => ({
 const extractSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'direction', 'amount', 'currency', 'amountText', 'txnDate', 'merchant', 'invoiceNo', 'reference', 'accountLast4', 'upiVpa', 'gstAmount', 'summary', 'itrSectionHint'],
+  required: ['title', 'direction', 'amount', 'currency', 'amountText', 'txnDate', 'merchant', 'invoiceNo', 'reference', 'accountLast4', 'upiVpa', 'gstAmount', 'summary', 'itrSectionHint', 'moneyMoved'],
   properties: {
     title: { type: 'string', description: 'Short title, e.g. "Railway invoice INV-123" or "HDFC card spend at Amazon"' },
     direction: { type: 'string', enum: ['debit', 'credit', 'none'], description: 'debit = the user paid, credit = the user received money or a refund, none = no money moved (e.g. a quote or statement)' },
@@ -102,6 +107,7 @@ const extractSchema = {
     gstAmount: { type: ['number', 'null'], description: 'Total GST (CGST+SGST+IGST) in `currency`, null if not shown' },
     summary: { type: 'string', description: '2-3 sentences: what was bought or paid, for what period, and how it was paid' },
     itrSectionHint: nullable('string', 'Indian income-tax section this may support (80C, 80D, 80E, 80G, 24b, 10(13A)), null if none'),
+    moneyMoved: { type: 'boolean', description: 'true only when money actually moved: paid, charged, debited, credited, refunded, received. false for a bill or premium that is due, a quote, an order not yet paid, a statement or a reminder' },
   },
 };
 
@@ -120,16 +126,20 @@ export class BrainerMailAi implements MailAi {
     private readonly rate?: AiRate,
   ) {}
 
-  private async run<T>(userId: string, kind: AiCallKind, tier: 'low' | 'medium', subjectId: string, input: Record<string, unknown>, parse: (decision: unknown) => T): Promise<T> {
+  private async run<T>(userId: string, kind: AiCallKind, tier: 'low' | 'medium', subjectId: string, input: Record<string, unknown>,
+    parse: (output: { text: string | null; decision?: unknown }) => T, capability: 'decisions' | 'vision' = 'decisions'): Promise<T> {
     const requestId = `mail-${randomUUID()}`;
     const started = Date.now();
-    const base = { userId, requestId, kind, subjectType: 'mail_message' as const, subjectId, capability: 'decisions' as const, tier, input };
+    // Images are never written to the AI activity log.
+    const base = { userId, requestId, kind, subjectType: 'mail_message' as const, subjectId, capability, tier, input: redactImages(input) as Record<string, unknown> };
     let res;
     try {
       await this.rate?.take('itr');
-      res = tier === 'low'
-        ? await this.brainer.decisions.low({ requestId, input: input as never })
-        : await this.brainer.decisions.medium({ requestId, input: input as never });
+      res = capability === 'vision'
+        ? await this.brainer.vision.medium({ requestId, input: input as never })
+        : tier === 'low'
+          ? await this.brainer.decisions.low({ requestId, input: input as never })
+          : await this.brainer.decisions.medium({ requestId, input: input as never });
     } catch (e) {
       await this.record?.({
         ...base, status: 'error', errorCode: e instanceof BrainerError ? e.code : 'ERROR', errorMessage: e instanceof Error ? e.message.slice(0, 500) : String(e),
@@ -140,7 +150,7 @@ export class BrainerMailAi implements MailAi {
     const output = res.output as { text: string | null; decision?: unknown; finishReason?: string };
     let parseError: string | null = null;
     try {
-      return parse(output.decision);
+      return parse(output);
     } catch (e) {
       parseError = e instanceof Error ? e.message.slice(0, 500) : String(e);
       throw e;
@@ -163,10 +173,10 @@ export class BrainerMailAi implements MailAi {
         { role: 'user', content: JSON.stringify(items) },
       ],
       schema: { name: 'mail_classification', schema: classifySchema(ids) as unknown as Record<string, never> },
-    }, (decision) => z.object({ items: z.array(Classified) }).parse(decision).items);
+    }, (o) => z.object({ items: z.array(Classified) }).parse(o.decision).items);
   }
 
-  extract(userId: string, input: { from: string; subject: string; date: string; text: string }, subjectId: string) {
+  extract(userId: string, input: ExtractInput, subjectId: string) {
     return this.run(userId, 'mail_extract', 'medium', subjectId, {
       temperature: 0,
       messages: [
@@ -174,7 +184,23 @@ export class BrainerMailAi implements MailAi {
         { role: 'user', content: `From: ${input.from}\nSubject: ${input.subject}\nDate: ${input.date}\n\n"""\n${input.text}\n"""` },
       ],
       schema: { name: 'mail_payment', schema: extractSchema as unknown as Record<string, never> },
-    }, (decision) => Extracted.parse(decision));
+    }, (o) => Extracted.parse(o.decision));
+  }
+
+  extractImages(userId: string, input: ExtractInput, images: string[], subjectId: string) {
+    return this.run(userId, 'mail_extract', 'medium', subjectId, {
+      temperature: 0,
+      messages: [
+        { role: 'system', content: `${EXTRACT_PROMPT}\nThe attached images are scanned pages or photos of the bill. Reply with only a JSON object matching this JSON Schema: ${JSON.stringify(extractSchema)}` },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: `From: ${input.from}\nSubject: ${input.subject}\nDate: ${input.date}\n\n"""\n${input.text.slice(0, 4000)}\n"""` },
+            ...images.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } })),
+          ],
+        },
+      ],
+    }, (o) => Extracted.parse(o.decision ?? firstJsonObject(o.text)), 'vision');
   }
 }
 

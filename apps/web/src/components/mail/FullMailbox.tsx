@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -150,7 +151,7 @@ function MailboxCard({ m, onSync, syncing }: { m: MailboxStats; onSync: () => vo
       <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
         {[
           ['Finance', nf.format(m.finance)],
-          ['Payment read', nf.format(m.extracted)],
+          ['Payment read', `${nf.format(m.extracted)} · ${nf.format(m.transactionsCreated + m.transactionsLinked)} in records`],
           ['Attachments', `${nf.format(m.attachments)} · ${formatBytes(m.attachmentBytes)}`],
           ['Failed', nf.format(m.failedDownloads + m.aiFailed)],
         ].map(([label, value]) => (
@@ -203,6 +204,14 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
       refresh();
       toast({ title: 'Saved', variant: 'success' });
     },
+  });
+  const readAgain = useMutation({
+    mutationFn: () => mailApi.reprocess(id!, 'extract'),
+    onSuccess: () => {
+      refresh();
+      toast({ title: 'Reading it again', description: 'The payment details update in a minute.', variant: 'info' });
+    },
+    onError: (err) => toast({ title: 'Could not start', description: err instanceof Error ? err.message : undefined, variant: 'error' }),
   });
   const remove = useMutation({
     mutationFn: () => mailApi.remove(id!),
@@ -298,6 +307,49 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                         ))}
                     </dl>
                     <p className="text-xs text-[var(--color-ink-secondary)]">{d.extract.summary}</p>
+                    {d.extract.fromImages ? (
+                      <p className="text-xs text-[var(--color-warning-text)]">Read from a scanned page or photo. Check the amount against the attachment.</p>
+                    ) : null}
+                    {d.extract.lockedAttachments?.length ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-2.5 text-xs text-[var(--color-ink-primary)]">
+                        <span>
+                          Locked PDF: {d.extract.lockedAttachments.join(', ')}. Add its password in{' '}
+                          <Link to="/itr" className="font-semibold underline">ITR Help → Settings</Link>, then read it again.
+                        </span>
+                        <button type="button" className={FINOBIX_SECONDARY_BTN_CLASS} disabled={readAgain.isPending} onClick={() => readAgain.mutate()}>
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Read again
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
+              {d.extract ? (
+                <section className="space-y-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">Added to your records</h3>
+                  <div className="space-y-1.5 rounded-[10px] border border-[var(--color-border-faded)] p-3.5 text-xs text-[var(--color-ink-primary)]">
+                    {!d.posting ? (
+                      <p className="text-[var(--color-ink-secondary)]">Adding it now…</p>
+                    ) : (
+                      <>
+                        <p>
+                          {d.posting.transaction === 'created' ? (
+                            <>New transaction, waiting for you to confirm it in <Link to="/review" className="font-semibold underline">Review</Link>.</>
+                          ) : d.posting.transaction === 'linked' ? (
+                            <>Matched to a transaction already in Finobix (from SMS, email or a manual entry). See <Link to="/transactions" className="font-semibold underline">Transactions</Link>.</>
+                          ) : (
+                            <span className="text-[var(--color-ink-secondary)]">No transaction added. {d.posting.note}</span>
+                          )}
+                        </p>
+                        {d.posting.billIds.length ? (
+                          <p>
+                            {d.posting.billIds.length === 1 ? 'Its bill was' : `${d.posting.billIds.length} bills were`} sent to{' '}
+                            <Link to="/itr" className="font-semibold underline">ITR Help</Link> to be read and matched to your payments.
+                          </p>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 </section>
               ) : null}
@@ -617,7 +669,13 @@ export function FullMailbox({ stats }: { stats: MailStats }) {
       <section aria-label="Mail totals" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Tile icon={Inbox} label="Downloaded" value={nf.format(t.stored)} hint="Every email since 1 Mar 2025" />
         <Tile icon={Sparkles} label="Summarized" value={nf.format(t.classified)} hint={`${nf.format(t.waitingForAi)} waiting for AI`} />
-        <Tile icon={CheckCircle2} label="Finance" value={nf.format(t.finance)} hint={`${nf.format(t.extracted)} payments read`} tone="positive" />
+        <Tile
+          icon={CheckCircle2}
+          label="Finance"
+          value={nf.format(t.finance)}
+          hint={`${nf.format(t.extracted)} read · ${nf.format(t.transactionsCreated)} new txns · ${nf.format(t.transactionsLinked)} matched · ${nf.format(t.bills)} bills`}
+          tone="positive"
+        />
         <Tile icon={Bot} label="Failed" value={nf.format(t.aiFailed + t.failedDownloads)} hint={`${nf.format(t.failedDownloads)} download · ${nf.format(t.aiFailed)} AI`} tone={t.aiFailed + t.failedDownloads ? 'danger' : undefined} />
         <Tile icon={Database} label="Database" value={formatBytes(t.mongoBytes)} hint="Bodies up to 8 KB" />
         <Tile icon={HardDrive} label="R2" value={formatBytes(t.r2Bytes + t.attachmentBytes)} hint={`${nf.format(t.attachments)} attachments`} />

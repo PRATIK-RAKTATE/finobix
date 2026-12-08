@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
-import { extractDocumentText } from '../itr/services/document.service.js';
+import { extractDocumentText, MIN_IMAGE_BYTES } from '../itr/services/document.service.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
 import type { MailCollections, MailExtract, MailMessage } from './models.js';
 import type { MailStore } from './store.service.js';
@@ -16,7 +16,13 @@ const CLAIM_MS = 5 * 60_000;
 export const MAX_ATTEMPTS = 5;
 /** Below this confidence a mail the model called non-financial is still extracted, so money mail is not lost. */
 const LOW_CONFIDENCE = 0.5;
-const READABLE_ATTACHMENT = /pdf|word|officedocument|spreadsheet|excel|csv|text\/plain|text\/html/i;
+const READABLE_ATTACHMENT = /pdf|word|officedocument|spreadsheet|excel|csv|text\/plain|text\/html|image\/(?:png|jpe?g|webp)|\.(?:png|jpe?g|webp)$/i;
+/** Logos and social icons attached to newsletters are not bills. */
+const DECORATIVE_IMAGE = /^(?:image\d*|logo|icon|banner|spacer|signature|footer|header|facebook|twitter|linkedin|instagram|youtube)[\w -]*\./i;
+/** Scanned pages / photos sent to the vision model per mail. */
+const MAX_IMAGES = 3;
+
+export type SourceText = { text: string; attachmentsRead: string[]; images: string[]; locked: string[] };
 
 const backoffMs = (attempts: number) => Math.min(60 * 60_000, 30_000 * 2 ** attempts);
 
@@ -44,7 +50,8 @@ export function grounded(amountText: string, amount: number, source: string): bo
   return amount > 0 && [amount.toFixed(2), String(amount)].some((v) => haystack.includes(v));
 }
 
-export function toMailExtract(e: Extracted, mailDate: Date, source: string, attachmentsRead: string[]): MailExtract {
+export function toMailExtract(e: Extracted, mailDate: Date, source: string, attachmentsRead: string[],
+  extra: { fromImages?: boolean; lockedAttachments?: string[] } = {}): MailExtract {
   const rupees = e.currency === 'INR';
   const minor = !rupees && e.amount > 0 ? moneyMinor(e.amount, e.currency) : null;
   return {
@@ -63,6 +70,9 @@ export function toMailExtract(e: Extracted, mailDate: Date, source: string, atta
     itrSectionHint: e.itrSectionHint?.trim() || null,
     amountGrounded: e.amount > 0 && grounded(e.amountText, e.amount, source),
     attachmentsRead,
+    moneyMoved: e.moneyMoved && e.direction !== 'none',
+    fromImages: extra.fromImages ?? false,
+    lockedAttachments: extra.lockedAttachments ?? [],
   };
 }
 
@@ -81,6 +91,10 @@ export class MailPipeline {
     private readonly ai: MailAi,
     private readonly categories: () => Promise<{ id: string; label: string }[]>,
     private readonly dailyLimit: number,
+    /** Saved PDF passwords of the user (ITR Help settings), tried on locked attachments. */
+    private readonly passwords: (userId: string) => Promise<string[]> = async () => [],
+    /** Runs after an extraction: adds the payment to transactions and ITR bills. */
+    private readonly afterExtract?: (doc: MailMessage) => Promise<void>,
   ) {}
 
   private claimable(stage: MailMessage['stage']): Filter<MailMessage> {
@@ -197,15 +211,24 @@ export class MailPipeline {
     const [doc] = await this.claim(userId, 'classified', 1);
     if (!doc) return true;
     try {
-      const { text, attachmentsRead } = await this.sourceText(doc);
-      const extracted = await this.ai.extract(userId, { from: doc.from, subject: doc.subject, date: istDate(doc.date), text }, doc._id);
+      const { text, attachmentsRead, images, locked } = await this.sourceText(doc);
+      const input = { from: doc.from, subject: doc.subject, date: istDate(doc.date), text };
+      // Scanned bills: no attachment had a text layer, so the pages go to the vision model.
+      const fromImages = images.length > 0 && attachmentsRead.length === 0;
+      const extracted = fromImages
+        ? await this.ai.extractImages(userId, input, images, doc._id)
+        : await this.ai.extract(userId, input, doc._id);
       const now = new Date();
+      const extract = toMailExtract(extracted, doc.date, `${doc.subject}\n${text}`, attachmentsRead, { fromImages, lockedAttachments: locked });
       await this.c.messages.updateOne(
         { _id: doc._id, claimToken: doc.claimToken },
         {
           $set: {
-            extract: toMailExtract(extracted, doc.date, `${doc.subject}\n${text}`, attachmentsRead),
+            extract,
             extractedAt: now,
+            posting: null,
+            // Posted right below; the catch-up loop takes it only if that didn't finish.
+            postClaimUntil: new Date(now.getTime() + CLAIM_MS),
             stage: 'extracted',
             attempts: 0,
             error: null,
@@ -215,6 +238,7 @@ export class MailPipeline {
           },
         },
       );
+      await this.afterExtract?.({ ...doc, extract, extractedAt: now, stage: 'extracted', posting: null, claimToken: null });
     } catch (error) {
       logger.warn({ event: 'mail_extract_failed', userId, id: doc._id, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
       await this.fail([doc], error);
@@ -222,19 +246,36 @@ export class MailPipeline {
     return true;
   }
 
-  /** Body plus the text of up to three readable attachments, capped for the model. */
-  async sourceText(doc: MailMessage): Promise<{ text: string; attachmentsRead: string[] }> {
+  /**
+   * Body plus the text of up to three readable attachments, capped for the model.
+   * Locked PDFs are opened with the user's saved passwords; scanned PDFs and
+   * photos come back as page images for the vision model.
+   */
+  async sourceText(doc: MailMessage): Promise<SourceText> {
     let text = (await this.store.text(doc)).slice(0, EXTRACT_TEXT_CHARS);
     const attachmentsRead: string[] = [];
+    const images: string[] = [];
+    const locked: string[] = [];
     const readable = doc.attachments
       .filter((a) => a.status === 'stored' && a.storageKey && a.size <= MAX_ATTACHMENT_READ_BYTES && READABLE_ATTACHMENT.test(`${a.mimeType} ${a.filename}`))
+      .filter((a) => !/^image\//i.test(a.mimeType) || (a.size >= MIN_IMAGE_BYTES && !DECORATIVE_IMAGE.test(a.filename)))
       .slice(0, MAX_ATTACHMENTS_READ);
+    let passwords: string[] | undefined;
     for (const a of readable) {
       if (text.length >= EXTRACT_TEXT_CHARS) break;
       try {
         const bytes = await this.store.attachmentBytes(doc.userId, a.storageKey!);
-        const result = await extractDocumentText({ bytes, mimeType: a.mimeType, filename: a.filename, passwords: [] });
-        if (result.ok && result.text.trim()) {
+        let result = await extractDocumentText({ bytes, mimeType: a.mimeType, filename: a.filename, passwords: [] });
+        if (!result.ok && result.reason === 'needs_password') {
+          passwords ??= await this.passwords(doc.userId).catch(() => []);
+          if (passwords.length) result = await extractDocumentText({ bytes, mimeType: a.mimeType, filename: a.filename, passwords });
+          if (!result.ok && result.reason === 'needs_password') locked.push(a.filename);
+        }
+        if (!result.ok) continue;
+        // A scanned PDF can carry a little text (a header); its pages still go to vision.
+        if (result.images.length) {
+          images.push(...result.images.slice(0, Math.max(0, MAX_IMAGES - images.length)));
+        } else if (result.text.trim()) {
           text += `\n\nAttachment "${a.filename}":\n${result.text.slice(0, ATTACHMENT_TEXT_CHARS)}`;
           attachmentsRead.push(a.filename);
         }
@@ -242,6 +283,6 @@ export class MailPipeline {
         // An unreadable attachment doesn't stop the extraction.
       }
     }
-    return { text: text.slice(0, EXTRACT_TEXT_CHARS), attachmentsRead };
+    return { text: text.slice(0, EXTRACT_TEXT_CHARS), attachmentsRead, images, locked };
   }
 }

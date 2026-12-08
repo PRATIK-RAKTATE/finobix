@@ -50,6 +50,21 @@ export interface MailExtract {
   itrSectionHint: string | null;
   amountGrounded: boolean;
   attachmentsRead: string[];
+  /** False for a bill that is due, a quote or a notice. Missing on mail read before 8 Dec 2026. */
+  moneyMoved?: boolean;
+  /** Read from scanned pages or photos. */
+  fromImages?: boolean;
+  /** Locked PDFs none of the saved passwords opened. */
+  lockedAttachments?: string[];
+}
+
+/** What the mail added to the user's records. */
+export interface MailPosting {
+  transaction: 'created' | 'linked' | 'none';
+  transactionId: string | null;
+  billIds: string[];
+  note: string | null;
+  postedAt: string;
 }
 
 export interface MailAttachmentInfo {
@@ -83,6 +98,7 @@ export interface MailMessage {
   categoryId: string | null;
   confidence: number | null;
   extract: MailExtract | null;
+  posting: MailPosting | null;
   createdAt: string;
 }
 
@@ -102,6 +118,9 @@ export interface MailCounts {
   r2Bytes: number;
   attachmentBytes: number;
   attachments: number;
+  transactionsCreated: number;
+  transactionsLinked: number;
+  bills: number;
 }
 
 export interface MailboxStats extends MailCounts {
@@ -125,6 +144,7 @@ export interface BillMatch {
   score: number;
   amountMatch: 'exact' | 'close' | 'approximate' | 'none';
   dayOffset: number | null;
+  textMatch: boolean;
   reasons: string[];
   message: MailMessage;
 }

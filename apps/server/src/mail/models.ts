@@ -55,6 +55,24 @@ export type MailExtract = {
   amountGrounded: boolean;
   /** Attachments whose text was read for this extraction. */
   attachmentsRead: string[];
+  /** True when money actually moved (paid, charged, credited, refunded); false for a bill due, a quote or a notice. Missing on mail read before 8 Dec 2026. */
+  moneyMoved?: boolean;
+  /** Read from scanned pages or images by the vision model, so the amount could not be checked against text. */
+  fromImages: boolean;
+  /** Password-protected attachments that none of the saved PDF passwords opened. */
+  lockedAttachments: string[];
+};
+
+/** What happened when an extracted finance mail was added to the user's records. */
+export type MailPosting = {
+  /** created: a new transaction from this mail · linked: matched an SMS / email / manual one already there · none: not added. */
+  transaction: 'created' | 'linked' | 'none';
+  transactionId: string | null;
+  /** ITR bills made from this mail (its attachments, or its body). */
+  billIds: string[];
+  /** Why no transaction was added, in plain words. */
+  note: string | null;
+  postedAt: Date;
 };
 
 /** One Gmail message, stored whole. */
@@ -102,6 +120,9 @@ export type MailMessage = {
 
   extract: MailExtract | null;
   extractedAt: Date | null;
+  /** Set once the extract was turned into a transaction and ITR bills; null means still to do. */
+  posting?: MailPosting | null;
+  postClaimUntil?: Date | null;
 
   createdAt: Date;
   updatedAt: Date;
@@ -179,6 +200,9 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     messages.createIndex({ userId: 1, 'extract.amountPaise': 1, 'extract.txnDate': 1 }),
     messages.createIndex({ userId: 1, 'extract.foreignAmount.amountMinor': 1, 'extract.txnDate': 1 }),
     messages.createIndex({ userId: 1, 'extract.txnDate': 1 }),
+    // Extracted mail still to be added to transactions / ITR bills.
+    messages.createIndex({ stage: 1, posting: 1, postClaimUntil: 1 }, { partialFilterExpression: { stage: 'extracted' } }),
+    messages.createIndex({ userId: 1, 'posting.transactionId': 1 }, { partialFilterExpression: { 'posting.transactionId': { $type: 'string' } } }),
     messages.createIndex(
       {
         // The userId prefix keeps every text search inside one user's mail.

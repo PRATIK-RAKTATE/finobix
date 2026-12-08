@@ -8,6 +8,8 @@ import type { EmailAccount } from '../email/models.js';
 import type { GmailService } from '../email/services/gmail.service.js';
 import { AiSettingsService } from '../finance/ai-settings.service.js';
 import type { AiCallRecorder } from '../finance/extraction.service.js';
+import type { TransactionDoc } from '../finance/models.js';
+import type { TransactionsService } from '../finance/transactions.service.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, decodeCursor, encodeCursor, ok, parse } from '../shared/http.js';
@@ -16,6 +18,7 @@ import { BrainerMailAi, type MailAi } from './ai.service.js';
 import { MailFetchService } from './fetch.service.js';
 import { MAIL_TYPES, NON_FINANCE_TYPES, mailCollections, type MailCollections, type MailMessage } from './models.js';
 import { MAX_ATTEMPTS, MailPipeline } from './pipeline.service.js';
+import { MailPoster, storedMailBills, type MailBillSink, type StoredMailBills } from './post.service.js';
 import { MailSearch } from './search.service.js';
 import { MailStore } from './store.service.js';
 
@@ -30,6 +33,9 @@ export interface MailModule {
   fetch: MailFetchService;
   pipeline: MailPipeline;
   search: MailSearch;
+  poster: MailPoster;
+  /** For ITR statement matching: the stored mail that is the bill behind a statement row. */
+  storedBills: StoredMailBills;
   collections: MailCollections;
   startWorkers(): void;
   close(): Promise<void>;
@@ -95,6 +101,9 @@ function messageToApi(m: MailMessage) {
     categoryId: m.categoryId,
     confidence: m.confidence,
     extract: m.extract,
+    posting: m.posting
+      ? { transaction: m.posting.transaction, transactionId: m.posting.transactionId, billIds: m.posting.billIds, note: m.posting.note, postedAt: m.posting.postedAt.toISOString() }
+      : null,
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -114,6 +123,13 @@ export async function createMailModule(options: {
   dailyLimit: number;
   /** Override the AI (tests). */
   ai?: MailAi;
+  /** Where extracted payments go. Without them the mail is only summarized and searchable. */
+  transactions?: TransactionsService;
+  transactionDocs?: Collection<TransactionDoc>;
+  /** ITR Help, when on: bills, receipts and tax documents become bill candidates. */
+  bills?: MailBillSink;
+  /** Saved PDF passwords (ITR Help settings) for locked attachments. */
+  passwords?: (userId: string) => Promise<string[]>;
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
   const store = new MailStore(c, options.blobs, options.gmail);
@@ -121,8 +137,13 @@ export async function createMailModule(options: {
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
   const ai = options.ai ?? new BrainerMailAi(options.brainer, options.recordAiCall, options.rate);
-  const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit);
+  const poster = new MailPoster(c, store, options.accounts, {
+    transactions: options.transactions, transactionDocs: options.transactionDocs, bills: () => options.bills,
+  });
+  const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, options.passwords,
+    async (doc) => { await poster.post(doc); });
   const search = new MailSearch(c);
+  const storedBills = storedMailBills(search, poster);
 
   const router = express.Router();
   router.use(options.requireUser);
@@ -141,6 +162,7 @@ export async function createMailModule(options: {
       c.messages.aggregate<{
         _id: { accountId: string; stage: string; failed: boolean; finance: boolean | null };
         n: number; mongoBytes: number; r2Bytes: number; attachmentBytes: number; attachments: number;
+        transactionsCreated: number; transactionsLinked: number; bills: number;
       }>([
         { $match: { userId: uid } },
         {
@@ -156,6 +178,9 @@ export async function createMailModule(options: {
             r2Bytes: { $sum: { $add: [{ $cond: [{ $eq: ['$textRef', null] }, 0, '$textBytes'] }, { $cond: [{ $eq: ['$htmlRef', null] }, 0, '$htmlBytes'] }] } },
             attachmentBytes: { $sum: { $sum: { $map: { input: '$attachments', as: 'a', in: { $cond: [{ $eq: ['$$a.status', 'stored'] }, '$$a.size', 0] } } } } },
             attachments: { $sum: { $size: '$attachments' } },
+            transactionsCreated: { $sum: { $cond: [{ $eq: ['$posting.transaction', 'created'] }, 1, 0] } },
+            transactionsLinked: { $sum: { $cond: [{ $eq: ['$posting.transaction', 'linked'] }, 1, 0] } },
+            bills: { $sum: { $size: { $ifNull: ['$posting.billIds', []] } } },
           },
         },
       ]).toArray(),
@@ -165,7 +190,10 @@ export async function createMailModule(options: {
         { $sort: { n: -1 } },
       ]).toArray(),
     ]);
-    const empty = () => ({ stored: 0, waitingForAi: 0, classified: 0, finance: 0, extracted: 0, aiFailed: 0, mongoBytes: 0, r2Bytes: 0, attachmentBytes: 0, attachments: 0 });
+    const empty = () => ({
+      stored: 0, waitingForAi: 0, classified: 0, finance: 0, extracted: 0, aiFailed: 0, mongoBytes: 0, r2Bytes: 0, attachmentBytes: 0, attachments: 0,
+      transactionsCreated: 0, transactionsLinked: 0, bills: 0,
+    });
     const per = new Map<string, ReturnType<typeof empty>>();
     for (const r of rows) {
       const t = per.get(r._id.accountId) ?? empty();
@@ -179,6 +207,9 @@ export async function createMailModule(options: {
       t.r2Bytes += r.r2Bytes;
       t.attachmentBytes += r.attachmentBytes;
       t.attachments += r.attachments;
+      t.transactionsCreated += r.transactionsCreated;
+      t.transactionsLinked += r.transactionsLinked;
+      t.bills += r.bills;
       per.set(r._id.accountId, t);
     }
     const stateBy = new Map(states.map((s) => [s._id, s]));
@@ -265,6 +296,15 @@ export async function createMailModule(options: {
     const set: Partial<MailMessage> = { updatedAt: new Date(), ...(body.type ? { mailType: body.type } : {}), ...(body.isFinance !== undefined ? { isFinance } : {}) };
     // Marked as finance but never read for its payment: extract it next.
     if (isFinance && !m.extract && m.stage !== 'stored') Object.assign(set, { stage: 'classified', attempts: 0, error: null, claimUntil: null });
+    if (body.isFinance === false) {
+      // Not financial after all: remove what it added (unless already confirmed) and don't add it again.
+      if (m.posting) await poster.undo(m);
+      set.posting = { transaction: 'none', transactionId: null, billIds: [], note: 'You marked this email as not financial.', postedAt: new Date() };
+    } else if (isFinance && m.stage === 'extracted' && (body.type || body.isFinance) && m.posting?.transaction !== 'created') {
+      // Re-check whether it is a payment or a bill with the corrected type.
+      set.posting = null;
+      set.postClaimUntil = null;
+    }
     await c.messages.updateOne({ _id: m._id, userId: m.userId }, { $set: set });
     ok(res, messageToApi({ ...m, ...set } as MailMessage));
   });
@@ -294,7 +334,7 @@ export async function createMailModule(options: {
       daysAfter: q.daysAfter,
       limit: q.limit,
     });
-    ok(res, found.map((f) => ({ score: f.score, amountMatch: f.amountMatch, dayOffset: f.dayOffset, reasons: f.reasons, message: messageToApi(f.message) })));
+    ok(res, found.map((f) => ({ score: f.score, amountMatch: f.amountMatch, dayOffset: f.dayOffset, textMatch: f.textMatch, reasons: f.reasons, message: messageToApi(f.message) })));
   });
 
   const purgeFilter = (uid: string, accountId?: string, types?: readonly string[]): Filter<MailMessage> => ({
@@ -387,6 +427,8 @@ export async function createMailModule(options: {
     fetch,
     pipeline,
     search,
+    poster,
+    storedBills,
     collections: c,
     startWorkers() {
       if (timer) return;
@@ -396,7 +438,12 @@ export async function createMailModule(options: {
       tick();
       timer = setInterval(tick, FETCH_INTERVAL_MS);
       timer.unref();
-      loops.push(loop('classify', () => pipeline.classifyOnce()), loop('extract', () => pipeline.extractOnce()));
+      loops.push(
+        loop('classify', () => pipeline.classifyOnce()),
+        loop('extract', () => pipeline.extractOnce()),
+        // Catches up mail extracted before posting existed, and posts that failed (retried after 10 minutes).
+        loop('post', () => poster.postOnce()),
+      );
     },
     async close() {
       if (timer) clearInterval(timer);

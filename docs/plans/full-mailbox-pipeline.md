@@ -1,6 +1,6 @@
 # Plan: store every email, summarize and process it, find bills for statement rows
 
-Status: **phases 1, 2 and 5 built, 3 and 4 partly built (8 Dec 2026), behind `MAIL_PIPELINE_ENABLED`.** See `progress.md` for what is done and what is left. Code: `apps/server/src/mail/`, web `components/mail/FullMailbox.tsx`. Owner: Claude Code (server, packages, docs). UI: Antigravity, except `MailsPage`.
+Status: **all five phases built (8 Dec 2026), behind `MAIL_PIPELINE_ENABLED`.** Extracted payments become transactions or link to existing ones, bills go to ITR Help, statement rows find their bill in stored mail, locked PDFs use the saved passwords and scans go to vision. See `progress.md` for what is done and what is left. Code: `apps/server/src/mail/`, web `components/mail/FullMailbox.tsx`. Owner: Claude Code (server, packages, docs). UI: Antigravity, except `MailsPage`.
 
 This replaces decision D1 in [`email-itr-integration.md`](email-itr-integration.md) ("all ITR-relevant mail, not the whole inbox"). The reason: today's filter (bank senders plus subject words) misses finance mail. On 8 Dec 2026 the owner's mailbox gave 48 captured emails, none from a bank domain.
 

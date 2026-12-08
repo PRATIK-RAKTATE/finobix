@@ -111,7 +111,7 @@ export function isRetryable(error: unknown): boolean {
   return false;
 }
 
-function firstJsonObject(text: string | null): unknown {
+export function firstJsonObject(text: string | null): unknown {
   if (!text) return undefined;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -129,7 +129,7 @@ function known(e: Extracted, ids: string[]): Extracted {
 }
 
 /** Copy of the messages safe to store: image data URLs become a short placeholder. */
-function redactImages(input: unknown): unknown {
+export function redactImages(input: unknown): unknown {
   return JSON.parse(
     JSON.stringify(input, (_k, v) =>
       typeof v === 'string' && v.startsWith('data:') && v.includes(';base64,')

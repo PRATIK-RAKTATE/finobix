@@ -1466,6 +1466,463 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /mail/stats:
+    get:
+      tags: &id002
+      - Mail
+      operationId: getMailStats
+      summary: Download, AI and storage progress of the full-mailbox store, per mailbox
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/MailStats'
+        '401': &id001
+          $ref: '#/components/responses/Problem'
+        default: *id001
+  /mail/messages:
+    get:
+      tags: *id002
+      operationId: listMailMessages
+      summary: List stored email, newest first
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+      - name: accountId
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: type
+        in: query
+        schema:
+          type: string
+          enum: &id004
+          - bank_alert
+          - card_alert
+          - bill
+          - receipt
+          - invoice
+          - statement
+          - tax_doc
+          - insurance
+          - investment
+          - salary
+          - refund
+          - subscription
+          - otp_security
+          - personal
+          - work
+          - newsletter
+          - promotion
+          - social
+          - other
+      - name: finance
+        in: query
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+      - name: stage
+        in: query
+        schema:
+          type: string
+          enum:
+          - stored
+          - classified
+          - extracted
+          - done
+          - failed
+      - name: q
+        in: query
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 200
+        description: Full-text search over subject, sender, summary and payment fields
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MailMessage'
+                  meta:
+                    type: object
+                    required:
+                    - pagination
+                    properties:
+                      pagination:
+                        $ref: '#/components/schemas/Pagination'
+        '401': *id001
+        '422': *id001
+        default: *id001
+  /mail/messages/{id}:
+    get:
+      tags: *id002
+      operationId: getMailMessage
+      summary: Read one stored email with its plain-text body
+      parameters:
+      - &id003
+        $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/MailMessageDetail'
+        '401': *id001
+        '404': *id001
+        default: *id001
+    patch:
+      tags: *id002
+      operationId: correctMailMessage
+      summary: Correct finance / type. Marking it not financial removes the unconfirmed transaction and bills it added.
+      parameters:
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                isFinance:
+                  type: boolean
+                type:
+                  type: string
+                  enum: *id004
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/MailMessage'
+        '401': *id001
+        '404': *id001
+        '422': *id001
+        default: *id001
+    delete:
+      tags: *id002
+      operationId: deleteMailMessage
+      summary: Delete an email from Finobix (MongoDB and R2); it is never downloaded again. Gmail is not changed.
+      parameters:
+      - *id003
+      responses:
+        '204':
+          description: Deleted
+        '401': *id001
+        '404': *id001
+        default: *id001
+  /mail/messages/{id}/html:
+    get:
+      tags: *id002
+      operationId: getMailMessageHtml
+      summary: Sanitized HTML body, served with a sandbox CSP for an iframe
+      parameters:
+      - *id003
+      responses:
+        '200':
+          description: HTML
+          content:
+            text/html:
+              schema:
+                type: string
+        '401': *id001
+        '404': *id001
+        default: *id001
+  /mail/messages/{id}/attachments/{attId}:
+    get:
+      tags: *id002
+      operationId: getMailAttachment
+      summary: Download a stored attachment
+      parameters:
+      - *id003
+      - name: attId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        '401': *id001
+        '404': *id001
+        default: *id001
+  /mail/messages/{id}/reprocess:
+    post:
+      tags: *id002
+      operationId: reprocessMailMessage
+      summary: Run the AI summary or the payment extraction again (e.g. after saving a PDF password)
+      parameters:
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - stage
+              properties:
+                stage:
+                  type: string
+                  enum:
+                  - classify
+                  - extract
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/MailMessage'
+        '401': *id001
+        '404': *id001
+        '422': *id001
+        default: *id001
+  /mail/search:
+    get:
+      tags: *id002
+      operationId: searchMailBills
+      summary: Find the bill behind a statement line by amount (±0.5% or ₹1), date window and narration text
+      parameters:
+      - name: amount
+        in: query
+        schema:
+          type: number
+          exclusiveMinimum: 0
+        description: Rupees, as on the statement
+      - name: date
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 300
+        description: Narration, merchant or reference
+      - name: daysBefore
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 120
+          default: 7
+      - name: daysAfter
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 120
+          default: 3
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MailBillMatch'
+        '401': *id001
+        '422': *id001
+        default: *id001
+  /mail/purge/preview:
+    get:
+      tags: *id002
+      operationId: previewMailPurge
+      summary: What deleting non-financial mail would remove, by type
+      parameters:
+      - name: accountId
+        in: query
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - types
+                    - total
+                    properties:
+                      total:
+                        type: integer
+                      types:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                          - type
+                          - count
+                          - bytes
+                          properties:
+                            type:
+                              type: string
+                            count:
+                              type: integer
+                            bytes:
+                              type: integer
+        '401': *id001
+        '422': *id001
+        default: *id001
+  /mail/purge:
+    post:
+      tags: *id002
+      operationId: purgeMail
+      summary: Delete non-financial mail from MongoDB and R2 (up to 2000 per call; call again while remaining > 0)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - confirm
+              properties:
+                accountId:
+                  type: string
+                  format: uuid
+                types:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                    enum:
+                    - otp_security
+                    - personal
+                    - work
+                    - newsletter
+                    - promotion
+                    - social
+                    - other
+                confirm:
+                  const: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - purged
+                    - remaining
+                    properties:
+                      purged:
+                        type: integer
+                      remaining:
+                        type: integer
+        '401': *id001
+        '422': *id001
+        default: *id001
+  /mail/accounts/{id}/sync:
+    post:
+      tags: *id002
+      operationId: syncMailAccount
+      summary: Start downloading a mailbox now
+      parameters:
+      - *id003
+      responses:
+        '202':
+          description: Started
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - started
+                    properties:
+                      started:
+                        const: true
+        '401': *id001
+        '404': *id001
+        '409': *id001
+        default: *id001
 components:
   securitySchemes:
     bearerAuth:
@@ -2827,3 +3284,465 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/EmailAccount"
+    MailCounts:
+      type: object
+      required:
+      - stored
+      - waitingForAi
+      - classified
+      - finance
+      - extracted
+      - aiFailed
+      - mongoBytes
+      - r2Bytes
+      - attachmentBytes
+      - attachments
+      - transactionsCreated
+      - transactionsLinked
+      - bills
+      properties:
+        stored:
+          type: integer
+        waitingForAi:
+          type: integer
+        classified:
+          type: integer
+        finance:
+          type: integer
+        extracted:
+          type: integer
+        aiFailed:
+          type: integer
+        mongoBytes:
+          type: integer
+        r2Bytes:
+          type: integer
+        attachmentBytes:
+          type: integer
+        attachments:
+          type: integer
+        transactionsCreated:
+          type: integer
+        transactionsLinked:
+          type: integer
+        bills:
+          type: integer
+    MailboxStats:
+      allOf:
+      - $ref: '#/components/schemas/MailCounts'
+      - type: object
+        required:
+        - accountId
+        - email
+        - running
+        - listing
+        - live
+        - failedDownloads
+        - lastRunAt
+        - lastError
+        properties:
+          accountId:
+            type: string
+          email:
+            type: string
+          running:
+            type: boolean
+          live:
+            type: boolean
+            description: Following new mail through Gmail history
+          listing:
+            type:
+            - object
+            - 'null'
+            required:
+            - done
+            - listed
+            - estimatedTotal
+            - startedAt
+            - finishedAt
+            properties:
+              done:
+                type: boolean
+              listed:
+                type: integer
+              estimatedTotal:
+                type:
+                - integer
+                - 'null'
+              startedAt:
+                type: string
+                format: date-time
+              finishedAt:
+                type:
+                - string
+                - 'null'
+                format: date-time
+          failedDownloads:
+            type: integer
+          lastRunAt:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          lastError:
+            type:
+            - string
+            - 'null'
+    MailStats:
+      type: object
+      required:
+      - mailboxes
+      - totals
+      - types
+      properties:
+        mailboxes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailboxStats'
+        totals:
+          allOf:
+          - $ref: '#/components/schemas/MailCounts'
+          - type: object
+            required:
+            - failedDownloads
+            properties:
+              failedDownloads:
+                type: integer
+        types:
+          type: array
+          items:
+            type: object
+            required:
+            - type
+            - count
+            - finance
+            properties:
+              type:
+                type:
+                - string
+                - 'null'
+              count:
+                type: integer
+              finance:
+                type: integer
+    MailExtract:
+      type: object
+      description: Payment read from a finance email and its attachments. Rupees are integer paise; foreign money stays in its own currency.
+      required:
+      - title
+      - direction
+      - amountPaise
+      - foreignAmount
+      - txnDate
+      - merchant
+      - invoiceNo
+      - reference
+      - accountLast4
+      - upiVpa
+      - gstPaise
+      - summary
+      - itrSectionHint
+      - amountGrounded
+      - attachmentsRead
+      properties:
+        title:
+          type: string
+        direction:
+          type: string
+          enum:
+          - debit
+          - credit
+          - none
+        amountPaise:
+          type:
+          - integer
+          - 'null'
+        foreignAmount:
+          oneOf:
+          - type: object
+            required:
+            - currency
+            - amountMinor
+            - decimals
+            properties:
+              currency:
+                type: string
+              amountMinor:
+                type: integer
+              decimals:
+                type: integer
+          - type: 'null'
+        txnDate:
+          type: string
+          format: date
+        merchant:
+          type:
+          - string
+          - 'null'
+        invoiceNo:
+          type:
+          - string
+          - 'null'
+        reference:
+          type:
+          - string
+          - 'null'
+        accountLast4:
+          type:
+          - string
+          - 'null'
+        upiVpa:
+          type:
+          - string
+          - 'null'
+        gstPaise:
+          type:
+          - integer
+          - 'null'
+        summary:
+          type: string
+        itrSectionHint:
+          type:
+          - string
+          - 'null'
+        amountGrounded:
+          type: boolean
+          description: The amount as written appears in the email or its attachments
+        attachmentsRead:
+          type: array
+          items:
+            type: string
+        moneyMoved:
+          type: boolean
+        fromImages:
+          type: boolean
+          description: Read from scanned pages or photos
+        lockedAttachments:
+          type: array
+          items:
+            type: string
+          description: Locked PDFs that none of the saved passwords opened
+    MailPosting:
+      type: object
+      description: What the email added to the user records
+      required:
+      - transaction
+      - transactionId
+      - billIds
+      - note
+      - postedAt
+      properties:
+        transaction:
+          type: string
+          enum:
+          - created
+          - linked
+          - none
+          description: 'created: new transaction (needs review) · linked: matched one already there · none: not a payment'
+        transactionId:
+          type:
+          - string
+          - 'null'
+        billIds:
+          type: array
+          items:
+            type: string
+          description: ITR bills made from it
+        note:
+          type:
+          - string
+          - 'null'
+        postedAt:
+          type: string
+          format: date-time
+    MailMessage:
+      type: object
+      required:
+      - id
+      - accountId
+      - gmailId
+      - from
+      - fromEmail
+      - subject
+      - snippet
+      - date
+      - labelIds
+      - textBytes
+      - htmlBytes
+      - bodyInR2
+      - attachments
+      - deletedInGmail
+      - stage
+      - error
+      - summary
+      - isFinance
+      - type
+      - categoryId
+      - confidence
+      - extract
+      - posting
+      - createdAt
+      properties:
+        id:
+          type: string
+        accountId:
+          type: string
+        gmailId:
+          type: string
+        threadId:
+          type: string
+        from:
+          type: string
+        fromEmail:
+          type: string
+        subject:
+          type: string
+        snippet:
+          type: string
+        date:
+          type: string
+          format: date-time
+        labelIds:
+          type: array
+          items:
+            type: string
+        textBytes:
+          type: integer
+        htmlBytes:
+          type: integer
+        bodyInR2:
+          type: boolean
+        attachments:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - filename
+            - mimeType
+            - size
+            - status
+            properties:
+              id:
+                type: string
+              filename:
+                type: string
+              mimeType:
+                type: string
+              size:
+                type: integer
+              status:
+                type: string
+                enum:
+                - stored
+                - too_large
+                - failed
+        deletedInGmail:
+          type: boolean
+        stage:
+          type: string
+          enum:
+          - stored
+          - classified
+          - extracted
+          - done
+          - failed
+        error:
+          type:
+          - string
+          - 'null'
+        summary:
+          type:
+          - string
+          - 'null'
+        isFinance:
+          type:
+          - boolean
+          - 'null'
+        type:
+          oneOf:
+          - type: string
+            enum:
+            - bank_alert
+            - card_alert
+            - bill
+            - receipt
+            - invoice
+            - statement
+            - tax_doc
+            - insurance
+            - investment
+            - salary
+            - refund
+            - subscription
+            - otp_security
+            - personal
+            - work
+            - newsletter
+            - promotion
+            - social
+            - other
+          - type: 'null'
+        categoryId:
+          type:
+          - string
+          - 'null'
+        confidence:
+          type:
+          - number
+          - 'null'
+        extract:
+          oneOf:
+          - $ref: '#/components/schemas/MailExtract'
+          - type: 'null'
+        posting:
+          oneOf:
+          - $ref: '#/components/schemas/MailPosting'
+          - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+    MailMessageDetail:
+      allOf:
+      - $ref: '#/components/schemas/MailMessage'
+      - type: object
+        required:
+        - text
+        - hasHtml
+        properties:
+          text:
+            type: string
+          hasHtml:
+            type: boolean
+    MailBillMatch:
+      type: object
+      required:
+      - score
+      - amountMatch
+      - dayOffset
+      - textMatch
+      - reasons
+      - message
+      properties:
+        score:
+          type: number
+        amountMatch:
+          type: string
+          enum:
+          - exact
+          - close
+          - approximate
+          - none
+        dayOffset:
+          type:
+          - integer
+          - 'null'
+          description: Statement date minus bill date, in days
+        textMatch:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+        message:
+          $ref: '#/components/schemas/MailMessage'

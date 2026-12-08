@@ -63,6 +63,11 @@ export class ItrWork {
     }
   }
 
+  /** Queues the user for the worker (used when another module adds bill candidates). */
+  async wake(userId: string) {
+    await this.ensure(userId);
+  }
+
   private async ensure(userId: string) {
     await this.c.work.updateOne({ userId }, {
       $setOnInsert: { _id: userId, userId, lastWorkedAt: 0 },

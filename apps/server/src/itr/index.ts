@@ -18,6 +18,8 @@ import { documentDto, DocumentsService } from './services/documents.service.js';
 import { InvoiceSearchService } from './services/invoice-search.service.js';
 import { StatementCorroboration } from './services/statement-corroboration.js';
 import { MatchService } from './services/match.service.js';
+import { MailBills } from './services/mail-bills.js';
+import type { StoredMailBills } from '../mail/post.service.js';
 import { rowDto, statementDto, StatementsService } from './services/statements.service.js';
 import { ItrWork } from './work.js';
 
@@ -33,6 +35,8 @@ export async function createItrModule(options: {
   requireUser: RequestHandler;
   recordAiCall: AiCallRecorder;
   transactions: TransactionsService;
+  /** Filled in once the full-mailbox store exists (it is created after this module). */
+  storedMail?: { current?: StoredMailBills };
 }) {
   const c = await itrCollections(options.db);
   const calls = options.db.collection<AiCallDoc>('ai_calls');
@@ -48,11 +52,14 @@ export async function createItrModule(options: {
     { partialFilterExpression: { itrForward: true } });
   const matches = new MatchService(c, finance, bills, ai);
   const corroboration = new StatementCorroboration(c, finance);
+  let wake: (userId: string) => Promise<void> = async () => undefined;
+  const mailBills = new MailBills(c, options.blobs, (userId) => wake(userId));
   const invoices = new InvoiceSearchService(c, options.email, bills, options.rate, finance,
-    options.db.collection<RawMessageDoc>('raw_messages'), options.blobs);
+    options.db.collection<RawMessageDoc>('raw_messages'), options.blobs, options.storedMail, mailBills);
   const work = new ItrWork(c, options.email, bills, statements, async userId => (await users.countDocuments({ _id: userId, deletingAt: { $exists: false } }, { limit: 1 })) > 0,
     (userId, fy, signal) => matches.reconcile(userId, fy, signal), documents, corroboration, invoices,
     { captures, blobs: options.receiptBlobs ?? options.blobs, transactions: finance });
+  wake = (userId) => work.wake(userId);
 
   const userData: UserDataProvider = {
     async export(userId) {
@@ -79,6 +86,10 @@ export async function createItrModule(options: {
     router: createItrRouter({ ...options, c, calls, work, bills, statements, matches, crypto, documents, invoices, corroboration }),
     userData,
     work,
+    /** Turns finance mail from the full-mailbox store into bill candidates. */
+    mailBills,
+    /** The user's saved PDF passwords, for locked mail attachments. */
+    pdfPasswords: (userId: string) => bills.passwords(userId),
     async transactionBill(userId: string, transactionId: string) {
       const detail = await matches.detail(userId, 'finance', transactionId);
       const captured = await c.bills.find({ userId, transactionId, origin: 'capture', status: { $ne: 'rejected' } }).toArray();

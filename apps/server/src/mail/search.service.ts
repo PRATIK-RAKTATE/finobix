@@ -22,6 +22,8 @@ export type BillCandidate = {
   /** exact / close: rupee amount matches · approximate: a foreign-currency bill near the date with matching text. */
   amountMatch: 'exact' | 'close' | 'approximate' | 'none';
   dayOffset: number | null;
+  /** The merchant / reference text of the row was found in the mail. */
+  textMatch: boolean;
   reasons: string[];
 };
 
@@ -121,7 +123,7 @@ export class MailSearch {
         reasons.push('Merchant or reference text matches');
       }
       if (q.amountPaise !== undefined && amountMatch === 'none' && t === undefined) continue;
-      candidates.push({ message: m, score: Math.round(score * 1000) / 1000, amountMatch, dayOffset, reasons });
+      candidates.push({ message: m, score: Math.round(score * 1000) / 1000, amountMatch, dayOffset, textMatch: t !== undefined, reasons });
     }
     return candidates.sort((a, b) => b.score - a.score).slice(0, limit);
   }

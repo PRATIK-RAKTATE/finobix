@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { MongoClient, type Db } from 'mongodb';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { createApp, type FinobixApp } from '../src/app.js';
 import { BrainerError, createBrainer } from '../src/brainer/index.js';
@@ -19,6 +21,13 @@ import { grounded, MailPipeline, toMailExtract } from '../src/mail/pipeline.serv
 import { MailSearch, narrationTerms } from '../src/mail/search.service.js';
 import { MailStore } from '../src/mail/store.service.js';
 import { createBlobStore, type BlobStore } from '../src/shared/blob-store.js';
+import { financeCollections, type TransactionDoc } from '../src/finance/models.js';
+import { TransactionsService, type NewTransaction } from '../src/finance/transactions.service.js';
+import { itrCollections, type Statement, type StatementRow } from '../src/itr/models.js';
+import { InvoiceSearchService } from '../src/itr/services/invoice-search.service.js';
+import { MailBills, mailMessageId } from '../src/itr/services/mail-bills.js';
+import { MailPoster, storedMailBills, transactionSkipReason } from '../src/mail/post.service.js';
+import { buildPdf } from './itr/pdf.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase, type Database } from '../src/shared/db.js';
 
@@ -49,7 +58,7 @@ test('bank narrations become search words without UPI noise', () => {
 test('an extraction keeps rupees in paise and foreign money in its own currency', () => {
   const base: Extracted = {
     title: 'Invoice', direction: 'debit', amount: 30, currency: 'USD', amountText: '30.00', txnDate: '2026-12-04', merchant: 'OpenRouter',
-    invoiceNo: 'INV-1', reference: null, accountLast4: null, upiVpa: null, gstAmount: null, summary: 'Credits', itrSectionHint: null,
+    invoiceNo: 'INV-1', reference: null, accountLast4: null, upiVpa: null, gstAmount: null, summary: 'Credits', itrSectionHint: null, moneyMoved: true,
   };
   const usd = toMailExtract(base, new Date(), 'Total $30.00', []);
   assert.equal(usd.amountPaise, null);
@@ -126,6 +135,8 @@ class FakeGmail {
 class FakeAi implements MailAi {
   classifyCalls: ClassifyInput[][] = [];
   extractCalls = 0;
+  imageCalls: string[][] = [];
+  texts: string[] = [];
   failNext: Error | null = null;
   async classify(_u: string, items: ClassifyInput[]) {
     this.classifyCalls.push(items);
@@ -135,19 +146,26 @@ class FakeAi implements MailAi {
       throw e;
     }
     return items.map((it) => {
-      const finance = /invoice|receipt|debited/i.test(it.subject + it.text);
+      const finance = /invoice|receipt|debited|bill/i.test(it.subject + it.text);
       const unsure = /maybe/i.test(it.subject);
-      return { i: it.i, summary: `About ${it.subject}`, isFinance: finance, type: finance ? 'invoice' as const : 'newsletter' as const, categoryId: finance ? 'shopping' : 'nope', confidence: unsure ? 0.3 : 0.9 };
+      const type = /debited/i.test(it.subject) ? 'bank_alert' as const : /statement/i.test(it.subject) ? 'statement' as const : finance ? 'invoice' as const : 'newsletter' as const;
+      return { i: it.i, summary: `About ${it.subject}`, isFinance: finance, type, categoryId: finance ? 'shopping' : 'nope', confidence: unsure ? 0.3 : 0.9 };
     });
   }
   async extract(_u: string, input: { subject: string; text: string }): Promise<Extracted> {
     this.extractCalls++;
-    const amount = Number(/Total ₹([\d,.]+)/.exec(input.text)?.[1].replace(/,/g, '') ?? 0);
+    this.texts.push(input.text);
+    const amount = Number(/Total (?:₹|Rs )([\d,.]+)/.exec(input.text)?.[1].replace(/,/g, '') ?? 0);
     return {
       title: input.subject, direction: 'debit', amount, currency: 'INR', amountText: amount ? amount.toFixed(2) : '', txnDate: null,
-      merchant: /from (\w+)/.exec(input.text)?.[1] ?? null, invoiceNo: /INV-\d+/.exec(input.text)?.[0] ?? null, reference: null,
-      accountLast4: null, upiVpa: null, gstAmount: null, summary: `Paid ${amount}`, itrSectionHint: null,
+      merchant: /from (\w+)/.exec(input.text)?.[1] ?? null, invoiceNo: /INV-\d+/.exec(input.text)?.[0] ?? null,
+      reference: /UTR (\w+)/.exec(input.text)?.[1] ?? null,
+      accountLast4: null, upiVpa: null, gstAmount: null, summary: `Paid ${amount}`, itrSectionHint: null, moneyMoved: !/due/i.test(input.subject),
     };
+  }
+  async extractImages(u: string, input: { from: string; subject: string; date: string; text: string }, images: string[]): Promise<Extracted> {
+    this.imageCalls.push(images);
+    return { ...(await this.extract(u, { ...input, text: 'Total ₹499.00' })), amountText: '' };
   }
 }
 
@@ -315,6 +333,127 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal((await search.findBills('u1', { amountPaise: 255019, date: '2026-12-05' })).length, 0, "another user's bills are never found");
   });
 
+  test('finance mail becomes a transaction or links to the one already there; bills, locked PDFs and scans go to ITR Help', async () => {
+    const acc = await account('u5');
+    const transactions = new TransactionsService(await financeCollections(db));
+    const txns = db.collection<TransactionDoc>('transactions');
+    const itr = await itrCollections(db);
+    const woke: string[] = [];
+    const mailBills = new MailBills(itr, blobs, async (u) => { woke.push(u); });
+    const at = Date.parse('2026-12-04T10:00:00+05:30');
+    const tx = (over: Partial<NewTransaction>): NewTransaction => ({
+      source: 'sms', sourceRef: 'dev:1', direction: 'debit', amountPaise: 200000, currency: 'INR', occurredAt: new Date(at - DAY), institution: 'HDFC',
+      accountKind: 'bank', accountLast4: '1234', channel: 'upi', counterparty: null, reference: null, balancePaise: null, categoryId: 'uncategorized',
+      categorySource: 'rule', status: 'confirmed', note: null, ...over,
+    });
+    // An SMS reported the ₹2,000 debit a day before its receipt mail; the old Gmail sync already read the alert mail.
+    const sms = await transactions.insert('u5', tx({}), { checkDuplicates: false });
+    const old = await transactions.insert('u5', tx({ source: 'email', sourceRef: `${acc._id}:alert`, amountPaise: 75000, occurredAt: new Date(at) }), { checkDuplicates: false });
+    const receiptPdf = buildPdf('BT /F1 10 Tf 10 250 Td (Receipt Total Rs 2,000.00 paid by UPI to Shop for household items) Tj ET');
+    const lockedPdf = buildPdf('BT /F1 10 Tf 10 250 Td (Total Rs 3,100.00 health premium invoice INV-5 paid to Insurer) Tj ET', 'secret1');
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20_000, 7)]);
+    const gmail = new FakeGmail([
+      { id: 'rcpt', date: at, subject: 'Payment receipt', text: 'Receipt from Shop. Total ₹2,000.00', attachments: [{ name: 'receipt.pdf', mime: 'application/pdf', bytes: receiptPdf }] },
+      { id: 'new', date: at, subject: 'Your invoice', text: 'Invoice from Cloud. Total ₹1,180.00' },
+      { id: 'alert', date: at, subject: 'Account debited', text: 'Rs 750 debited. Total ₹750.00' },
+      { id: 'due', date: at, subject: 'Your bill is due', text: 'Bill from Power. Total ₹900.00' },
+      { id: 'locked', date: at, subject: 'Policy invoice', text: 'See the attached invoice.', attachments: [{ name: 'policy.pdf', mime: 'application/pdf', bytes: lockedPdf }] },
+      { id: 'scan', date: at, subject: 'Receipt scan', text: 'Receipt attached', attachments: [{ name: 'scan.jpg', mime: 'image/jpeg', bytes: jpeg }, { name: 'logo.png', mime: 'image/png', bytes: Buffer.alloc(500) }] },
+    ]);
+    const store = new MailStore(c, blobs, gmail);
+    await new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id);
+    await c.messages.updateMany({ userId: { $ne: 'u5' }, stage: { $in: ['stored', 'classified'] } }, { $set: { stage: 'done' } });
+    const poster = new MailPoster(c, store, accounts(), { transactions, transactionDocs: txns, bills: () => mailBills });
+    const ai = new FakeAi();
+    const categories = async () => [{ id: 'shopping', label: 'Shopping' }, { id: 'uncategorized', label: 'Other' }];
+    const pipeline = new MailPipeline(c, store, ai, categories, 1000, async () => ['secret1'], async (doc) => { await poster.post(doc); });
+    while (await pipeline.classifyOnce()) { /* drain */ }
+    while (await pipeline.extractOnce()) { /* drain */ }
+    const get = async (id: string) => (await c.messages.findOne({ userId: 'u5', gmailId: id }))!;
+
+    const rcpt = await get('rcpt');
+    assert.equal(rcpt.posting?.transaction, 'linked', 'the receipt joins the SMS debit');
+    assert.equal(rcpt.posting?.transactionId, sms.doc._id);
+    assert.equal((await get('alert')).posting?.transactionId, old.doc._id, 'the alert the old sync read is not added twice');
+    const created = await get('new');
+    assert.equal(created.posting?.transaction, 'created');
+    const newTxn = (await txns.findOne({ _id: created.posting!.transactionId! }))!;
+    assert.equal(newTxn.amountPaise, 118000);
+    assert.equal(newTxn.status, 'needs_review');
+    assert.equal(newTxn.source, 'email');
+    assert.equal(newTxn.sourceRef, `${acc._id}:${created.gmailId}`);
+    const due = await get('due');
+    assert.equal(due.posting?.transaction, 'none');
+    assert.match(due.posting!.note!, /No money moved/);
+
+    const locked = await get('locked');
+    assert.deepEqual(locked.extract?.attachmentsRead, ['policy.pdf'], 'opened with the saved password');
+    assert.equal(locked.extract?.amountPaise, 310000);
+    assert.equal(locked.posting?.transaction, 'created');
+    const noPasswords = new MailPipeline(c, store, ai, categories, 1000);
+    assert.deepEqual((await noPasswords.sourceText(locked)).locked, ['policy.pdf']);
+
+    const scan = await get('scan');
+    assert.equal(ai.imageCalls.length, 1, 'the scan went to the vision model');
+    assert.equal(ai.imageCalls[0].length, 1, 'the logo did not');
+    assert.match(ai.imageCalls[0][0], /^data:image\/jpeg;base64,/);
+    assert.equal(scan.extract?.fromImages, true);
+    assert.equal(scan.posting?.transaction, 'created');
+    assert.equal(await txns.countDocuments({ userId: 'u5', deletedAt: null }), 5, 'sms + old alert + invoice + locked policy + scan');
+
+    // ITR bills: one per bill-like attachment, else the body; never for the bank alert.
+    assert.equal((await get('alert')).posting?.billIds.length, 0);
+    const rcptBill = (await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) }))!;
+    assert.equal(rcptBill.status, 'candidate');
+    assert.equal(rcptBill.standalone, true);
+    assert.equal(rcptBill.documentSource, 'attachment');
+    assert.equal(rcptBill.transactionId, sms.doc._id);
+    assert.deepEqual(await blobs.get('u5', rcptBill.storageKey!), receiptPdf, 'copied into ITR storage');
+    const bodyBill = (await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(created._id) }))!;
+    assert.equal(bodyBill.documentSource, 'email_body');
+    assert.match((await blobs.get('u5', bodyBill.storageKey!)).toString(), /Total ₹1,180.00/);
+    assert.equal((await get('scan')).posting?.billIds.length, 1);
+    const bills = await itr.bills.countDocuments({ userId: 'u5' });
+    assert.equal(bills, 5);
+    assert.ok(woke.includes('u5'));
+    await poster.post(await get('rcpt'));
+    assert.equal(await itr.bills.countDocuments({ userId: 'u5' }), bills, 'posting again changes nothing');
+    assert.equal(await txns.countDocuments({ userId: 'u5', deletedAt: null }), 5);
+
+    // "Not financial": the unconfirmed transaction and bills it added go away.
+    await poster.undo(await get('new'));
+    assert.ok((await txns.findOne({ _id: newTxn._id }))?.deletedAt);
+    assert.equal((await itr.bills.findOne({ _id: bodyBill._id }))?.status, 'rejected');
+
+    // A statement row finds its bill in stored mail and becomes a bill candidate for the matcher.
+    await itr.bills.deleteMany({ userId: 'u5', messageId: mailMessageId(rcpt._id) });
+    const holder = { current: storedMailBills(new MailSearch(c), poster) };
+    assert.deepEqual(await holder.current.forStatementRow('u5', { amountPaise: 999_999, date: '2026-12-05', text: 'SHOP' }), []);
+    const statement = { _id: 'st-1', userId: 'u5', fy: '2026-27' } as Statement;
+    const row = {
+      _id: 'row-1', userId: 'u5', statementId: 'st-1', fy: '2026-27', rowIndex: 0, date: '2026-12-05', narration: 'UPI/SHOP/shop@okaxis',
+      direction: 'debit', amountPaise: 200000, kind: 'upi', grounded: true, dedupeKey: 'k1',
+    } as unknown as StatementRow;
+    await itr.rows.insertOne(row);
+    const settings = { settings: async () => ({ senderDomains: [], sectionRules: [], merchantAliases: {}, pdfPasswordCount: 0 }) };
+    const invoices = new InvoiceSearchService(itr, { savedCandidates: async () => [] } as never, settings as never, {} as never, txns as never,
+      db.collection('raw_messages'), blobs, holder, mailBills);
+    await invoices.stored(statement, new AbortController().signal);
+    assert.ok(await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) }), 'the statement row found the receipt in stored mail');
+  });
+
+  test('why a mail is not added as a transaction', () => {
+    const e = toMailExtract({
+      title: 'x', direction: 'debit', amount: 10, currency: 'INR', amountText: '10.00', txnDate: '2026-12-01', merchant: null, invoiceNo: null,
+      reference: null, accountLast4: null, upiVpa: null, gstAmount: null, summary: '', itrSectionHint: null, moneyMoved: true,
+    }, new Date(), 'Total 10.00', []);
+    assert.equal(transactionSkipReason({ extract: e, mailType: 'receipt' }), null);
+    assert.match(transactionSkipReason({ extract: e, mailType: 'statement' })!, /Statements/);
+    assert.match(transactionSkipReason({ extract: { ...e, amountGrounded: false }, mailType: 'receipt' })!, /not written/);
+    assert.equal(transactionSkipReason({ extract: { ...e, amountGrounded: false, fromImages: true }, mailType: 'receipt' }), null);
+    assert.match(transactionSkipReason({ extract: e, mailType: 'newsletter' })!, /Not a payment/);
+  });
+
   test('the daily AI limit pauses classification for that user only', async () => {
     const acc = await account('u4');
     const gmail = new FakeGmail([{ id: 'x1', date: Date.now() - DAY }, { id: 'x2', date: Date.now() - DAY }]);
@@ -420,6 +559,30 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     const found = await call('GET', '/v1/mail/search?amount=1000&date=2026-12-04&q=ANTHROPIC', me.token);
     assert.equal(found.json.data[0].message.id, inv.id);
     assert.equal((await call('GET', '/v1/mail/search?amount=1000&date=2026-12-04', other.token)).json.data.length, 0);
+
+    // Responses match the OpenAPI contract.
+    const spec = parseYaml(await readFile(new URL('../../../docs/api/finobix.openapi.yaml', import.meta.url), 'utf8'));
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const contract = (path: string, json: unknown) => {
+      const schema = spec.paths[path].get.responses['200'].content['application/json'].schema;
+      const validate = ajv.compile({ ...schema, components: { schemas: spec.components.schemas } });
+      assert.ok(validate(json), `${path}: ${ajv.errorsText(validate.errors)}`);
+    };
+    contract('/mail/stats', (await call('GET', '/v1/mail/stats', me.token)).json);
+    contract('/mail/messages', (await call('GET', '/v1/mail/messages', me.token)).json);
+    contract('/mail/messages/{id}', detail.json);
+    contract('/mail/search', found.json);
+
+    // The invoice was added as a transaction for the user to confirm, and shows in the stats and the mail.
+    assert.equal(inv.posting.transaction, 'created');
+    const txns = await call('GET', '/v1/transactions?status=needs_review', me.token);
+    assert.equal(txns.status, 200, JSON.stringify(txns.json));
+    assert.ok(txns.json.data.some((t: { id: string; amountPaise: number }) => t.id === inv.posting.transactionId && t.amountPaise === 100000));
+    assert.equal((await call('GET', '/v1/mail/stats', me.token)).json.data.totals.transactionsCreated, 1);
+    // "Not financial" removes the transaction it added.
+    const n1 = list.json.data[0];
+    assert.equal((await call('PATCH', `/v1/mail/messages/${n1.id}`, me.token, { isFinance: false })).status, 200);
+    assert.equal((await call('GET', `/v1/mail/messages/${inv.id}`, me.token)).json.data.posting.transaction, 'created');
 
     const preview = await call('GET', '/v1/mail/purge/preview', me.token);
     assert.equal(preview.json.data.total, 2);

@@ -3,17 +3,21 @@ import type { ItrMailboxSearch } from '@finobix/contracts';
 import type { Collection } from 'mongodb';
 import { mailboxFailure, type EmailSource } from '../../email/services/attachment.service.js';
 import type { RawMessageDoc } from '../../finance/models.js';
+import type { StoredMailBills } from '../../mail/post.service.js';
 import type { AiRate } from '../../shared/ai-rate.js';
 import { putImmutable, type BlobStore } from '../../shared/blob-store.js';
 import { fyOf } from '../extraction.types.js';
 import type { Bill, ItrCollections, Run, Statement, StatementRow, TransactionCollection } from '../models.js';
 import type { BillsService } from './bills.service.js';
 import { discoverCandidate } from './discovery.service.js';
+import type { MailBills } from './mail-bills.js';
 import { aliasKeys, merchantTokens } from './match-rules.js';
 import { formatPaise } from './money.js';
 import { DAY } from './statement-corroboration.js';
 
 const ROW_BATCH = 8;
+/** Statement rows looked up in the full-mailbox store per statement. */
+const MAIL_ROWS = 2000;
 const WINDOW = 7 * DAY;
 const BILL_WORDS = /invoice|receipt|order confirmation|payment successful|premium|tax invoice/i;
 const dateTime = (date: string) => Date.parse(date + 'T00:00:00+05:30');
@@ -49,6 +53,8 @@ export class InvoiceSearchService {
     private readonly c: ItrCollections, private readonly email: EmailSource, private readonly bills: BillsService,
     private readonly rate: AiRate, private readonly finance: TransactionCollection,
     private readonly raw: Collection<RawMessageDoc>, private readonly blobs: BlobStore,
+    /** The full-mailbox store, when it is on: finds each row's bill by amount, date and narration. */
+    private readonly storedMail?: { current?: StoredMailBills }, private readonly mailBills?: MailBills,
   ) {}
 
   async queue(statement: Statement) {
@@ -152,6 +158,21 @@ export class InvoiceSearchService {
         storageKey, filename: 'email.txt', mimeType: 'text/plain', documentSource: 'email_body',
         emailDate: raw.receivedAt.getTime(), subject: raw.subject ?? '', fromEmail: raw.sender, transactionId: txn._id,
       });
+    }
+    await this.fromStoredMail(userId, rows, signal);
+  }
+
+  /** Each unmatched row's bill from the full-mailbox store, queued as a bill the matcher then links to the row. */
+  private async fromStoredMail(userId: string, rows: StatementRow[], signal: AbortSignal) {
+    const store = this.storedMail?.current;
+    if (!store || !this.mailBills) return;
+    for (const row of rows.slice(0, MAIL_ROWS)) {
+      signal.throwIfAborted();
+      const text = [row.merchant, row.narration, row.ref, row.upiVpa].filter(Boolean).join(' ');
+      for (const input of await store.forStatementRow(userId, { amountPaise: row.amountPaise, date: row.date, text })) {
+        signal.throwIfAborted();
+        await this.mailBills.fromMail(userId, input);
+      }
     }
   }
 

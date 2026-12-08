@@ -8,6 +8,8 @@ import type { Extractor } from './finance/extraction.service.js';
 import { createItrModule } from './itr/index.js';
 import { createMailModule, type MailModule } from './mail/index.js';
 import { ensureCollections } from './mail/models.js';
+import type { StoredMailBills } from './mail/post.service.js';
+import type { TransactionDoc } from './finance/models.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
@@ -90,10 +92,12 @@ export async function createApp(options: {
     sink: finance.ingestEmails,
     itrBlobs: itrDataExists ? itrBlobs : undefined,
   });
+  // ITR is created before the mail store, which fills this in so statement rows can find their bills in stored mail.
+  const storedMail: { current?: StoredMailBills } = {};
   if (email.source) itr = await createItrModule({
     db: database.db, email: email.source, blobs: itrBlobs, receiptBlobs: options.blobs, brainer: options.brainer, rate,
     monthlyMicros: config.itr.monthlyMicros, encryptionSecret: config.encryptionSecret,
-    requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions,
+    requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions, storedMail,
   });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled
@@ -101,7 +105,11 @@ export async function createApp(options: {
   const mail = mailDataExists ? await createMailModule({
     db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer: options.brainer,
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
+    transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
+    bills: config.itr.enabled ? itr?.mailBills : undefined,
+    passwords: itr ? (userId) => itr!.pdfPasswords(userId) : undefined,
   }) : undefined;
+  if (config.mail.enabled && mail) storedMail.current = mail.storedBills;
   auth.addUserDataProvider(finance.userData);
   if (mail) auth.addUserDataProvider(mail.userData);
   if (itr) auth.addUserDataProvider(itr.userData);
