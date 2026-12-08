@@ -1,0 +1,14 @@
+// Cloudflare Workers deploy of the web dashboard (apps/web) as static files.
+// Build: corepack pnpm --filter @finobix/web build   Deploy: npx wrangler deploy
+// "name" must match the Worker project name in the Cloudflare dashboard.
+// VITE_API_URL must be set as a *build* variable (Settings → Build → Variables), not a runtime one.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "finobix",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./apps/web/dist",
+    // Client-side routes (/transactions, /settings…) load index.html on refresh.
+    "not_found_handling": "single-page-application"
+  }
+}
