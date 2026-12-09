@@ -3,7 +3,7 @@ import { after, before, describe, test } from 'node:test';
 import type { EmailInput } from '@finobix/parsers';
 import { MongoClient, type Collection } from 'mongodb';
 import type { EmailAccount } from '../src/email/models.js';
-import { GmailApiError, isReadOnlyGmailGrant, type GmailService, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
+import { GmailApiError, isReadOnlyGmailGrant, parseGmailMessage, type GmailService, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR, EmailSyncService } from '../src/email/services/sync.service.js';
 
 /** Run: FINOBIX_TEST_MONGODB_URI=mongodb://127.0.0.1:27027 pnpm --filter @finobix/server test */
@@ -17,6 +17,13 @@ test('only a read-only Gmail grant is accepted', () => {
   assert.equal(isReadOnlyGmailGrant(`${read} https://www.googleapis.com/auth/gmail.send`), false);
   assert.equal(isReadOnlyGmailGrant(`${read} https://mail.google.com/`), false);
   assert.equal(isReadOnlyGmailGrant(`${read} https://www.googleapis.com/auth/gmail.modify`), false);
+});
+
+test('a message Gmail dates 0 takes its date from the Date header, not 1 January 1970', () => {
+  const headers = [{ name: 'Date', value: 'Tue, 08 Dec 2026 10:00:00 +0530' }];
+  const m = parseGmailMessage({ id: 'x', threadId: 'x', internalDate: '0', payload: { mimeType: 'text/plain', headers } });
+  assert.equal(new Date(m.date).toISOString(), '2026-12-08T04:30:00.000Z');
+  assert.equal(parseGmailMessage({ id: 'y', threadId: 'y', internalDate: '1765000000000' }).date, 1765000000000);
 });
 
 /** A mailbox of bank alerts that answers Gmail search the way the API does: newest first, 500 per page. */

@@ -6,6 +6,7 @@ import type { Session, User } from '../auth/index.js';
 import type { EmailAccount } from '../email/models.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
+import { syncReport, type SyncSources } from './sync-status.js';
 
 const assets = fileURLToPath(new URL('./ui/', import.meta.url));
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -54,7 +55,7 @@ function mailBytes(collection: Collection, filter: Document) {
   ], dbOptions).next();
 }
 
-export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: RequestHandler) {
+export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: RequestHandler, syncSources?: SyncSources) {
   const users = db.collection<User>('users');
   const sessions = db.collection<Session>('sessions');
   const accounts = db.collection<EmailAccount>('email_accounts');
@@ -146,6 +147,19 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
       })),
       nextCursor,
     });
+  });
+
+  // One scan of stored mail serves every admin for a few seconds.
+  let sync: { result: ReturnType<typeof syncReport>; expiresAt: number } | undefined;
+  api.get('/sync', requireAdmin, adminLimit, async (_req, res) => {
+    if (!sync || sync.expiresAt <= Date.now()) {
+      const result = syncReport(db, syncSources ?? { mailEnabled: false, workersEnabled: false, settings: {} }).catch((error) => {
+        sync = undefined;
+        throw error;
+      });
+      sync = { result, expiresAt: Date.now() + 10_000 };
+    }
+    ok(res, await sync.result);
   });
 
   api.get('/users/:id/mailboxes', requireAdmin, adminLimit, async (req, res) => {

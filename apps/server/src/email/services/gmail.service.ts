@@ -190,9 +190,10 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
   const folderInfo = computeFolders(labelIds);
   const from = headers.get('from') ?? '';
   const dateHeader = headers.get('date');
-  const parsedDate = raw.internalDate
-    ? Number(raw.internalDate)
-    : dateHeader ? Date.parse(dateHeader) : Date.now();
+  // Gmail can send internalDate "0" (some imported mail): fall back to the Date header, then to now.
+  const internalDate = Number(raw.internalDate);
+  const headerDate = dateHeader ? Date.parse(dateHeader) : NaN;
+  const parsedDate = internalDate > 0 ? internalDate : headerDate > 0 ? headerDate : Date.now();
 
   return {
     gmailMessageId: raw.id,

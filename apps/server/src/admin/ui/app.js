@@ -15,6 +15,13 @@ const mailboxDialog = select('mailbox-dialog');
 const mailboxStatus = select('mailbox-status');
 const mailboxResults = select('mailbox-results');
 const mailboxRows = select('mailbox-rows');
+const syncList = select('sync-list');
+const syncTotals = select('sync-totals');
+const syncServer = select('sync-server');
+const syncError = select('sync-error');
+const syncRefresh = select('sync-refresh');
+const syncAuto = select('sync-auto');
+const syncEvents = select('sync-events');
 
 const PAGE_SIZE = 25;
 const SESSION_KEY = 'finobix_admin_session';
@@ -26,6 +33,10 @@ let cursorTrail = [null];
 let nextCursor = null;
 let loading = false;
 let mailboxRequest;
+let syncTimer;
+let syncLoading = false;
+const SYNC_REFRESH_MS = 30_000;
+const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 async function api(path, { accessToken, body, method = 'GET', signal } = {}) {
   const response = await fetch('/v1' + path, {
@@ -60,6 +71,11 @@ function showSignIn(error = '') {
   nextCursor = null;
   loading = false;
   rows.replaceChildren();
+  clearInterval(syncTimer);
+  syncTimer = undefined;
+  syncList.replaceChildren();
+  syncTotals.replaceChildren();
+  syncEvents.replaceChildren();
   metrics.hidden = true;
   dashboard.hidden = true;
   signOut.hidden = true;
@@ -75,6 +91,8 @@ async function showDashboard(accessToken) {
   signOut.hidden = false;
   dashboard.hidden = false;
   select('dashboard-title').focus();
+  startSyncTimer();
+  void loadSync();
   await loadPage([null]);
 }
 
@@ -298,6 +316,201 @@ async function loadPage(trail) {
     }
   }
 }
+
+function ago(value) {
+  if (!value) return 'never';
+  const ms = Date.now() - new Date(value).getTime();
+  if (ms < 60_000) return 'just now';
+  const m = Math.round(ms / 60_000);
+  if (m < 60) return m + ' min ago';
+  const h = Math.floor(m / 60);
+  return h < 48 ? h + ' h ' + (m % 60) + ' min ago' : Math.floor(h / 24) + ' days ago';
+}
+
+function when(value) {
+  return value ? localTime.format(new Date(value)) + ' (' + ago(value) + ')' : '—';
+}
+
+function duration(minutes) {
+  if (minutes === null || minutes === undefined) return '—';
+  if (minutes < 60) return minutes + ' min';
+  const h = Math.floor(minutes / 60);
+  return h < 48 ? h + ' h ' + (minutes % 60) + ' min' : Math.floor(h / 24) + ' days';
+}
+
+function dl(className, pairs) {
+  const list = document.createElement('dl');
+  list.className = className;
+  for (const [label, value] of pairs) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+    list.append(term, detail);
+  }
+  return list;
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const STATE_LABELS = {
+  off: 'Off', reconnect: 'Reconnect needed', not_started: 'Not started', waiting: 'Waiting for a slot',
+  downloading: 'Downloading', stalled: 'Stalled', error: 'Error', up_to_date: 'Up to date', behind: 'Behind',
+};
+
+function eventList(events) {
+  const list = element('ol', 'event-list');
+  for (const event of events) {
+    const item = document.createElement('li');
+    const time = element('time', '', localTime.format(new Date(event.at)));
+    time.dateTime = event.at;
+    item.append(time, document.createTextNode(event.kind.replaceAll('_', ' ') + ': ' + event.message));
+    list.append(item);
+  }
+  return list;
+}
+
+function renderSyncMailbox(box) {
+  const card = element('article', 'mailbox-card');
+  const header = document.createElement('header');
+  const who = document.createElement('div');
+  who.append(element('strong', '', box.email));
+  who.append(element('small', '', (box.user.name ? box.user.name + ' · ' : '') + (box.user.email || box.user.id) + ' · connected ' + (box.connectedAt ? localTime.format(new Date(box.connectedAt)) : '—')));
+  header.append(who, element('span', 'badge ' + box.verdict.state, STATE_LABELS[box.verdict.state] || box.verdict.state));
+  card.append(header, element('p', 'verdict', box.verdict.text));
+
+  const d = box.download;
+  if (d) {
+    const percent = d.percent ?? 0;
+    const bar = element('div', 'progress');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuenow', String(percent));
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-label', 'History download for ' + box.email);
+    const fill = document.createElement('span');
+    fill.style.width = percent + '%';
+    bar.append(fill);
+    const label = d.done
+      ? 'History downloaded: ' + number.format(d.listed) + ' messages listed, finished ' + ago(d.finishedAt)
+      : 'Listed ' + number.format(d.listed) + (d.estimatedTotal ? ' of about ' + number.format(d.estimatedTotal) + ' (' + percent + '%, Gmail\'s estimate)' : '') +
+        (d.etaMinutes !== null ? ' · about ' + duration(d.etaMinutes) + ' left at this speed' : '');
+    card.append(bar, element('p', 'progress-label', label));
+  }
+
+  const c = box.copies;
+  const ai = box.ai;
+  const f = box.financeSync;
+  card.append(dl('facts', [
+    ['Speed now', number.format(c.perMinute) + ' / min (' + number.format(c.last5m) + ' in 5 min, ' + number.format(c.last60m) + ' in 1 h)'],
+    ['Mail copies stored', number.format(c.total)],
+    ['Mail dates stored', dateRange(c.oldestMailAt, c.newestMailAt)],
+    ['Last copy saved', ago(c.lastSavedAt)],
+    ['New mail checked', ago(d?.newMailCheckedAt)],
+    ['AI waiting', number.format(ai.waiting) + (ai.waitingLowPriority ? ' (' + number.format(ai.waitingLowPriority) + ' low priority)' : '')],
+    ['AI today (user)', number.format(ai.userClassifiedLast24h) + ' of ' + number.format(ai.dailyLimit) + (ai.dailyLimitReached ? ' — limit reached' : '')],
+    ['Finance-only sync', f.pausedForFullDownload ? 'Paused while the full download runs' : (f.status + (f.readThrough ? ', read through ' + date.format(new Date(f.readThrough)) : ''))],
+  ]));
+
+  const details = document.createElement('details');
+  details.append(element('summary', '', 'All details'));
+  const t = box.gmailThrottle;
+  details.append(dl('kv', [
+    ['Mailbox id', box.accountId],
+    ['Account status', box.accountStatus],
+    ['Download window', d ? (d.window.after ? 'after ' + date.format(new Date(d.window.after)) : '') + (d.window.before ? ' before ' + date.format(new Date(d.window.before)) : '') : '—'],
+    ['Listing started', when(d?.startedAt)],
+    ['Listing finished', when(d?.finishedAt)],
+    ['Saved Gmail position', d ? (d.hasSavedPosition ? 'yes (resumes from it)' : 'no') : '—'],
+    ['Last run ended', when(d?.lastRunAt)],
+    ['Last error', d?.lastError],
+    ['Messages failing (retried each run)', d ? number.format(d.failedMessages) : '—'],
+    ['Lease', d ? (d.lease.active ? 'held until ' + localTime.format(new Date(d.lease.until)) : 'free') : '—'],
+    ['Running on this server', d?.runningOnThisServer ? (d.runningOnThisServer.backfill ? 'history download' : 'new-mail check') + ' since ' + when(d.runningOnThisServer.startedAt) : 'no'],
+    ['This run so far', d?.runningOnThisServer?.thisRun ? Object.entries(d.runningOnThisServer.thisRun).map(([k, v]) => k + ' ' + number.format(v)).join(', ') : '—'],
+    ['Gmail throttle', t ? t.inFlight + ' in flight of ' + t.limit + ' (max ' + t.maxInFlight + '), ' + t.queued + ' queued, ' + t.unitsPerSecond + ' units/s' + (t.pausedForMs ? ', paused ' + Math.ceil(t.pausedForMs / 1000) + ' s' : '') : 'no Gmail calls on this server yet'],
+    ['Gmail rate-limit answers', t ? number.format(t.rateLimitHits) + (t.lastRateLimitAt ? ', last ' + ago(t.lastRateLimitAt) : '') : '—'],
+    ['AI: finance to read', number.format(ai.toExtract)],
+    ['AI: finance read', number.format(ai.extracted)],
+    ['AI: not finance', number.format(ai.notFinance)],
+    ['AI: failed', number.format(ai.failed)],
+    ['AI classified (this mailbox, 24 h)', number.format(ai.classifiedLast24h)],
+    ['Finance-only sync status', f.status + (f.leaseActive ? ' (running)' : '')],
+    ['Finance-only sync last run', when(f.lastSyncedAt)],
+    ['Finance-only sync error', f.lastError],
+    ['Finance-only sync failing messages', number.format(f.failedMessages)],
+  ]));
+  if (box.events.length) {
+    details.append(element('p', 'sync-note', 'Recent problems for this mailbox'));
+    details.append(eventList(box.events));
+  }
+  card.append(details);
+  return card;
+}
+
+function startSyncTimer() {
+  clearInterval(syncTimer);
+  syncTimer = setInterval(() => {
+    if (syncAuto.checked && token && !document.hidden) void loadSync();
+  }, SYNC_REFRESH_MS);
+}
+
+async function loadSync() {
+  if (syncLoading || !token) return;
+  const accessToken = token;
+  syncLoading = true;
+  syncRefresh.disabled = true;
+  try {
+    const report = await api('/admin/sync', { accessToken });
+    if (token !== accessToken) return;
+    message(syncError, '');
+    const totals = report.totals;
+    syncTotals.replaceChildren(...[
+      ['Mailboxes', totals.mailboxes], ['Downloading', totals.downloading], ['Waiting', totals.waiting],
+      ['Up to date', totals.upToDate], ['Need attention', totals.needsAttention],
+      ['Copies / 5 min', totals.copiesLast5m], ['Copies / hour', totals.copiesLast60m],
+      ['AI waiting', totals.aiWaiting], ['AI failed', totals.aiFailed],
+    ].map(([label, value]) => {
+      const box = document.createElement('div');
+      box.append(element('dt', '', label), element('dd', '', number.format(value)));
+      return box;
+    }));
+    const s = report.server;
+    syncServer.textContent = 'Server ' + s.instance + (s.commit ? ' · commit ' + s.commit : '') + ' · up ' + duration(s.uptimeMinutes) +
+      ' (started ' + localTime.format(new Date(s.startedAt)) + ') · ' + s.memoryMb + ' MB · full download ' + (s.mailEnabled ? 'on' : 'OFF') +
+      ' · workers ' + (s.workersEnabled ? 'on' : 'OFF') + ' · ' + s.backfillsRunning + ' of ' + (s.settings.fetchBackfills ?? '?') + ' history downloads running · ' +
+      (s.settings.fetchConcurrency ?? '?') + ' messages at once per mailbox · AI ' + (s.settings.mailAiWorkers ?? '?') + ' workers, ' +
+      number.format(s.settings.mailAiDailyLimit ?? 0) + ' per user per day, ' + (s.settings.aiGlobalRpm ?? '?') + ' requests/min. Checked ' + localTime.format(new Date(report.asOf)) + '.';
+    // Problems first, then downloads, then the rest.
+    const order = ['reconnect', 'error', 'stalled', 'behind', 'downloading', 'waiting', 'not_started', 'up_to_date', 'off'];
+    const boxes = [...report.mailboxes].sort((a, b) => order.indexOf(a.verdict.state) - order.indexOf(b.verdict.state));
+    const open = new Set([...syncList.querySelectorAll('details[open]')].map((d) => d.closest('article')?.dataset.id));
+    syncList.replaceChildren(...boxes.map((box) => {
+      const card = renderSyncMailbox(box);
+      card.dataset.id = box.accountId;
+      if (open.has(box.accountId)) card.querySelector('details').open = true;
+      return card;
+    }));
+    if (!boxes.length) syncList.append(element('p', 'sync-server', 'No Gmail mailboxes connected.'));
+    syncEvents.replaceChildren(...eventList(report.recentEvents).children);
+    select('sync-event-count').textContent = '(' + report.recentEvents.length + ')';
+  } catch (error) {
+    if (token !== accessToken) return;
+    if ([401, 403].includes(error.status)) showSignIn(error.message);
+    else message(syncError, 'Could not load sync status: ' + error.message);
+  } finally {
+    syncLoading = false;
+    syncRefresh.disabled = false;
+  }
+}
+
+syncRefresh.addEventListener('click', () => loadSync());
+syncAuto.addEventListener('change', () => { if (syncAuto.checked) void loadSync(); });
 
 refresh.addEventListener('click', () => loadPage(cursorTrail));
 previous.addEventListener('click', () => loadPage(cursorTrail.slice(0, -1)));

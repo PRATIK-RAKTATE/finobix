@@ -199,6 +199,8 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     messages.createIndex({ userId: 1, date: -1, _id: -1 }),
     messages.createIndex({ userId: 1, mailType: 1, date: -1 }),
     messages.createIndex({ stage: 1, claimUntil: 1, userId: 1, date: -1 }),
+    // Download speed and last saved copy per mailbox (admin sync page).
+    messages.createIndex({ accountId: 1, createdAt: -1 }),
     // AI order within a user: priority, then newest first.
     messages.createIndex({ stage: 1, userId: 1, aiPriority: 1, date: -1 }),
     messages.createIndex({ userId: 1, 'attachments.sha256': 1 }),

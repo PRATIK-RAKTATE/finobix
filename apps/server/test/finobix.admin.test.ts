@@ -161,4 +161,17 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
     objectBytes: 14,
     mailDatabaseBytes: [...fullMail, rawMail, legacyMail].reduce((total, record) => total + BSON.calculateObjectSize(record), 0),
   });
+
+  const sync = '/v1/admin/sync';
+  assert.equal((await call(sync)).status, 401);
+  assert.equal((await call(sync, normalToken)).status, 403);
+  const report = await call(sync, token);
+  assert.equal(report.status, 200);
+  const status = (await report.json()).data;
+  assert.deepEqual(status.mailboxes.map((b: { accountId: string }) => b.accountId).sort(), ['mailbox-four', 'mailbox-one', 'mailbox-two']);
+  const one = status.mailboxes.find((b: { accountId: string }) => b.accountId === 'mailbox-one');
+  assert.equal(one.copies.total, 1);
+  assert.equal(one.verdict.state, 'off', 'the full download is off in this test server');
+  assert.equal(status.server.mailEnabled, false);
+  assert.ok(!JSON.stringify(status).includes('private OAuth token'), 'no credentials in the report');
 });

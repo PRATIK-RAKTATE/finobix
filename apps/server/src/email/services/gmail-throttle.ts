@@ -30,6 +30,8 @@ type Box = {
   pausedUntil: number;
   penalizedAt: number;
   calmSince: number;
+  /** Rate-limit answers from Gmail since this server started. */
+  penalties: number;
   queue: Waiter[];
   timer?: NodeJS.Timeout;
 };
@@ -81,20 +83,30 @@ export class GmailThrottle {
     if (now - box.penalizedAt > 1000) box.limit = Math.max(this.min, Math.floor(box.limit / 2));
     box.penalizedAt = now;
     box.calmSince = now;
+    box.penalties++;
     this.pump(box);
   }
 
   /** Current parallelism and queue of a mailbox (tests, logs). */
   state(key: string) {
     const box = this.boxes.get(key);
-    return box ? { limit: box.limit, inFlight: box.inFlight, queued: box.queue.length, pausedForMs: Math.max(0, box.pausedUntil - Date.now()) } : undefined;
+    return box ? {
+      limit: box.limit,
+      maxInFlight: this.options.maxInFlight,
+      unitsPerSecond: this.options.unitsPerSecond,
+      inFlight: box.inFlight,
+      queued: box.queue.length,
+      pausedForMs: Math.max(0, box.pausedUntil - Date.now()),
+      rateLimitHits: box.penalties,
+      lastRateLimitAt: box.penalizedAt ? new Date(box.penalizedAt).toISOString() : null,
+    } : undefined;
   }
 
   private box(key: string): Box {
     let box = this.boxes.get(key);
     if (!box) {
       const now = Date.now();
-      box = { tokens: this.options.unitsPerSecond, refilledAt: now, inFlight: 0, limit: this.options.maxInFlight, pausedUntil: 0, penalizedAt: 0, calmSince: now, queue: [] };
+      box = { tokens: this.options.unitsPerSecond, refilledAt: now, inFlight: 0, limit: this.options.maxInFlight, pausedUntil: 0, penalizedAt: 0, calmSince: now, penalties: 0, queue: [] };
       this.boxes.set(key, box);
     }
     return box;

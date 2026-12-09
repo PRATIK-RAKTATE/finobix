@@ -145,7 +145,19 @@ export async function createApp(options: {
     else if (!config.production) app.use('/internal/brainer', options.brainerConsole);
   }
 
-  const admin = createAdminModule(database.db, options.blobs, auth.requireAdmin);
+  const admin = createAdminModule(database.db, options.blobs, auth.requireAdmin, {
+    fetch: mail?.fetch,
+    throttle: email.gmail.throttle,
+    mailEnabled: config.mail.enabled,
+    workersEnabled: config.workersEnabled,
+    settings: {
+      mailAiDailyLimit: config.mail.dailyLimit,
+      mailAiWorkers: config.mail.aiWorkers,
+      fetchConcurrency: config.mail.fetchConcurrency,
+      fetchBackfills: config.mail.fetchBackfills,
+      aiGlobalRpm: config.itr.aiRpm,
+    },
+  });
   app.use('/admin', admin.ui);
 
   const v1 = express.Router();

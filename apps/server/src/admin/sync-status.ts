@@ -1,0 +1,233 @@
+import { hostname } from 'node:os';
+import type { Db } from 'mongodb';
+import type { User } from '../auth/index.js';
+import type { EmailAccount } from '../email/models.js';
+import type { GmailThrottle } from '../email/services/gmail-throttle.js';
+import type { MailFetchService } from '../mail/fetch.service.js';
+import type { MailSyncState } from '../mail/models.js';
+import { MAX_ATTEMPTS } from '../mail/pipeline.service.js';
+
+/** No new mail copy for this long while a download holds its mailbox: shown as stalled. */
+const STALL_MS = 10 * 60_000;
+const startedAt = new Date();
+
+/** Live parts of this server the sync page reads (not in the database). */
+export type SyncSources = {
+  fetch?: Pick<MailFetchService, 'status'>;
+  throttle?: Pick<GmailThrottle, 'state'>;
+  mailEnabled: boolean;
+  workersEnabled: boolean;
+  settings: Record<string, number | string | boolean>;
+};
+
+type Verdict = { state: 'off' | 'reconnect' | 'not_started' | 'waiting' | 'downloading' | 'stalled' | 'error' | 'up_to_date' | 'behind'; text: string };
+
+type MailRow = {
+  _id: string;
+  total: number;
+  oldest: Date | null;
+  newest: Date | null;
+  lastSavedAt: Date | null;
+  last5m: number;
+  last60m: number;
+  waiting: number;
+  waitingLow: number;
+  toExtract: number;
+  extracted: number;
+  done: number;
+  failed: number;
+  classifiedLast24h: number;
+};
+
+const iso = (d: Date | number | null | undefined) => (d === null || d === undefined ? null : new Date(d).toISOString());
+
+function minutes(ms: number) {
+  const m = Math.round(ms / 60_000);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} days`;
+}
+
+/** Date window of a listing query such as `after:1740767399 before:1765000000`. */
+function queryWindow(query: string | undefined) {
+  const after = /after:(\d+)/.exec(query ?? '')?.[1];
+  const before = /before:(\d+)/.exec(query ?? '')?.[1];
+  return { after: after ? iso(Number(after) * 1000) : null, before: before ? iso(Number(before) * 1000) : null };
+}
+
+/**
+ * Everything about Gmail syncing in one report: per mailbox, the full
+ * download (progress, speed, lease, errors), new-mail checks, the AI backlog,
+ * the finance-only sync, and this server's live Gmail throttle and recent
+ * problems. Each mailbox gets a plain-words verdict.
+ */
+export async function syncReport(db: Db, sources: SyncSources) {
+  const now = Date.now();
+  const dbOptions = { maxTimeMS: 30_000 };
+  const accounts = await db.collection<EmailAccount>('email_accounts')
+    .find({ status: { $ne: 'disconnected' } }, { ...dbOptions, projection: { credentials: 0 } })
+    .sort({ createdAt: 1 })
+    .toArray();
+  const ids = accounts.map((a) => a._id);
+  const userIds = [...new Set(accounts.map((a) => a.userId))];
+  const since24h = new Date(now - 86_400_000);
+  const [states, users, mail] = await Promise.all([
+    db.collection<MailSyncState>('mail_sync').find({ _id: { $in: ids } }, dbOptions).toArray(),
+    db.collection<User>('users').find({ _id: { $in: userIds } }, { ...dbOptions, projection: { _id: 1, email: 1, name: 1 } }).toArray(),
+    db.collection('mail_messages').aggregate<MailRow>([
+      { $match: { accountId: { $in: ids } } },
+      {
+        $group: {
+          _id: '$accountId',
+          total: { $sum: 1 },
+          oldest: { $min: '$date' },
+          newest: { $max: '$date' },
+          lastSavedAt: { $max: '$createdAt' },
+          last5m: { $sum: { $cond: [{ $gte: ['$createdAt', new Date(now - 5 * 60_000)] }, 1, 0] } },
+          last60m: { $sum: { $cond: [{ $gte: ['$createdAt', new Date(now - 60 * 60_000)] }, 1, 0] } },
+          waiting: { $sum: { $cond: [{ $and: [{ $eq: ['$stage', 'stored'] }, { $lt: ['$attempts', MAX_ATTEMPTS] }] }, 1, 0] } },
+          waitingLow: { $sum: { $cond: [{ $and: [{ $eq: ['$stage', 'stored'] }, { $lt: ['$attempts', MAX_ATTEMPTS] }, { $eq: ['$aiPriority', 1] }] }, 1, 0] } },
+          toExtract: { $sum: { $cond: [{ $and: [{ $eq: ['$stage', 'classified'] }, { $lt: ['$attempts', MAX_ATTEMPTS] }] }, 1, 0] } },
+          extracted: { $sum: { $cond: [{ $eq: ['$stage', 'extracted'] }, 1, 0] } },
+          done: { $sum: { $cond: [{ $eq: ['$stage', 'done'] }, 1, 0] } },
+          failed: { $sum: { $cond: [{ $and: [{ $gte: ['$attempts', MAX_ATTEMPTS] }, { $ne: ['$error', null] }] }, 1, 0] } },
+          classifiedLast24h: { $sum: { $cond: [{ $gte: ['$classifiedAt', since24h] }, 1, 0] } },
+        },
+      },
+    ], { ...dbOptions, allowDiskUse: true }).toArray(),
+  ]);
+
+  const stateBy = new Map(states.map((s) => [s._id, s]));
+  const userBy = new Map(users.map((u) => [u._id, u]));
+  const mailBy = new Map(mail.map((m) => [m._id, m]));
+  const live = sources.fetch?.status();
+  const runningHere = new Map((live?.runs ?? []).map((r) => [r.accountId, r]));
+  const dailyLimit = Number(sources.settings.mailAiDailyLimit ?? 0);
+  const classifiedByUser = new Map<string, number>();
+  for (const a of accounts) classifiedByUser.set(a.userId, (classifiedByUser.get(a.userId) ?? 0) + (mailBy.get(a._id)?.classifiedLast24h ?? 0));
+  const backfillsBusy = states.filter((s) => !s.listing.done && s.lease && s.lease.until > now).length;
+  const backfillSlots = Number(sources.settings.fetchBackfills ?? 0);
+
+  const mailboxes = accounts.map((a) => {
+    const s = stateBy.get(a._id);
+    const m = mailBy.get(a._id);
+    const here = runningHere.get(a._id);
+    const leaseActive = !!(s?.lease && s.lease.until > now);
+    const lastSaved = m?.lastSavedAt?.getTime() ?? null;
+    const perMinute = m ? Math.round((m.last5m / 5) * 10) / 10 : 0;
+    const remaining = s && !s.listing.done && s.listing.estimatedTotal ? Math.max(0, s.listing.estimatedTotal - s.listing.listed) : null;
+
+    let verdict: Verdict;
+    const authProblem = a.status === 'error' || /revoked|reconnect|refresh token|Token refresh failed/i.test(`${s?.lastError ?? ''} ${a.lastSyncError ?? ''}`);
+    if (!sources.mailEnabled) verdict = { state: 'off', text: 'The full-mailbox download is turned off on this server (MAIL_PIPELINE_ENABLED).' };
+    else if (!sources.workersEnabled) verdict = { state: 'off', text: 'Background workers are off on this server (WORKERS_ENABLED=false).' };
+    else if (authProblem) verdict = { state: 'reconnect', text: `Gmail access failed: ${s?.lastError ?? a.lastSyncError ?? 'token refresh failed'}. The user must reconnect this mailbox.` };
+    else if (!s) verdict = { state: 'not_started', text: `Not started yet: waiting for a download slot (${backfillsBusy} of ${backfillSlots} busy).` };
+    else if (!s.listing.done) {
+      if (leaseActive && m?.last5m) verdict = { state: 'downloading', text: `Downloading history: ${perMinute}/min over the last 5 min.` };
+      else if (leaseActive && (lastSaved === null || now - lastSaved > STALL_MS)) {
+        const throttle = sources.throttle?.state(a._id);
+        const why = throttle?.pausedForMs ? ` Gmail rate-limited it; paused ${Math.ceil(throttle.pausedForMs / 1000)} s more.` : '';
+        verdict = { state: 'stalled', text: `Download is running but no new mail copy for ${lastSaved ? minutes(now - lastSaved) : 'its whole run'}.${why} It may be listing mail that is already stored.` };
+      } else if (leaseActive) verdict = { state: 'downloading', text: 'Downloading history (no copies in the last 5 min yet).' };
+      else if (s.lastError) verdict = { state: 'error', text: `Last run stopped with an error; it is retried within a minute: ${s.lastError}` };
+      else verdict = { state: 'waiting', text: `Waiting for a download slot (${backfillsBusy} of ${backfillSlots} busy).` };
+    } else {
+      const checked = (s.liveAt ?? s.lastRunAt)?.getTime() ?? 0;
+      if (s.lastError && !leaseActive) verdict = { state: 'error', text: `History downloaded, but the last new-mail check failed: ${s.lastError}` };
+      else if (now - checked < STALL_MS) verdict = { state: 'up_to_date', text: `History downloaded. New mail checked ${minutes(now - checked)} ago.` };
+      else verdict = { state: 'behind', text: `History downloaded, but new mail was last checked ${checked ? minutes(now - checked) + ' ago' : 'never'}.` };
+    }
+
+    const user = userBy.get(a.userId);
+    const classified = classifiedByUser.get(a.userId) ?? 0;
+    return {
+      accountId: a._id,
+      email: a.email,
+      user: { id: a.userId, email: user?.email ?? null, name: user?.name ?? null },
+      accountStatus: a.status,
+      connectedAt: iso(a.createdAt),
+      verdict,
+      download: s ? {
+        done: s.listing.done,
+        listed: s.listing.listed,
+        estimatedTotal: s.listing.estimatedTotal,
+        percent: s.listing.done ? 100 : s.listing.estimatedTotal ? Math.min(99, Math.round((s.listing.listed / s.listing.estimatedTotal) * 100)) : null,
+        etaMinutes: remaining !== null && perMinute > 0 ? Math.round(remaining / perMinute) : null,
+        window: queryWindow(s.listing.query),
+        hasSavedPosition: !!s.listing.pageToken,
+        startedAt: iso(s.listing.startedAt),
+        finishedAt: iso(s.listing.finishedAt),
+        lastRunAt: iso(s.lastRunAt),
+        newMailCheckedAt: iso(s.liveAt ?? null),
+        lastError: s.lastError,
+        failedMessages: s.failedIds.length,
+        lease: { active: leaseActive, until: s.lease ? iso(s.lease.until) : null },
+        runningOnThisServer: here ? { backfill: here.backfill, startedAt: here.startedAt, thisRun: here.summary } : null,
+      } : null,
+      copies: {
+        total: m?.total ?? 0,
+        oldestMailAt: iso(m?.oldest),
+        newestMailAt: iso(m?.newest),
+        lastSavedAt: iso(m?.lastSavedAt),
+        last5m: m?.last5m ?? 0,
+        last60m: m?.last60m ?? 0,
+        perMinute,
+      },
+      ai: {
+        waiting: m?.waiting ?? 0,
+        waitingLowPriority: m?.waitingLow ?? 0,
+        toExtract: m?.toExtract ?? 0,
+        extracted: m?.extracted ?? 0,
+        notFinance: m?.done ?? 0,
+        failed: m?.failed ?? 0,
+        classifiedLast24h: m?.classifiedLast24h ?? 0,
+        userClassifiedLast24h: classified,
+        dailyLimit,
+        dailyLimitReached: dailyLimit > 0 && classified >= dailyLimit,
+      },
+      financeSync: {
+        status: a.syncStatus,
+        pausedForFullDownload: sources.mailEnabled && !!s && !s.listing.done,
+        readThrough: iso(a.syncCursor ?? null),
+        lastSyncedAt: iso(a.lastSyncedAt ?? null),
+        lastError: a.lastSyncError ?? null,
+        failedMessages: a.syncFailedIds?.length ?? 0,
+        leaseActive: !!(a.syncLease && a.syncLease.until > now),
+      },
+      gmailThrottle: sources.throttle?.state(a._id) ?? null,
+      events: (live?.events ?? []).filter((e) => e.accountId === a._id).slice(0, 15),
+    };
+  });
+
+  const count = (state: Verdict['state']) => mailboxes.filter((b) => b.verdict.state === state).length;
+  return {
+    asOf: new Date(now).toISOString(),
+    server: {
+      instance: process.env.RAILWAY_REPLICA_ID ?? hostname(),
+      deployment: process.env.RAILWAY_DEPLOYMENT_ID ?? null,
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null,
+      startedAt: startedAt.toISOString(),
+      uptimeMinutes: Math.round(process.uptime() / 60),
+      memoryMb: Math.round(process.memoryUsage().rss / 1048576),
+      mailEnabled: sources.mailEnabled,
+      workersEnabled: sources.workersEnabled,
+      settings: sources.settings,
+      downloadsRunningHere: live?.runs.length ?? 0,
+      backfillsRunning: backfillsBusy,
+    },
+    totals: {
+      mailboxes: mailboxes.length,
+      downloading: count('downloading'),
+      waiting: count('waiting') + count('not_started'),
+      upToDate: count('up_to_date'),
+      needsAttention: count('stalled') + count('error') + count('reconnect') + count('behind'),
+      copiesLast5m: mailboxes.reduce((n, b) => n + b.copies.last5m, 0),
+      copiesLast60m: mailboxes.reduce((n, b) => n + b.copies.last60m, 0),
+      aiWaiting: mailboxes.reduce((n, b) => n + b.ai.waiting, 0),
+      aiFailed: mailboxes.reduce((n, b) => n + b.ai.failed, 0),
+    },
+    mailboxes,
+    recentEvents: (live?.events ?? []).slice(0, 50),
+  };
+}

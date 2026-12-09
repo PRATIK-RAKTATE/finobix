@@ -51,6 +51,12 @@ export type FetchOptions = {
 
 const reason = (error: unknown) => (error instanceof Error ? error.message.slice(0, 200) : 'unknown');
 
+/** Something that went wrong or changed course during a download, kept in memory for the admin page. */
+export type SyncEvent = { at: string; accountId: string; kind: string; message: string };
+const MAX_EVENTS = 300;
+
+type Run = { done: Promise<FetchSummary | undefined>; backfill: boolean; startedAt: Date; summary?: FetchSummary };
+
 /**
  * Downloads every message of a mailbox from EMAIL_SYNC_FLOOR to now and keeps
  * it current. The history is listed newest first (so recent months arrive
@@ -63,7 +69,8 @@ const reason = (error: unknown) => (error instanceof Error ? error.message.slice
  * has its own, larger pool, so big downloads never hold up other users' new mail.
  */
 export class MailFetchService {
-  private readonly runs = new Map<string, { done: Promise<FetchSummary | undefined>; backfill: boolean }>();
+  private readonly runs = new Map<string, Run>();
+  private readonly events: SyncEvent[] = [];
   private readonly stopping = new AbortController();
   private readonly concurrency: number;
   private readonly backfills: number;
@@ -83,6 +90,24 @@ export class MailFetchService {
 
   isRunning(accountId: string) {
     return this.runs.has(accountId);
+  }
+
+  /** What this server is doing right now (admin page). */
+  status() {
+    return {
+      concurrency: this.concurrency,
+      backfills: this.backfills,
+      liveEveryMs: this.liveEveryMs,
+      runs: [...this.runs.entries()].map(([accountId, r]) => ({
+        accountId, backfill: r.backfill, startedAt: r.startedAt.toISOString(), summary: r.summary ? { ...r.summary } : null,
+      })),
+      events: [...this.events].reverse(),
+    };
+  }
+
+  private note(accountId: string, kind: string, message: string) {
+    this.events.push({ at: new Date().toISOString(), accountId, kind, message: message.slice(0, 300) });
+    if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
   }
 
   /** Mailboxes whose history is still downloading. */
@@ -128,9 +153,10 @@ export class MailFetchService {
 
   syncAccount(accountId: string, backfill = true): Promise<FetchSummary | undefined> {
     if (this.runs.has(accountId)) return Promise.reject(new Error('Mailbox download already running'));
-    const done = this.run(accountId).finally(() => this.runs.delete(accountId));
-    this.runs.set(accountId, { done, backfill });
-    return done;
+    const entry = { backfill, startedAt: new Date() } as Run;
+    entry.done = this.run(accountId, entry).finally(() => this.runs.delete(accountId));
+    this.runs.set(accountId, entry);
+    return entry.done;
   }
 
   async stop(): Promise<void> {
@@ -138,7 +164,7 @@ export class MailFetchService {
     await Promise.allSettled([...this.runs.values()].map((r) => r.done));
   }
 
-  private async run(accountId: string): Promise<FetchSummary | undefined> {
+  private async run(accountId: string, entry?: Run): Promise<FetchSummary | undefined> {
     const account = await this.accounts.findOne({ _id: accountId, credentials: { $exists: true } });
     if (!account) return undefined;
     const owner = randomUUID();
@@ -187,6 +213,7 @@ export class MailFetchService {
     };
 
     const summary: FetchSummary = { listed: 0, stored: 0, skipped: 0, failed: 0, deleted: 0 };
+    if (entry) entry.summary = summary;
     const failedIds = new Set(state.failedIds);
     try {
       // Mail that failed before is retried first.
@@ -221,6 +248,7 @@ export class MailFetchService {
             } catch (error) {
               if (signal.aborted || liveStop.signal.aborted) return;
               logger.warn({ event: 'mail_live_failed', accountId, reason: reason(error) });
+              this.note(accountId, 'new_mail_check_failed', reason(error));
             }
           }
         })();
@@ -242,7 +270,10 @@ export class MailFetchService {
         const message = error instanceof GmailAuthError
           ? 'Gmail access was revoked or expired. Reconnect this mailbox.'
           : error instanceof Error ? error.message.slice(0, 300) : 'Download failed';
-        if (!this.stopping.signal.aborted) logger.warn({ event: 'mail_fetch_failed', accountId, reason: message });
+        if (!this.stopping.signal.aborted) {
+          logger.warn({ event: 'mail_fetch_failed', accountId, reason: message });
+          this.note(accountId, 'run_failed', message);
+        }
         await this.c.sync.updateOne(
           { _id: accountId, 'lease.owner': owner },
           { $set: { failedIds: [...failedIds].slice(-MAX_FAILED_IDS), lastRunAt: new Date(), lastError: this.stopping.signal.aborted ? null : message, lease: null, updatedAt: new Date() } },
@@ -279,6 +310,7 @@ export class MailFetchService {
         if (error instanceof GmailApiError && error.status === 400 && token) {
           query = await this.olderThanStored(account, query);
           token = undefined;
+          this.note(account._id, 'page_token_expired', `Gmail no longer accepted the saved position; listing again with ${query}`);
           await save({ 'listing.query': query, 'listing.pageToken': null });
           pending = list(undefined);
           continue;
@@ -387,6 +419,7 @@ export class MailFetchService {
       pageToken = page.nextPageToken;
     } while (pageToken);
     logger.info({ event: 'mail_history_gap_listed', accountId: account._id, since: new Date(since).toISOString() });
+    this.note(account._id, 'history_gap', `Gmail's change log had a gap; listed mail since ${new Date(since).toISOString()} again`);
     await save({ historyId: profile.historyId, liveAt: new Date(), failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
     return profile.historyId;
   }
@@ -405,6 +438,7 @@ export class MailFetchService {
     const todo = ids.filter((id) => !done.has(id));
     let next = 0;
     let halted: unknown;
+    let lastFailure = '';
     const worker = async () => {
       while (halted === undefined && next < todo.length) {
         if (signal.aborted) {
@@ -415,7 +449,8 @@ export class MailFetchService {
         for (let attempt = 1; ; attempt++) {
           try {
             const m = await this.gmail.getMessage(account, id);
-            if (!m.labelIds.some((l) => SKIP_LABELS.has(l))) {
+            // Old mail can still arrive through history (restored from trash, imported): nothing before the floor is kept.
+            if (!m.labelIds.some((l) => SKIP_LABELS.has(l)) && m.date >= EMAIL_SYNC_FLOOR - 86_400_000) {
               const r = await this.store.save(account, m);
               if (r.inserted) summary.stored++;
             }
@@ -431,6 +466,7 @@ export class MailFetchService {
               break;
             }
             if (attempt >= FETCH_ATTEMPTS || signal.aborted) {
+              lastFailure = reason(error);
               failed.push(id);
               summary.failed++;
               break;
@@ -441,6 +477,7 @@ export class MailFetchService {
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.concurrency, todo.length) }, worker));
+    if (failed.length && !signal.aborted) this.note(account._id, 'messages_failed', `${failed.length} messages could not be downloaded (retried next run): ${lastFailure}`);
     if (halted !== undefined) throw halted;
     return { done, failed };
   }

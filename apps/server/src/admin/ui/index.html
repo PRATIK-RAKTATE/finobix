@@ -47,6 +47,28 @@
         <p class="coverage"><strong>Retained mail dates</strong> <span id="mail-coverage"></span></p>
       </div>
 
+      <section class="sync" aria-labelledby="sync-title">
+        <div class="sync-heading">
+          <div>
+            <h2 id="sync-title">Gmail sync</h2>
+            <p id="sync-snapshot">Live status of every connected mailbox. Times are your local time.</p>
+          </div>
+          <div class="sync-actions">
+            <label class="toggle"><input id="sync-auto" type="checkbox" checked> Auto-refresh every 30 s</label>
+            <button id="sync-refresh" type="button">Refresh</button>
+          </div>
+        </div>
+        <p id="sync-error" class="error" role="alert" hidden></p>
+        <dl id="sync-totals" class="sync-totals"></dl>
+        <p id="sync-server" class="sync-server"></p>
+        <div id="sync-list" class="sync-list"></div>
+        <details class="sync-events">
+          <summary>Recent problems on this server <span id="sync-event-count"></span></summary>
+          <p class="sync-note">Kept in memory since the server started; a restart clears them. Full logs are in Railway.</p>
+          <ol id="sync-events"></ol>
+        </details>
+      </section>
+
       <section class="users" aria-labelledby="users-title">
         <div class="users-heading">
           <h2 id="users-title">Users</h2>
