@@ -29,7 +29,7 @@ import {
 import { MIN_TEXT_CHARS_PER_PAGE, extractDocumentText, fileExtension, openWithPasswords, renderPdfPage } from './document.service.js';
 import { parseJsonLoose, usageEntry } from './expense-extractor.service.js';
 import { alternateSpreadsheetRead, layoutStatementRead, printedSummary, type PrintedSummary } from './statement-verification.js';
-import { minorUnits } from './money.js';
+import { minorUnits, minorUnitsIfSafe } from './money.js';
 import { amountsInText, normalizeIsoDate, roundMoney, toIsoDate } from './expense-validation.js';
 
 export const PDF_CHUNK_PAGES = 3;
@@ -578,7 +578,15 @@ export function parseChunk(decision: unknown, text?: string | null): StatementCh
  */
 export function chunkRows(chunk: StatementChunkExtraction, pageTexts: Map<number, string> | undefined): { txns: Omit<ParsedTxn, 'rowIndex'>[]; problems: string[] } {
   const problems: string[] = [];
-  const amountsByPage = pageTexts && new Map([...pageTexts].map(([page, text]) => [page, new Set(amountsInText(text).map(value => minorUnits(value)))]));
+  const amountsByPage = pageTexts && new Map([...pageTexts].map(([page, text]) => {
+    const amounts = new Set<number>();
+    // Page text also contains numeric reference IDs that cannot be represented as paise.
+    for (const value of amountsInText(text)) {
+      const paise = minorUnitsIfSafe(value);
+      if (paise !== undefined) amounts.add(paise);
+    }
+    return [page, amounts];
+  }));
   const txns: Omit<ParsedTxn, 'rowIndex'>[] = [];
   for (const row of chunk.transactions) {
     const date = normalizeIsoDate(row.date);

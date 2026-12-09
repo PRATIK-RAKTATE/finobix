@@ -31,6 +31,7 @@ export function ItrPage() {
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(params);
     next.set(key, value);
+    if (key === 'fy' || (key === 'tab' && value !== 'bills')) next.delete('bill');
     setParams(next, { replace: true });
   };
 

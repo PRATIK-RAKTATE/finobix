@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import { Copy, Receipt } from 'lucide-react';
 import { LoadMore, Pill } from '../../components/itr/ItrUi';
 import { EmptyState, ErrorBanner, FINOBIX_SELECT_CLASS, Skeleton } from '../../components/ui';
@@ -13,7 +14,14 @@ export function BillsTab({ fy }: { fy: string }) {
   const [status, setStatus] = useState('');
   const [section, setSection] = useState('');
   const [duplicates, setDuplicates] = useState<'' | 'true' | 'false'>('false');
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const openId = params.get('bill');
+  const setOpenId = (id: string | null) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set('bill', id);
+    else next.delete('bill');
+    setParams(next, { replace: true });
+  };
 
   const filters = { status, section, duplicates };
   const query = useInfiniteQuery({

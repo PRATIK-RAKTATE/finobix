@@ -25,10 +25,11 @@ export function classifyDocumentText(text: string): ItrDocument['kind'] {
     && /\b(?:balance|dr\/?cr)\b/i.test(text) && /\b(?:narration|particulars|description|transactions?)\b/i.test(text);
   const strongInvoice = /\b(?:tax invoice|invoice\s*(?:no\.?|number|#)|receipt\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number|#))/i.test(text);
   const invoice = strongInvoice || /\b(?:(?:amount|total) paid|amount payable|bill date|consumer\s*(?:no\.?|number)|gstin)\b/i.test(text);
+  const transactionStatement = /^\s*(?:(?:phonepe|upi)\s+)?transaction\s+statement\b/im.test(text);
   // Bills also print "Date / Description / Amount / Balance"; a statement lists many dated money rows.
   const datedRows = text.split('\n').filter(line => DATED_ROW.test(line)).length;
   if (datedRows >= 3 && (table || statement)) return 'statement';
-  if (statement && account && !strongInvoice) return 'statement';
+  if ((transactionStatement || (statement && account)) && !strongInvoice) return 'statement';
   if (invoice) return 'bill';
   if (table || statement) return 'statement';
   return undefined;

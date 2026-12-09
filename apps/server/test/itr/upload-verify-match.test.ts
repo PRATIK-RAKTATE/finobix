@@ -35,6 +35,7 @@ test('upload classifies invoice evidence and statement tables and bounds archive
   assert.equal(classifyDocumentText('Statement Period\nAccount No. 1234\nDate Narration Debit Credit Balance'), 'statement');
   assert.equal(classifyDocumentText('Tax Invoice No. A-2026\nTotal amount paid 100.50'), 'bill');
   assert.equal(classifyDocumentText('Some ambiguous content'), undefined);
+  assert.equal(classifyDocumentText('Transaction Statement for 98XXXXXX42\nDate Transaction Details Type Amount\nApr 10, 2026 Paid to merchant DEBIT ₹250\nTransaction ID T2604101234567890123456'), 'statement');
   // Bills that print a Date / Description / Amount / Balance table stay bills.
   assert.equal(classifyDocumentText('Electricity Bill\nConsumer No 1234\nBill Date 05-04-2026  Due Date 20-04-2026\nDescription  Units  Amount\nEnergy charges 120 900.00\nPrevious Balance 0.00\nTotal Amount Payable 1,020.00'), 'bill');
   assert.equal(classifyDocumentText('Fiber broadband\nAccount No 1100\nStatement Date 01-04-2026\nTransactions\nDate Description Amount\n01-04 Plan rental 999.00\nBalance due 1,178.82\nTax Invoice No INV-22'), 'bill');

@@ -1,22 +1,22 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Mail, Pause, Play, RotateCcw, Search, Square } from 'lucide-react';
-import type { ItrDocumentDto, ItrMailboxSearch, ItrRunDto } from '@finobix/contracts';
+import { Mail, Pause, Play, RotateCcw, Search, Square } from 'lucide-react';
+import type { ItrMailboxSearch, ItrRunDto } from '@finobix/contracts';
 import { useToast } from '../../components/Toast';
-import { ConsentDialog, Dropzone, Pill, SectionTitle, Stat, errorText, type Tone } from '../../components/itr/ItrUi';
-import { EmptyState, ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, Skeleton } from '../../components/ui';
+import { ConsentDialog, Pill, SectionTitle, Stat, errorText, type Tone } from '../../components/itr/ItrUi';
+import { ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, Skeleton } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatRelativeTime } from '../../lib/date';
 import {
   ITR_BILL_STATUSES,
-  ITR_DOCUMENT_STATUS_LABELS,
   ITR_MATCH_STATUSES,
   itrApi,
   itrKeys,
   sectionLabel,
 } from '../../lib/itr';
 import { formatPaise } from '../../lib/money';
+import { UploadsPanel } from './UploadsPanel';
 
 const RUN_LABEL: Record<ItrRunDto['state'], { label: string; tone: Tone }> = {
   discovering: { label: 'Searching mail', tone: 'info' },
@@ -26,8 +26,6 @@ const RUN_LABEL: Record<ItrRunDto['state'], { label: string; tone: Tone }> = {
   completed: { label: 'Completed', tone: 'positive' },
   failed: { label: 'Failed', tone: 'danger' },
 };
-
-const ACTIVE_DOC = new Set<ItrDocumentDto['status']>(['uploaded', 'classifying', 'extracting', 'check1', 'check2', 'crosscheck', 'matching']);
 
 function formatEta(seconds: number | null): string | null {
   if (seconds === null) return null;
@@ -67,7 +65,6 @@ export function OverviewTab({ fy, notice, onNavigate }: { fy: string; notice: st
   const { toast } = useToast();
   const [consentOpen, setConsentOpen] = useState(false);
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   const statusQuery = useQuery({
     queryKey: itrKeys.status(fy),
@@ -76,11 +73,6 @@ export function OverviewTab({ fy, notice, onNavigate }: { fy: string; notice: st
   });
   const summaryQuery = useQuery({ queryKey: itrKeys.summary(fy), queryFn: () => itrApi.reconcileSummary(fy) });
   const accountsQuery = useQuery({ queryKey: ['email', 'accounts'], queryFn: api.getEmailAccounts });
-  const documentsQuery = useQuery({
-    queryKey: itrKeys.documents(fy),
-    queryFn: () => itrApi.documents({ fy, limit: 20 }),
-    refetchInterval: (q) => (q.state.data?.items.some((d) => ACTIVE_DOC.has(d.status)) ? 3000 : false),
-  });
 
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: itrKeys.all });
 
@@ -100,25 +92,6 @@ export function OverviewTab({ fy, notice, onNavigate }: { fy: string; notice: st
     onError: (err) => toast({ title: 'Action failed', description: errorText(err, 'Try again shortly.'), variant: 'error' }),
   });
 
-  const upload = useMutation({
-    mutationFn: (files: File[]) => itrApi.uploadDocuments(fy, files, setUploadProgress),
-    onSuccess: async (docs) => {
-      setUploadProgress(null);
-      await refreshAll();
-      toast({ title: `${docs.length} file${docs.length === 1 ? '' : 's'} uploaded`, description: 'Finobix is classifying them as bills or statements.', variant: 'success' });
-    },
-    onError: (err) => {
-      setUploadProgress(null);
-      toast({ title: 'Upload failed', description: errorText(err, 'Could not upload the files.'), variant: 'error' });
-    },
-  });
-
-  const setKind = useMutation({
-    mutationFn: ({ id, kind }: { id: string; kind: 'bill' | 'statement' }) => itrApi.setDocumentKind(id, kind),
-    onSuccess: refreshAll,
-    onError: (err) => toast({ title: 'Could not change type', description: errorText(err, 'Try again.'), variant: 'error' }),
-  });
-
   const status = statusQuery.data;
   const run = status?.run ?? null;
   const runActive = run && ['discovering', 'running'].includes(run.state);
@@ -126,6 +99,8 @@ export function OverviewTab({ fy, notice, onNavigate }: { fy: string; notice: st
 
   return (
     <div className="space-y-6">
+      <UploadsPanel key={fy} fy={fy} />
+
       {/* Gmail scan */}
       <section className="finobix-card p-5">
         <SectionTitle
@@ -282,73 +257,6 @@ export function OverviewTab({ fy, notice, onNavigate }: { fy: string; notice: st
         ) : (
           <p className="text-sm text-[var(--color-ink-secondary)]">No extracted bills yet for {fy}.</p>
         )}
-      </section>
-
-      {/* Uploads */}
-      <section className="finobix-card p-5">
-        <SectionTitle>Upload bills and statements</SectionTitle>
-        <Dropzone
-          accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.docx,.xls,.xlsx,.csv,.txt,.zip"
-          multiple
-          disabled={upload.isPending}
-          progress={uploadProgress}
-          onFiles={(files) => upload.mutate(files)}
-          title="Drop files here or click to choose"
-          hint="PDF, images, DOCX, XLS, XLSX, CSV, TXT or ZIP · up to 40 files, 25 MB each, 100 MB per upload. Finobix decides whether each file is a bill or a statement — you can change it below."
-        />
-
-        <div className="mt-5">
-          {documentsQuery.isLoading ? (
-            <Skeleton className="h-20 w-full" />
-          ) : documentsQuery.isError ? (
-            <ErrorBanner message={errorText(documentsQuery.error, 'Could not load uploads.')} onRetry={() => void documentsQuery.refetch()} />
-          ) : !documentsQuery.data?.items.length ? (
-            <EmptyState icon={<FileText className="h-5 w-5" />} title="No uploads yet" description={`Files you upload for ${fy} appear here with their processing status.`} />
-          ) : (
-            <ul className="divide-y divide-[var(--color-border-faded)]">
-              {documentsQuery.data.items.map((doc) => (
-                <li key={doc.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-[var(--color-ink-primary)]">{doc.filename}</p>
-                    <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
-                      {(doc.size / 1024).toFixed(0)} KB · {formatRelativeTime(doc.createdAt)}
-                      {doc.origin === 'capture' ? ' · from receipt capture' : ''}
-                      {doc.error ? <span className="text-[var(--color-danger-text)]"> · {doc.error}</span> : null}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Pill tone={doc.status === 'ready' ? 'positive' : doc.status === 'error' ? 'danger' : doc.status === 'needs_review' ? 'warning' : 'info'}>
-                      {ITR_DOCUMENT_STATUS_LABELS[doc.status]}
-                    </Pill>
-                    <select
-                      aria-label={`Type of ${doc.filename}`}
-                      value={doc.kind ?? ''}
-                      disabled={setKind.isPending}
-                      onChange={(e) => setKind.mutate({ id: doc.id, kind: e.target.value as 'bill' | 'statement' })}
-                      className="h-[30px] rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs font-medium text-[var(--color-ink-primary)]"
-                    >
-                      <option value="" disabled>
-                        Unclassified
-                      </option>
-                      <option value="bill">Bill</option>
-                      <option value="statement">Statement</option>
-                    </select>
-                    {doc.statementId ? (
-                      <Link to={`/itr/statements/${doc.statementId}?fy=${fy}`} className="text-xs font-semibold underline">
-                        Open statement
-                      </Link>
-                    ) : null}
-                    {doc.billIds.length ? (
-                      <button type="button" className="text-xs font-semibold underline" onClick={() => onNavigate('bills')}>
-                        {doc.billIds.length} bill{doc.billIds.length === 1 ? '' : 's'}
-                      </button>
-                    ) : null}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       </section>
 
       <ConsentDialog

@@ -89,19 +89,6 @@ export const ITR_STATEMENT_STATUS_LABELS: Record<ItrStatementStatus, string> = {
   error: 'Error',
 };
 
-export const ITR_DOCUMENT_STATUS_LABELS: Record<ItrDocumentDto['status'], string> = {
-  uploaded: 'Uploaded',
-  classifying: 'Classifying',
-  extracting: 'Extracting',
-  check1: 'Checking totals',
-  check2: 'Second read',
-  crosscheck: 'Cross-checking',
-  matching: 'Matching',
-  ready: 'Ready',
-  needs_review: 'Needs review',
-  error: 'Error',
-};
-
 export const BAND_LABELS: Record<ItrBand, string> = {
   high: 'High',
   medium: 'Medium',
@@ -346,6 +333,7 @@ export const itrKeys = {
   consent: ['itr', 'consent'] as const,
   status: (fy: string) => ['itr', 'status', fy] as const,
   documents: (fy: string) => ['itr', 'documents', fy] as const,
+  document: (id: string) => ['itr', 'document', id] as const,
   bills: (fy: string, filters: Record<string, unknown>) => ['itr', 'bills', fy, filters] as const,
   bill: (id: string) => ['itr', 'bill', id] as const,
   statements: (fy: string) => ['itr', 'statements', fy] as const,

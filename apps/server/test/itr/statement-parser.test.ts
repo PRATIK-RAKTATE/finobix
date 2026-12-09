@@ -224,7 +224,7 @@ test('chunk rows: amounts must appear in the page text', () => {
       { page: 1, date: 'yesterday', narration: 'BROKEN', ref: null, debit: 5, credit: null, balance: null, originalAmount: null, originalCurrency: null },
     ],
   };
-  const { txns, problems } = chunkRows(chunk, new Map([[1, '01/04/2025 UPI SWIGGY 412.00 9,588.00\n02/04/2025 POS GOOGLE 1,999.99']]));
+  const { txns, problems } = chunkRows(chunk, new Map([[1, '01/04/2025 UPI SWIGGY 412.00 9,588.00\nTransaction ID T2504011234567890123456\n02/04/2025 POS GOOGLE 1,999.99']]));
   assert.equal(txns.length, 2);
   assert.equal(txns[0].grounded, true);
   assert.equal(txns[1].grounded, false);

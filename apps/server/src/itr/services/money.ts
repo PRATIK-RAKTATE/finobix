@@ -6,6 +6,13 @@ import { normalizeIsoDate } from './expense-validation.js';
 /** Parse the decimal representation before rounding to avoid float multiplication at half cents. */
 export function minorUnits(value: number, decimals = 2): number {
   if (!Number.isFinite(value)) throw new RangeError('Invalid monetary value');
+  const converted = minorUnitsIfSafe(value, decimals);
+  if (converted === undefined) throw new RangeError('Monetary value is outside the supported range');
+  return converted;
+}
+
+export function minorUnitsIfSafe(value: number, decimals = 2): number | undefined {
+  if (!Number.isFinite(value)) return undefined;
   const [mantissa, exponent = '0'] = Math.abs(value).toString().split('e');
   const [integer, fraction = ''] = mantissa.split('.');
   const digits = integer + fraction;
@@ -13,8 +20,7 @@ export function minorUnits(value: number, decimals = 2): number {
   const kept = split > 0 ? digits.padEnd(split, '0').slice(0, split) : '0';
   const round = split >= 0 && Number(digits[split] ?? '0') >= 5;
   const converted = (Number(kept) + Number(round)) * Math.sign(value);
-  if (!Number.isSafeInteger(converted)) throw new RangeError('Monetary value is outside the supported range');
-  return converted || 0;
+  return Number.isSafeInteger(converted) ? converted || 0 : undefined;
 }
 
 export function foreignMinor(currency: string, amount: number): ForeignAmount {
