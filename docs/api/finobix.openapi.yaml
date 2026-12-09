@@ -1397,6 +1397,55 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/users/{id}/mailboxes:
+    get:
+      tags: [Admin]
+      operationId: getAdminUserMailboxes
+      summary: Read retained mail counts and date ranges per Gmail mailbox
+      description: Requires an authenticated user in ADMIN_EMAILS. Counts are based on existing Finobix records. Legacy financial records without a mailbox ID and records from disconnected mailboxes are included in unassigned.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Connected mailboxes and unassigned retained mail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [mailboxes, unassigned]
+                    properties:
+                      mailboxes:
+                        type: array
+                        items:
+                          allOf:
+                            - $ref: "#/components/schemas/AdminMailboxDetail"
+                            - type: object
+                              required: [id, email, status]
+                              properties:
+                                id: { type: string }
+                                email: { type: string, format: email }
+                                status: { type: string, enum: [connected, error] }
+                      unassigned:
+                        $ref: "#/components/schemas/AdminMailboxDetail"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/users/{id}/storage:
     get:
       tags: [Admin]
@@ -2051,6 +2100,21 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    AdminMailboxDetail:
+      type: object
+      required: [mailCopies, financialEmails]
+      properties:
+        mailCopies:
+          $ref: "#/components/schemas/AdminMailDateRange"
+        financialEmails:
+          $ref: "#/components/schemas/AdminMailDateRange"
+    AdminMailDateRange:
+      type: object
+      required: [count, oldestMailAt, newestMailAt]
+      properties:
+        count: { type: integer, minimum: 0 }
+        oldestMailAt: { type: [string, "null"], format: date-time }
+        newestMailAt: { type: [string, "null"], format: date-time }
     AdminMailboxUsage:
       type: object
       required: [connectedAccounts, syncedMails, financialEmailRecords, oldestMailAt, newestMailAt]

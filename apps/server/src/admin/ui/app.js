@@ -11,8 +11,13 @@ const refresh = select('refresh');
 const previous = select('previous');
 const next = select('next');
 const pageStatus = select('page-status');
+const mailboxDialog = select('mailbox-dialog');
+const mailboxStatus = select('mailbox-status');
+const mailboxResults = select('mailbox-results');
+const mailboxRows = select('mailbox-rows');
 
 const PAGE_SIZE = 25;
+const SESSION_KEY = 'finobix_admin_session';
 const number = new Intl.NumberFormat();
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
@@ -20,10 +25,12 @@ let token = null;
 let cursorTrail = [null];
 let nextCursor = null;
 let loading = false;
+let mailboxRequest;
 
-async function api(path, { accessToken, body, method = 'GET' } = {}) {
+async function api(path, { accessToken, body, method = 'GET', signal } = {}) {
   const response = await fetch('/v1' + path, {
     method,
+    signal,
     credentials: 'omit',
     headers: {
       Accept: 'application/json',
@@ -47,6 +54,8 @@ function message(element, text) {
 
 function showSignIn(error = '') {
   token = null;
+  try { sessionStorage.removeItem(SESSION_KEY); } catch { /* Storage may be blocked. */ }
+  if (mailboxDialog.open) mailboxDialog.close();
   cursorTrail = [null];
   nextCursor = null;
   loading = false;
@@ -58,6 +67,15 @@ function showSignIn(error = '') {
   login.reset();
   message(loginError, error);
   select('email').focus();
+}
+
+async function showDashboard(accessToken) {
+  token = accessToken;
+  signIn.hidden = true;
+  signOut.hidden = false;
+  dashboard.hidden = false;
+  select('dashboard-title').focus();
+  await loadPage([null]);
 }
 
 login.addEventListener('submit', async (event) => {
@@ -76,13 +94,9 @@ login.addEventListener('submit', async (event) => {
       message(loginError, 'This Finobix account does not have admin access.');
       return;
     }
-    token = session.accessToken;
-    signIn.hidden = true;
-    signOut.hidden = false;
-    dashboard.hidden = false;
-    select('dashboard-title').focus();
+    try { sessionStorage.setItem(SESSION_KEY, session.accessToken); } catch { /* Storage may be blocked. */ }
     login.reset();
-    await loadPage([null]);
+    await showDashboard(session.accessToken);
   } catch (error) {
     message(loginError, error.message);
   } finally {
@@ -125,6 +139,66 @@ function cell(row, value, className = '') {
   return cell;
 }
 
+mailboxDialog.addEventListener('close', () => {
+  if (mailboxDialog.open) return;
+  mailboxRequest?.abort();
+  mailboxRows.replaceChildren();
+});
+
+function renderMailbox(mailbox, label, status) {
+  const row = mailboxRows.insertRow();
+  const identity = cell(row, '', 'identity');
+  const name = document.createElement('strong');
+  name.textContent = label;
+  identity.append(name);
+  if (status) {
+    const detail = document.createElement('small');
+    detail.textContent = status;
+    identity.append(detail);
+  }
+  for (const mail of [mailbox.mailCopies, mailbox.financialEmails]) {
+    cell(row, number.format(mail.count), 'number');
+    cell(row, dateRange(mail.oldestMailAt, mail.newestMailAt), 'date');
+  }
+}
+
+async function openMailboxes(user) {
+  const accessToken = token;
+  mailboxRequest?.abort();
+  const request = new AbortController();
+  mailboxRequest = request;
+  select('mailbox-user').textContent = user.name ? user.name + ' · ' + user.email : user.email;
+  mailboxRows.replaceChildren();
+  mailboxResults.hidden = true;
+  select('mailbox-unassigned-note').hidden = true;
+  mailboxStatus.classList.remove('error');
+  mailboxStatus.textContent = 'Loading mailboxes…';
+  mailboxDialog.showModal();
+  try {
+    const { mailboxes, unassigned } = await api('/admin/users/' + encodeURIComponent(user.id) + '/mailboxes', {
+      accessToken, signal: request.signal,
+    });
+    if (request.signal.aborted || token !== accessToken || !mailboxDialog.open) return;
+    for (const mailbox of mailboxes) {
+      renderMailbox(mailbox, mailbox.email, mailbox.status === 'error' ? 'Needs attention' : 'Connected');
+    }
+    const hasUnassigned = unassigned.mailCopies.count > 0 || unassigned.financialEmails.count > 0;
+    if (hasUnassigned) {
+      renderMailbox(unassigned, 'Unassigned mailbox');
+      select('mailbox-unassigned-note').hidden = false;
+    }
+    mailboxResults.hidden = !mailboxes.length && !hasUnassigned;
+    mailboxStatus.textContent = mailboxes.length ? '' : 'No Gmail mailboxes connected.';
+  } catch (error) {
+    if (request.signal.aborted || token !== accessToken || !mailboxDialog.open) return;
+    if ([401, 403].includes(error.status)) showSignIn(error.message);
+    else {
+      mailboxStatus.classList.add('error');
+      mailboxStatus.textContent = error.message;
+    }
+  }
+}
+
 function renderUser(user) {
   const row = rows.insertRow();
   const identity = cell(row, '', 'identity');
@@ -137,6 +211,15 @@ function renderUser(user) {
     identity.append(email);
   }
   cell(row, user.signedIn ? 'Signed in' : 'Signed out', user.signedIn ? 'session active' : 'session');
+  if (user.connectedAccounts || user.syncedMails || user.financialEmailRecords) {
+    const mailboxes = document.createElement('button');
+    mailboxes.type = 'button';
+    mailboxes.className = 'mailbox-button';
+    mailboxes.textContent = 'View mailboxes';
+    mailboxes.setAttribute('aria-label', 'View Gmail mailboxes for ' + user.email);
+    mailboxes.addEventListener('click', () => openMailboxes(user));
+    identity.append(mailboxes);
+  }
   cell(row, number.format(user.connectedAccounts), 'number');
   cell(row, number.format(user.syncedMails), 'number');
   cell(row, number.format(user.financialEmailRecords), 'number');
@@ -219,3 +302,7 @@ async function loadPage(trail) {
 refresh.addEventListener('click', () => loadPage(cursorTrail));
 previous.addEventListener('click', () => loadPage(cursorTrail.slice(0, -1)));
 next.addEventListener('click', () => loadPage([...cursorTrail, nextCursor]));
+
+let savedSession;
+try { savedSession = sessionStorage.getItem(SESSION_KEY); } catch { /* Storage may be blocked. */ }
+if (savedSession) void showDashboard(savedSession);

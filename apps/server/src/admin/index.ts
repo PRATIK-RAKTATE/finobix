@@ -18,7 +18,7 @@ const connectedAccounts: Filter<EmailAccount> = { status: { $in: ['connected', '
 const dbOptions = { maxTimeMS: 5_000 };
 
 type CountByUser = { _id: string; count: number };
-type MailRollup = CountByUser & { oldest: Date | null; newest: Date | null };
+type MailRollup = { _id: string | null; count: number; oldest: Date | null; newest: Date | null };
 
 function mailUsage(accounts: number, full?: MailRollup, financial?: MailRollup) {
   const oldest = [full?.oldest, financial?.oldest].flatMap((date) => date ? [date.getTime()] : []);
@@ -32,11 +32,19 @@ function mailUsage(accounts: number, full?: MailRollup, financial?: MailRollup) 
   };
 }
 
-function rollupMail(collection: Collection, field: string, filter: Document, groupId: string | null) {
+function rollupMail(collection: Collection, field: string, filter: Document, groupId: string | Document | null) {
   return collection.aggregate<MailRollup>([
     { $match: filter },
     { $group: { _id: groupId, count: { $sum: 1 }, oldest: { $min: field }, newest: { $max: field } } },
   ], dbOptions);
+}
+
+function mailDateRange(rollup?: MailRollup) {
+  return {
+    count: rollup?.count ?? 0,
+    oldestMailAt: rollup?.oldest?.toISOString() ?? null,
+    newestMailAt: rollup?.newest?.toISOString() ?? null,
+  };
 }
 
 function mailBytes(collection: Collection, filter: Document) {
@@ -137,6 +145,45 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
         ...mailUsage(countByUser.get(user._id) ?? 0, fullByUser.get(user._id), financialByUser.get(user._id)),
       })),
       nextCursor,
+    });
+  });
+
+  api.get('/users/:id/mailboxes', requireAdmin, adminLimit, async (req, res) => {
+    const userId = parse(id, req.params.id);
+    const user = await users.findOne({ _id: userId, ...availableUsers }, { ...dbOptions, projection: { _id: 1 } });
+    if (!user) throw new ApiError('RESOURCE_NOT_FOUND');
+
+    const mailboxes = await accounts.find<Pick<EmailAccount, '_id' | 'email' | 'status'>>(
+      { userId, ...connectedAccounts },
+      { ...dbOptions, projection: { _id: 1, email: 1, status: 1 }, sort: { email: 1 } },
+    ).toArray();
+    const mailboxIds = mailboxes.map((mailbox) => mailbox._id);
+    const connectedMailbox = (field: string) => ({ $cond: [{ $in: [field, mailboxIds] }, field, null] });
+    const [full, financial] = await Promise.all([
+      rollupMail(fullMail, '$date', { userId }, connectedMailbox('$accountId')).toArray(),
+      rollupMail(financialMail, '$receivedAt', { userId, ...emailRecords }, {
+        // Older finance records may have a bare Gmail ID or a legacy: prefix.
+        $let: {
+          vars: { ref: { $split: [{ $ifNull: ['$sourceRef', ''] }, ':'] } },
+          in: {
+            $cond: [
+              { $gt: [{ $size: '$$ref' }, 1] },
+              { $let: { vars: { mailbox: { $arrayElemAt: ['$$ref', 0] } }, in: connectedMailbox('$$mailbox') } },
+              null,
+            ],
+          },
+        },
+      }).toArray(),
+    ]);
+    const fullByMailbox = new Map(full.map((row) => [row._id, row]));
+    const financialByMailbox = new Map(financial.map((row) => [row._id, row]));
+    const usage = (mailboxId: string | null) => ({
+      mailCopies: mailDateRange(fullByMailbox.get(mailboxId)),
+      financialEmails: mailDateRange(financialByMailbox.get(mailboxId)),
+    });
+    ok(res, {
+      mailboxes: mailboxes.map(({ _id, email, status }) => ({ id: _id, email, status, ...usage(_id) })),
+      unassigned: usage(null),
     });
   });
 

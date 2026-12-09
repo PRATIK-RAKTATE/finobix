@@ -101,6 +101,28 @@ tbody tr:hover { background: #f8fbfa; }
 .error, .sign-in .error { color: #a12626; }
 #dashboard-error { margin-bottom: 1rem; }
 
+.mailbox-button { margin-top: .35rem; white-space: nowrap; }
+#mailbox-dialog {
+  width: min(900px, 100% - 28px);
+  max-height: calc(100% - 28px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0;
+  color: inherit;
+  background: #fff;
+  box-shadow: 0 14px 44px #193b3435;
+}
+#mailbox-dialog::backdrop { background: #142b29a0; }
+.dialog-heading { display: flex; justify-content: space-between; align-items: start; gap: 1rem; padding: 18px 20px; }
+.dialog-heading form { display: block; margin: 0; }
+.dialog-heading button { margin: 0; }
+#mailbox-user { color: var(--muted); margin-top: .35rem; overflow-wrap: anywhere; }
+#mailbox-status, #mailbox-unassigned-note { padding: 0 20px 18px; font-size: .85rem; color: var(--muted); }
+#mailbox-status:empty { display: none; }
+#mailbox-status.error { color: #a12626; }
+#mailbox-unassigned-note { padding-top: 12px; }
+#mailbox-dialog table { min-width: 740px; }
+
 @media (max-width: 760px) {
   .container { width: calc(100% - 28px); }
   main { padding-top: 24px; }

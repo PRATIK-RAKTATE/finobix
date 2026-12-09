@@ -79,5 +79,34 @@
       <p class="storage-note">Storage measurement covers uploaded files and attachments, plus logical database bytes for retained mail.</p>
     </section>
   </main>
+  <dialog id="mailbox-dialog" aria-labelledby="mailbox-title" aria-describedby="mailbox-user">
+    <div class="dialog-heading">
+      <div>
+        <h2 id="mailbox-title">Gmail sync by mailbox</h2>
+        <p id="mailbox-user"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit" autofocus>Close</button>
+      </form>
+    </div>
+    <p id="mailbox-status" role="status"></p>
+    <div id="mailbox-results" hidden>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Mailbox sync table">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Gmail mailbox</th>
+              <th scope="col" class="number">Mail copies</th>
+              <th scope="col">Mail-copy dates (UTC)</th>
+              <th scope="col" class="number">Financial emails</th>
+              <th scope="col">Financial-email dates (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="mailbox-rows"></tbody>
+        </table>
+      </div>
+      <p id="mailbox-unassigned-note" hidden>Unassigned records include mail retained after disconnecting a mailbox and older records without a saved mailbox ID.</p>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -9,6 +9,7 @@ import { BSON } from 'mongodb';
 import { createApp } from '../src/app.js';
 import type { Session, User } from '../src/auth/index.js';
 import { createBrainer } from '../src/brainer/index.js';
+import type { EmailAccount } from '../src/email/models.js';
 import { createBlobStore } from '../src/shared/blob-store.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase } from '../src/shared/db.js';
@@ -68,18 +69,24 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
   const january = new Date('2026-01-01T00:00:00.000Z');
   const february = new Date('2026-02-01T00:00:00.000Z');
   const march = new Date('2026-03-01T00:00:00.000Z');
-  const fullMail = [{ userId: admin.id, date: february, text: 'private message' }, { userId: admin.id, date: march }];
-  const rawMail = { userId: admin.id, source: 'email', sourceRef: 'one', receivedAt: january };
+  const fullMail = [
+    { userId: admin.id, accountId: 'mailbox-one', date: february, text: 'private message' },
+    { userId: admin.id, accountId: 'mailbox-two', date: march },
+    { userId: admin.id, accountId: 'mailbox-three', date: february },
+  ];
+  const rawMail = { userId: admin.id, source: 'email', sourceRef: 'mailbox-two:one', receivedAt: january };
+  const legacyMail = { ...rawMail, sourceRef: 'legacy:two' };
+  const mailboxCredentials = { iv: 'fixture', tag: 'fixture', ciphertext: 'private OAuth token' };
   await Promise.all([
-    database.db.collection('email_accounts').insertMany([
-      { userId: admin.id, email: 'one@example.com', status: 'connected', credentials: { ciphertext: 'private OAuth token' } },
-      { userId: admin.id, email: 'two@example.com', status: 'error', credentials: { ciphertext: 'private OAuth token' } },
-      { userId: admin.id, email: 'three@example.com', status: 'disconnected', credentials: { ciphertext: 'private OAuth token' } },
-      { userId: viewer.id, email: 'four@example.com', status: 'connected' },
+    database.db.collection<Pick<EmailAccount, '_id' | 'userId' | 'email' | 'status' | 'credentials'>>('email_accounts').insertMany([
+      { _id: 'mailbox-one', userId: admin.id, email: 'one@example.com', status: 'connected', credentials: mailboxCredentials },
+      { _id: 'mailbox-two', userId: admin.id, email: 'two@example.com', status: 'error', credentials: mailboxCredentials },
+      { _id: 'mailbox-three', userId: admin.id, email: 'three@example.com', status: 'disconnected', credentials: mailboxCredentials },
+      { _id: 'mailbox-four', userId: viewer.id, email: 'four@example.com', status: 'connected' },
     ]),
     database.db.collection('mail_messages').insertMany(fullMail),
     database.db.collection('raw_messages').insertMany([
-      rawMail, { ...rawMail, source: 'sms', sourceRef: 'not an email', receivedAt: new Date(0) },
+      rawMail, legacyMail, { ...rawMail, source: 'sms', sourceRef: 'not an email', receivedAt: new Date(0) },
     ]),
     blobs.put(admin.id, 'mail/att/body', Buffer.alloc(9), 'application/octet-stream'),
     blobs.put(admin.id, 'receipt', Buffer.alloc(5), 'application/octet-stream'),
@@ -94,12 +101,14 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
 
   const endpoint = '/v1/admin/overview';
   const storage = `/v1/admin/users/${admin.id}/storage`;
-  for (const path of [endpoint, storage]) {
+  const mailboxes = `/v1/admin/users/${admin.id}/mailboxes`;
+  for (const path of [endpoint, storage, mailboxes]) {
     assert.equal((await call(path)).status, 401);
     assert.equal((await call(path, normalToken)).status, 403);
   }
   assert.equal((await call(endpoint + '?limit=51', token)).status, 422);
   assert.equal((await call('/v1/admin/users/missing/storage', token)).status, 404);
+  assert.equal((await call('/v1/admin/users/missing/mailboxes', token)).status, 404);
 
   const results = [];
   let cursor: string | null = null;
@@ -112,8 +121,8 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
     assert.equal(data.summary.registeredUsers, 3);
     assert.equal(data.summary.signedInUsers, 2);
     assert.equal(data.summary.connectedAccounts, 2);
-    assert.equal(data.summary.syncedMails, 2);
-    assert.equal(data.summary.financialEmailRecords, 1);
+    assert.equal(data.summary.syncedMails, 3);
+    assert.equal(data.summary.financialEmailRecords, 2);
     assert.equal(data.summary.oldestMailAt, january.toISOString());
     assert.equal(data.summary.newestMailAt, march.toISOString());
     results.push(data.users[0]);
@@ -123,15 +132,33 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
   assert.equal(new Set(results.map((user) => user.id)).size, 3);
   assert.deepEqual(results.find((user) => user.id === admin.id), {
     id: admin.id, email: admin.email, name: null, signedIn: true,
-    connectedAccounts: 2, syncedMails: 2, financialEmailRecords: 1,
+    connectedAccounts: 2, syncedMails: 3, financialEmailRecords: 2,
     oldestMailAt: january.toISOString(), newestMailAt: march.toISOString(),
   });
   assert.equal(results.find((user) => user.id === offline).signedIn, false);
+
+  const details = await call(mailboxes, token);
+  assert.equal(details.status, 200);
+  const range = (date?: Date) => ({
+    count: date ? 1 : 0, oldestMailAt: date?.toISOString() ?? null, newestMailAt: date?.toISOString() ?? null,
+  });
+  assert.deepEqual((await details.json()).data, {
+    mailboxes: [
+      { id: 'mailbox-one', email: 'one@example.com', status: 'connected', mailCopies: range(february), financialEmails: range() },
+      { id: 'mailbox-two', email: 'two@example.com', status: 'error', mailCopies: range(march), financialEmails: range(january) },
+    ],
+    unassigned: { mailCopies: range(february), financialEmails: range(january) },
+  });
+  const empty = await call(`/v1/admin/users/${viewer.id}/mailboxes`, token);
+  assert.equal(empty.status, 200);
+  assert.deepEqual((await empty.json()).data, {
+    mailboxes: [], unassigned: { mailCopies: range(), financialEmails: range() },
+  });
 
   const measured = await call(storage, token);
   assert.equal(measured.status, 200);
   assert.deepEqual((await measured.json()).data, {
     objectBytes: 14,
-    mailDatabaseBytes: [...fullMail, rawMail].reduce((total, record) => total + BSON.calculateObjectSize(record), 0),
+    mailDatabaseBytes: [...fullMail, rawMail, legacyMail].reduce((total, record) => total + BSON.calculateObjectSize(record), 0),
   });
 });
