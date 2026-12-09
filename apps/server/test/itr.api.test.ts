@@ -102,12 +102,13 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   await new Promise(resolve => server.once('listening', resolve));
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1';
 
-  async function request(path: string, options: { token?: string; method?: string; data?: unknown; form?: FormData; headers?: Record<string, string> } = {}) {
+  async function request(path: string, options: { token?: string; method?: string; data?: unknown; form?: FormData; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
     return fetch(base + path, {
       method: options.method ?? 'GET',
       headers: { ...(options.token ? { Authorization: 'Bearer ' + options.token } : {}),
         ...(options.data !== undefined ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
       body: options.form ?? (options.data !== undefined ? JSON.stringify(options.data) : undefined),
+      signal: options.signal,
     });
   }
 
@@ -247,8 +248,27 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   ].join('\n');
   documents.append('files', new Blob([csv]), 'HDFC Apr.csv');
   documents.append('files', new Blob(['Tax invoice No. INV-100 for Google Cloud. 2025-06-14 Total Rs 118.25.']), 'Google invoice.txt');
-  const queued = (await api('/itr/documents', 202, { token: a.token, method: 'POST', form: documents })).data;
+  let markWorkerStarted!: () => void;
+  let releaseWorker!: () => void;
+  const workerStarted = new Promise<void>(resolve => { markWorkerStarted = resolve; });
+  const workerReleased = new Promise<void>(resolve => { releaseWorker = resolve; });
+  const worker = app.itr!.work.handle(a.userId, async () => {
+    markWorkerStarted();
+    await workerReleased;
+  }, { worker: true });
+  const queued = await (async () => {
+    try {
+      await Promise.race([workerStarted, worker]);
+      return (await api('/itr/documents', 202, {
+        token: a.token, method: 'POST', form: documents, signal: AbortSignal.timeout(5_000),
+      })).data;
+    } finally {
+      releaseWorker();
+      await worker;
+    }
+  })();
   assert.equal(queued.length, 2);
+  assert.ok(queued.every((doc: { status: string }) => doc.status === 'uploaded'));
   await api(`/itr/documents/${queued[0].id}`, 404, b);
   await tick(14);
   const status = (await api(`/itr/documents/${queued[0].id}`, 200, a)).data;

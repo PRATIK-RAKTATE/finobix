@@ -21,6 +21,8 @@ const PERIOD = 250;
 const MAX_DISCOVERY_JOBS = 1;
 const BILL_MATCH_BATCH = 25;
 const DOCUMENT_FAILURE = 'Document processing failed. Retry or review the original.';
+type WorkOptions = { waitMs?: number; deletion?: boolean; worker?: boolean; upload?: boolean };
+
 function pendingReceipt(): Filter<CaptureDoc> {
   return {
     kind: 'image', status: { $in: ['done', 'no_transaction', 'failed'] }, itrForward: true, storageKey: { $type: 'string' },
@@ -97,50 +99,69 @@ export class ItrWork {
     }, { upsert: true }).catch((error) => { if (error?.code !== 11000) throw error; });
   }
 
-  async handle<T>(userId: string, fn: (signal: AbortSignal) => Promise<T>, options: { waitMs?: number; deletion?: boolean; worker?: boolean } = {}): Promise<T> {
+  /** Store document batches while processing continues. Account deletion waits for both leases. */
+  async upload<T>(userId: string, fn: (signal: AbortSignal) => Promise<T>, waitMs: number): Promise<T> {
+    return this.withLease(userId, fn, { waitMs, upload: true });
+  }
+
+  async handle<T>(userId: string, fn: (signal: AbortSignal) => Promise<T>, options: Omit<WorkOptions, 'upload'> = {}): Promise<T> {
+    return this.withLease(userId, fn, options);
+  }
+
+  private async withLease<T>(userId: string, fn: (signal: AbortSignal) => Promise<T>, options: WorkOptions): Promise<T> {
     if (!options.deletion && !(await this.accountExists(userId))) throw new ApiError('AUTHENTICATION_REQUIRED');
     await this.ensure(userId);
     const deadline = Date.now() + (options.waitMs ?? 0);
     const lease = randomUUID();
+    const leaseKey = options.upload ? 'uploadLease' : 'lease';
+    const expiryKey = options.upload ? 'uploadLeaseUntil' : 'leaseUntil';
+    const owner = { userId, [leaseKey]: lease };
     const signal = new AbortController();
     // A waiting user request asks the worker not to start this user's next document,
     // so the request gets the lease as soon as the current document finishes.
-    const waiting = !options.worker && deadline > Date.now();
+    const waiting = !options.worker && !options.upload && deadline > Date.now();
     if (waiting) await this.c.work.updateOne({ userId }, { $max: { wantedUntil: deadline } });
+    let claimed = false;
+    let renew: NodeJS.Timeout | undefined;
     try {
-      for (;;) {
-        const now = Date.now();
-        const claimed = await this.c.work.updateOne({
-          userId, ...(options.deletion ? {} : { deleting: { $ne: true } }),
-          $and: [
-            { $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] },
-            ...(options.worker ? [{ $or: [{ wantedUntil: { $exists: false } }, { wantedUntil: { $lte: now } }] }] : []),
-          ],
-        }, { $set: { lease, leaseUntil: now + LEASE, ...(options.worker ? { lastWorkedAt: now } : {}) } });
-        if (claimed.matchedCount) break;
-        if (now >= deadline) throw new ApiError('RESOURCE_CONFLICT', 'ITR work is already in progress. Try again shortly.');
-        await sleep(100);
+      try {
+        for (;;) {
+          const now = Date.now();
+          const result = await this.c.work.updateOne({
+            userId, ...(options.deletion ? {} : { deleting: { $ne: true } }),
+            $and: [
+              { $or: [{ [expiryKey]: { $exists: false } }, { [expiryKey]: { $lte: now } }] },
+              ...(options.worker ? [{ $or: [{ wantedUntil: { $exists: false } }, { wantedUntil: { $lte: now } }] }] : []),
+              ...(options.deletion ? [{ $or: [{ uploadLeaseUntil: { $exists: false } }, { uploadLeaseUntil: { $lte: now } }] }] : []),
+            ],
+          }, { $set: { [leaseKey]: lease, [expiryKey]: now + LEASE, ...(options.worker ? { lastWorkedAt: now } : {}) } });
+          claimed = result.matchedCount > 0;
+          if (claimed) break;
+          if (now >= deadline) {
+            throw new ApiError('RESOURCE_CONFLICT', options.upload
+              ? 'Another ITR upload is already in progress. Try again shortly.'
+              : 'ITR work is already in progress. Try again shortly.');
+          }
+          await sleep(100);
+        }
+      } finally {
+        if (waiting) await this.c.work.updateOne({ userId, wantedUntil: { $lte: deadline } }, { $unset: { wantedUntil: '' } });
       }
-    } finally {
-      if (waiting) await this.c.work.updateOne({ userId, wantedUntil: { $lte: deadline } }, { $unset: { wantedUntil: '' } });
-    }
-    const renew = setInterval(() => {
-      void this.c.work.updateOne({
-        userId, lease, ...(options.deletion ? {} : { deleting: { $ne: true } }),
-      }, { $set: { leaseUntil: Date.now() + LEASE } }).then((result) => {
-        if (!result.matchedCount) signal.abort(new Error('The ITR lease ended.'));
-      }).catch(() => signal.abort(new Error('The ITR lease could not be renewed.')));
-    }, LEASE / 4);
-    renew.unref();
-    try {
+      renew = setInterval(() => {
+        void this.c.work.updateOne({
+          ...owner, ...(options.deletion || options.upload ? {} : { deleting: { $ne: true } }),
+        }, { $set: { [expiryKey]: Date.now() + LEASE } }).then((result) => {
+          if (!result.matchedCount) signal.abort(new Error('The ITR lease ended.'));
+        }).catch(() => signal.abort(new Error('The ITR lease could not be renewed.')));
+      }, LEASE / 4);
+      renew.unref();
       if (!options.deletion && !(await this.accountExists(userId))) {
-        await this.c.work.deleteOne({ userId, lease });
         throw new ApiError('AUTHENTICATION_REQUIRED');
       }
       return await fn(signal.signal);
     } finally {
       clearInterval(renew);
-      await this.c.work.updateOne({ userId, lease }, { $unset: { lease: '', leaseUntil: '' } });
+      if (claimed) await this.c.work.updateOne(owner, { $unset: { [leaseKey]: '', [expiryKey]: '' } });
     }
   }
 

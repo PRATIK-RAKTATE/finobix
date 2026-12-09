@@ -182,6 +182,7 @@ export type Match = {
 
 export type UserWork = {
   _id: string; userId: string; lastWorkedAt: number; deleting?: boolean; lease?: string; leaseUntil?: number;
+  uploadLease?: string; uploadLeaseUntil?: number;
   /** A user request is waiting for the lease; the worker doesn't claim before this time. */
   wantedUntil?: number;
   /** FYs to match again once the bills queued for reading are done (one pass instead of one per bill). */

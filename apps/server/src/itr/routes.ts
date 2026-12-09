@@ -162,14 +162,14 @@ export function createItrRouter(options: {
     const { fy } = parse(ItrDocumentUpload, req.body);
     const files = await expandUploads((req.files as Express.Multer.File[] ?? []).map(file =>
       ({ filename: file.originalname, mimeType: file.mimetype, bytes: file.buffer })));
-    const uploaded = await work.handle(uid(res), async signal => {
+    const uploaded = await work.upload(uid(res), async signal => {
       const items = [];
       for (const file of files) {
         signal.throwIfAborted();
         items.push(documentDto(await documents.store(uid(res), fy, file)));
       }
       return items;
-    }, WAIT);
+    }, WAIT.waitMs);
     if (uploaded.length === 1) res.location(`/v1/itr/documents/${uploaded[0].id}`);
     ok(res, uploaded, undefined, 202);
   });

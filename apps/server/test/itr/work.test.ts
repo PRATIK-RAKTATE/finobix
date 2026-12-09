@@ -62,6 +62,37 @@ test('ITR work: user requests, review and matching while a scan runs', { skip: !
     assert.deepEqual(reconciled, ['2025-26']);
   });
 
+  await t.test('account deletion waits for uploads and blocks new work', async () => {
+    const user = randomUUID();
+    let markStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const upload = work.upload(user, async () => {
+      markStarted();
+      await released;
+    }, 0);
+    let purge: Promise<void> | undefined;
+    try {
+      await Promise.race([started, upload]);
+      await assert.rejects(work.upload(user, async () => assert.fail('second upload ran'), 0), { status: 409 });
+      purge = work.purge(user, async () => {
+        assert.equal((await c.work.findOne({ userId: user }))?.uploadLease, undefined);
+      });
+      const deadline = Date.now() + 5_000;
+      while (!(await c.work.findOne({ userId: user, deleting: true }))) {
+        assert.ok(Date.now() < deadline, 'account deletion marked work for deletion');
+        await sleep(10);
+      }
+      assert.equal((await c.work.findOne({ userId: user }))?.lease, undefined, 'purge must wait for the upload');
+      await assert.rejects(work.handle(user, async () => assert.fail('worker ran'), { worker: true }), { status: 409 });
+    } finally {
+      release();
+      await Promise.all([upload, purge]);
+    }
+    assert.equal(await c.work.findOne({ userId: user }), null);
+  });
+
   await t.test('bills found in email are matched once after the last is read, not once per bill', async () => {
     const user = randomUUID();
     const fy = '2026-27';
