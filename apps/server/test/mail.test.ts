@@ -102,7 +102,7 @@ class FakeGmail {
 
   async listMessagePage(_a: EmailAccount, query: string | undefined, batch: number, pageToken?: string) {
     if (++this.listCalls > this.failListAfter) throw new Error('simulated crash');
-    if (pageToken && this.expired.has(pageToken)) throw new GmailApiError(400, 'Invalid pageToken');
+    if (pageToken && this.expired.delete(pageToken)) throw new GmailApiError(400, 'Invalid pageToken');
     const afterMs = Number(/after:(\d+)/.exec(query ?? '')?.[1] ?? 0) * 1000;
     const beforeMs = Number(/before:(\d+)/.exec(query ?? '')?.[1] ?? Infinity) * 1000;
     const hits = this.mail.filter((m) => m.date > afterMs && m.date < beforeMs && !(m.labels ?? []).some((l) => l === 'SPAM' || l === 'TRASH')).sort((a, b) => b.date - a.date);
@@ -314,7 +314,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal(state.historyId, '200');
   });
 
-  test('a page token Gmail no longer accepts lists only the mail older than what is stored', async () => {
+  test('a page token Gmail no longer accepts lists again from the newest mail, downloading only what is missing', async () => {
     const acc = await account('u2c');
     const now = Date.now();
     const gmail = new FakeGmail(Array.from({ length: 1300 }, (_, i) => ({ id: `t${i}`, date: now - (i + 1) * 3600_000 })));
@@ -328,9 +328,29 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     await new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id);
     const state = (await c.sync.findOne({ _id: acc._id }))!;
     assert.equal(state.listing.done, true);
-    assert.match(state.listing.query, /before:\d+/);
+    assert.equal(state.listing.listed, 1300);
     assert.equal(await c.messages.countDocuments({ userId: 'u2c' }), 1300);
     assert.equal(gmail.gets - gets, 300, 'only the mail not yet stored is downloaded');
+  });
+
+  test('a listing begun under an older floor starts again at the floor and skips what is stored', async () => {
+    const acc = await account('u2h');
+    const now = Date.now();
+    const gmail = new FakeGmail([
+      { id: 'new', date: now - DAY }, { id: 'kept', date: now - 2 * DAY }, { id: 'before-floor', date: EMAIL_SYNC_FLOOR - 30 * DAY },
+    ]);
+    const store = new MailStore(c, blobs, gmail);
+    const oldFloor = `after:${Math.floor((EMAIL_SYNC_FLOOR - 365 * DAY) / 1000)}`;
+    await c.sync.insertOne({
+      _id: acc._id, userId: 'u2h', historyId: '100', startHistoryId: '100',
+      listing: { query: oldFloor, pageToken: 'stale-from-old-query', done: false, listed: 5, estimatedTotal: 10, startedAt: new Date(), finishedAt: null },
+      failedIds: [], lease: null, lastRunAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
+    });
+    await new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id);
+    const state = (await c.sync.findOne({ _id: acc._id }))!;
+    assert.equal(state.listing.query, `after:${Math.floor(EMAIL_SYNC_FLOOR / 1000) - 1}`);
+    assert.equal(state.listing.done, true);
+    assert.deepEqual((await c.messages.find({ userId: 'u2h' }).toArray()).map((m) => m.gmailId).sort(), ['kept', 'new']);
   });
 
   test('a scheduler pass keeps every mailbox current but downloads only a few histories at once', async () => {

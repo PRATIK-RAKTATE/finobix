@@ -6,8 +6,11 @@ import type { IngestResult } from '../../finance/ingest.service.js';
 import type { EmailAccount } from '../models.js';
 import { GmailApiError, GmailAuthError, type GmailService } from './gmail.service.js';
 
-/** Oldest mail Finobix reads: 1 March 2025, 00:00 IST. Nothing older is ever fetched. */
-export const EMAIL_SYNC_FLOOR = Date.parse('2025-03-01T00:00:00+05:30');
+/**
+ * Oldest mail Finobix reads: 1 March 2026, 00:00 IST (owner's decision, 9 Dec 2026; was 1 March 2025).
+ * Nothing older is fetched. Mail already stored from before it is kept.
+ */
+export const EMAIL_SYNC_FLOOR = Date.parse('2026-03-01T00:00:00+05:30');
 /** History is read oldest first in slices this long; the cursor moves forward after each slice. */
 const SLICE_MS = 7 * 86_400_000;
 /** Re-scan a little before the cursor so mail delivered late isn't missed. Duplicates are ignored downstream. */

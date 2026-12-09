@@ -2925,7 +2925,7 @@ components:
             - type: "null"
         syncProgress:
           type: object
-          description: Mail is read from `from` (1 March 2025, IST) onwards and never earlier.
+          description: Mail is read from `from` (1 March 2026, IST) onwards and never earlier.
           required:
             - from
             - syncedThrough

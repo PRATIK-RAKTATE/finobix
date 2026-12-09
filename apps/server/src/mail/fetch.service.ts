@@ -223,6 +223,15 @@ export class MailFetchService {
         await save({ failedIds: [...failedIds] });
       }
 
+      // A listing that reaches further back than the floor (the floor moved later) starts again at the floor.
+      // Its page token belongs to the old query; stored mail is skipped, so this only costs list calls.
+      const listingAfter = Number(/after:(\d+)/.exec(state.listing.query)?.[1] ?? 0) * 1000;
+      if (!state.listing.done && listingAfter < EMAIL_SYNC_FLOOR - 1000) {
+        state.listing = { query: floorQuery(), pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: state.listing.startedAt, finishedAt: null };
+        await save({ listing: state.listing });
+        this.note(accountId, 'floor_moved', `Download now starts at ${new Date(EMAIL_SYNC_FLOOR).toISOString()}; listing again from the newest mail`);
+      }
+
       let historyId = state.historyId;
       if (!state.listing.done) {
         let startHistoryId = state.startHistoryId;
@@ -300,18 +309,22 @@ export class MailFetchService {
       return page;
     };
     let pending = list(token);
+    let restarted = false;
     for (;;) {
       signal.throwIfAborted();
       let page: Awaited<ReturnType<Gmail['listMessagePage']>>;
       try {
         page = await pending;
       } catch (error) {
-        // A saved page token Gmail no longer accepts: list again, only mail older than what is already stored.
-        if (error instanceof GmailApiError && error.status === 400 && token) {
-          query = await this.olderThanStored(account, query);
+        // A saved page token Gmail no longer accepts: list again from the newest mail. Stored mail is
+        // skipped without downloading (one list call per 500), so nothing is missed and little is spent.
+        if (error instanceof GmailApiError && error.status === 400 && token && !restarted) {
+          restarted = true; // once per run: a second refusal ends the run, the next run tries again
           token = undefined;
-          this.note(account._id, 'page_token_expired', `Gmail no longer accepted the saved position; listing again with ${query}`);
-          await save({ 'listing.query': query, 'listing.pageToken': null });
+          listed = 0;
+          estimated = null;
+          this.note(account._id, 'page_token_expired', 'Gmail no longer accepted the saved position; listing again from the newest mail (stored mail is skipped)');
+          await save({ 'listing.pageToken': null, 'listing.listed': 0, 'listing.estimatedTotal': null });
           pending = list(undefined);
           continue;
         }
@@ -335,15 +348,6 @@ export class MailFetchService {
       if (!next) return;
       token = next;
     }
-  }
-
-  /** The listing query limited to mail older than the oldest stored message (plus a day of overlap). */
-  private async olderThanStored(account: EmailAccount, query: string): Promise<string> {
-    const base = query.replace(/\s*before:\d+/g, '');
-    const oldest = await this.c.messages
-      .find({ userId: account.userId, accountId: account._id }, { projection: { date: 1 }, sort: { date: 1 }, limit: 1 })
-      .next();
-    return oldest ? `${base} before:${Math.floor(oldest.date.getTime() / 1000) + 86_400}` : base;
   }
 
   /**

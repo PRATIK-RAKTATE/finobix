@@ -76,7 +76,7 @@ describe('Gmail sync', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, 
     });
   };
 
-  test('reads every message since 1 March 2025, resumes after a crash, and keeps nothing older', async () => {
+  test('reads every message since the floor (1 March 2026), resumes after a crash, and keeps nothing older', async () => {
     const now = Date.now();
     const span = now - EMAIL_SYNC_FLOOR;
     const mail = Array.from({ length: 3000 }, (_, i) => ({ id: 'm' + i, date: EMAIL_SYNC_FLOOR + 60_000 + Math.floor((i / 3000) * (span - 120_000)) }));
