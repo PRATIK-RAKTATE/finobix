@@ -17,9 +17,10 @@ import { analyzeNarration, dedupeKeys, detectStatementFormat, STATEMENT_MIME, St
 import { rowChecksPassed, verificationStatus, verifyStatement } from './statement-verification.js';
 
 export function statementDto(statement: Statement): ItrStatementDto {
-  const { _id, userId: _userId, storageKey: _key, uploadId: _uploadId, sha256: _hash, password: _password, matchingPending: _matching, emailSearchAfter: _searchAfter, usage, createdAt, updatedAt, ...fields } = statement;
+  const { _id, userId: _userId, storageKey: _key, uploadId: _uploadId, sha256: _hash, password: _password, emailSearchAfter: _searchAfter, gmailSearchConsent, gmailBatch: _batch, searchPhaseStartedAt: _started, billsReadSinceMatch: _read,
+    savedSearchPending: _saved, savedSearchAfter: _savedAfter, matchingStage: _stage, usage, createdAt, updatedAt, ...fields } = statement;
   return {
-    id: _id, ...fields, createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(),
+    id: _id, ...fields, ...(gmailSearchConsent ? { gmailSearchRequested: true } : {}), createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(),
     costUsd: (usage ?? []).reduce((sum, call) => sum + (call.usd ?? 0), 0),
     hasOriginal: statement.status !== 'storing',
   };
@@ -80,8 +81,9 @@ export class StatementsService {
         ...(options.mapping ? { columnMapping: options.mapping } : {}),
         ...(options.password ? { password: this.crypto.encryptJson(options.password) } : {}),
       },
-      $unset: { error: '', matchingPending: '', emailSearchStatus: '', emailSearchAfter: '', mailboxes: '', missingSms: '', corroborationConflicts: '', verification: '' },
+      $unset: { error: '', matchingPending: '', matchingStage: '', matchingError: '', gmailSearchConsent: '', gmailBatch: '', searchPhaseStartedAt: '', billsReadSinceMatch: '', emailSearchStatus: '', emailSearchError: '', emailSearchAfter: '', savedSearchPending: '', savedSearchAfter: '', mailboxes: '', missingSms: '', corroborationConflicts: '', verification: '' },
     });
+    await this.c.bills.updateMany({ userId, statementSearchIds: _id }, { $pull: { statementSearchIds: _id } });
     return statementDto(await this.get(userId, _id));
   }
 

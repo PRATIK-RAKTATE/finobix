@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -475,7 +476,8 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     // ITR bills: one per bill-like attachment, else the body; never for the bank alert.
     assert.equal((await get('alert')).posting?.billIds.length, 0);
     const rcptBill = (await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) }))!;
-    assert.equal(rcptBill.status, 'candidate');
+    assert.equal(rcptBill.status, 'needs_review');
+    assert.equal(rcptBill.extraction?.totalPaise, 200000);
     assert.equal(rcptBill.standalone, true);
     assert.equal(rcptBill.documentSource, 'attachment');
     assert.equal(rcptBill.transactionId, sms.doc._id);
@@ -505,17 +507,41 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     ]));
     assert.equal((await holder.current.bodyAmounts('u4', mailIds)).size, 0);
     assert.deepEqual(await holder.current.forStatementRow('u5', { amountPaise: 999_999, date: '2026-12-05', text: 'SHOP' }), []);
-    const statement = { _id: 'st-1', userId: 'u5', fy: '2026-27' } as Statement;
+    const statement = { _id: 'st-1', userId: 'u5', fy: '2026-27', verification: { status: 'verified' } } as Statement;
+    await itr.statements.insertOne({ ...statement, savedSearchPending: true, emailSearchStatus: 'queued' } as Statement);
     const row = {
       _id: 'row-1', userId: 'u5', statementId: 'st-1', fy: '2026-27', rowIndex: 0, date: '2026-12-05', narration: 'UPI/SHOP/shop@okaxis',
       direction: 'debit', amountPaise: 200000, kind: 'upi', grounded: true, dedupeKey: 'k1',
     } as unknown as StatementRow;
     await itr.rows.insertOne(row);
     const settings = { settings: async () => ({ senderDomains: [], sectionRules: [], merchantAliases: {}, pdfPasswordCount: 0 }) };
-    const invoices = new InvoiceSearchService(itr, { savedCandidates: async () => [] } as never, settings as never, {} as never, txns as never,
+    const invoices = new InvoiceSearchService(itr, {} as never, settings as never, txns as never,
       db.collection('raw_messages'), blobs, holder, mailBills);
-    await invoices.stored(statement, new AbortController().signal);
-    assert.ok(await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) }), 'the statement row found the receipt in stored mail');
+    assert.deepEqual(await invoices.stored({ ...statement, verification: undefined }, new AbortController().signal), { done: true, changed: false },
+      'an unverified statement is not searched');
+    await itr.statements.updateOne({ _id: 'st-1' }, { $set: { savedSearchPending: true, emailSearchStatus: 'queued' } });
+    assert.deepEqual(await invoices.stored(statement, new AbortController().signal), { done: true, changed: true });
+    const found = await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) });
+    assert.ok(found, 'the statement row found the receipt in stored mail');
+    // Filled in from the mail pipeline's own AI read: ready to match now, with no second AI read queued.
+    assert.equal(found.status, 'needs_review');
+    assert.equal(found.extraction?.totalPaise, 200000);
+    assert.equal(found.validation?.issues[0]?.code, 'low_confidence');
+    const after = await itr.statements.findOne({ _id: 'st-1' });
+    assert.equal(after?.savedSearchPending, undefined, 'the stored-mail step is done');
+    assert.equal(after?.emailSearchStatus, 'reading', 'the automatic search stays in Finobix');
+    // Again: the row already has its bill, so nothing new is added.
+    await itr.statements.updateOne({ _id: 'st-1' }, { $set: { savedSearchPending: true } });
+    assert.deepEqual(await invoices.stored(statement, new AbortController().signal), { done: true, changed: false });
+
+    await c.messages.insertOne({
+      ...rcpt, _id: randomUUID(), gmailId: 'plain-payment', subject: 'Payment successful', mailType: 'other',
+      extract: { ...rcpt.extract!, txnDate: '2026-12-05', direction: 'debit', moneyMoved: true, amountPaise: 49900, attachmentsRead: [] },
+      attachments: [], posting: null,
+    });
+    const [plain] = await holder.current.forStatementRow('u5', { amountPaise: 49900, date: '2026-12-05', text: 'UPI PAYTM' });
+    assert.equal(plain.subject, 'Payment successful', 'a grounded same-day payment confirmation can be used as a receipt');
+
   });
 
   test('why a mail is not added as a transaction', () => {

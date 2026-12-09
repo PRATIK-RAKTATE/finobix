@@ -199,7 +199,7 @@ export class MatchService {
     return this.detail(userId, source, transactionId);
   }
 
-  async reconcile(userId: string, fy: string, signal: AbortSignal) {
+  async reconcile(userId: string, fy: string, signal: AbortSignal, options: { tiebreakMs?: number } = {}) {
     const { start, end } = fyRange(fy);
     const before = start - 90 * DAY;
     const after = end + 90 * DAY;
@@ -262,8 +262,11 @@ export class MatchService {
     const focus = new Set(bills.filter(bill => bill.fy === fy).map(bill => bill._id));
     const scoped = decisions.filter(d => sourceById.get(d.txnId)!.fy === fy || d.expenseIds.some(id => focus.has(id))
       || choices.get(d.txnId)?.billIds.some(id => focus.has(id)));
-    await this.breakTies(userId, scoped, sourceById, byBill, choices, passwords, signal);
+    const tiebreakSignal = options.tiebreakMs ? AbortSignal.any([signal, AbortSignal.timeout(options.tiebreakMs)]) : signal;
+    await this.breakTies(userId, scoped, sourceById, byBill, choices, passwords, tiebreakSignal);
+    signal.throwIfAborted();
     const affectedBills = new Set<string>();
+    const affectedStatements = new Set<string>();
     const counts = { matched: 0, needsReview: 0, unmatched: 0 };
     const updates: AnyBulkWriteOperation<Match>[] = [];
     for (const decision of scoped) {
@@ -275,9 +278,17 @@ export class MatchService {
       if (status === 'auto_matched') counts.matched++;
       else if (status === 'suggested') counts.needsReview++;
       else counts.unmatched++;
+      const candidates = possible.map(p => ({ billId: p.expenseId, score: p.score, reasons: p.reasons }));
+      if (prev?.fy === item.fy && prev.status === status && prev.score === score
+        && JSON.stringify([prev.billIds, prev.reasons, prev.candidates]) === JSON.stringify([billIds, reasons, candidates])) {
+        // Refresh payment summaries even when the match's method and bill did not change.
+        billIds.forEach(id => affectedBills.add(id));
+        continue;
+      }
+      if (item.source === 'statement') affectedStatements.add(item.doc.statementId);
       updates.push({ updateOne: { filter, update: {
         $set: {
-          fy: item.fy, billIds, status, reasons, candidates: possible.map(p => ({ billId: p.expenseId, score: p.score, reasons: p.reasons })),
+          fy: item.fy, billIds, status, reasons, candidates,
           updatedAt: Date.now(), ...(score !== undefined ? { score } : {}),
         },
         $setOnInsert: { _id: randomUUID(), ...filter, rejectedBillIds: [] },
@@ -294,6 +305,8 @@ export class MatchService {
       await this.c.matches.deleteOne({ userId, _id: previous._id });
       previous.billIds.forEach(id => affectedBills.add(id));
     }
+    if (affectedStatements.size) await this.c.statements.updateMany({ userId, _id: { $in: [...affectedStatements] } },
+      { $inc: { reviewRevision: 1 }, $set: { updatedAt: Date.now() } });
     await this.syncPayments(userId, affectedBills);
     return counts;
   }
@@ -313,8 +326,8 @@ export class MatchService {
       let reason = last?.reasons.find(r => r.code === 'ai_tiebreak')?.detail;
       if (reason && lastId && d.tie.some(c => c.expenseId === lastId)) pick = lastId;
       else {
+        if (signal.aborted) continue;
         calls++;
-        signal.throwIfAborted();
         try {
           const ai = this.ai.for({ userId, kind: 'itr_tiebreak', subjectType: 'itr_match', subjectId: row.doc._id }, passwords);
           const result = await ai.decisions.low({
@@ -334,7 +347,7 @@ export class MatchService {
           const parsed = matchTiebreakSchema.safeParse(result.output.decision ?? parseJsonLoose(result.output.text));
           if (parsed.success) ({ expenseId: pick, reason } = parsed.data);
         } catch {
-          signal.throwIfAborted();
+          // The rule-based decision is available when the tiebreak is interrupted or unavailable.
         }
       }
       if (!pick || !d.tie.some(c => c.expenseId === pick)) continue;
@@ -357,11 +370,25 @@ export class MatchService {
     const links = await this.c.matches.find({ userId, billIds: { $in: [...billIds] }, status: { $in: ['confirmed', 'auto_matched', 'suggested'] } }).toArray();
     const byBill = new Map<string, MatchTxn[]>();
     const labels = new Map<string, string>();
+    const statementIds = links.filter(link => link.source === 'statement').map(link => link.transactionId);
+    const financeIds = links.filter(link => link.source === 'finance').map(link => link.transactionId);
+    const [statementRows, financeRows] = await Promise.all([
+      this.c.rows.find({ userId, _id: { $in: statementIds } }).toArray(),
+      this.finance.find({ userId, _id: { $in: financeIds }, deletedAt: null }).toArray(),
+    ]);
+    const statements = await this.c.statements.find({
+      userId, _id: { $in: [...new Set(statementRows.map(row => row.statementId))] }, status: 'parsed',
+    }).toArray();
+    const statementById = new Map(statements.map(statement => [statement._id, statement]));
+    const rows = new Map<string, SourceRow>();
+    for (const doc of statementRows) {
+      const statement = statementById.get(doc.statementId);
+      if (!statement) continue;
+      rows.set(itemId('statement', doc._id), uploadedRow(doc, statement));
+    }
+    for (const doc of financeRows) rows.set(itemId('finance', doc._id), financeRow(doc));
     for (const link of links) {
-      const row = await this.row(userId, link.source, link.transactionId).catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      });
+      const row = rows.get(itemId(link.source, link.transactionId));
       if (!row) continue;
       labels.set(row.txn._id, row.label);
       const txn = { ...row.txn, _id: row.doc._id, statementId: row.txn._id, match: toRuleMatch(link) };

@@ -324,6 +324,11 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
     revision: discrepancy.statement.verification.revision, issues: ['printed_transaction_count'],
   })).data;
   assert.equal(accepted.verification.status, 'verified');
+  const gmailRequestsBeforeMatching = remoteRequests.length;
+  await post(checkPath + '/search-email', a.token, { consent: false }, 422);
+  await tick(6);
+  assert.equal(remoteRequests.length, gmailRequestsBeforeMatching, 'accepting verification does not authorize Gmail');
+
 
   const multiPdf = await PDFDocument.create();
   const font = await multiPdf.embedFont(StandardFonts.Helvetica);

@@ -5,8 +5,8 @@ import type { TransactionDoc } from '../finance/models.js';
 import type { NewTransaction, TransactionsService } from '../finance/transactions.service.js';
 import { MIN_IMAGE_BYTES } from '../itr/services/document.service.js';
 import { istDate } from './pipeline.service.js';
-import type { MailCollections, MailMessage, MailPosting, MailType } from './models.js';
-import type { MailSearch } from './search.service.js';
+import type { MailCollections, MailExtract, MailMessage, MailPosting, MailType } from './models.js';
+import type { MailSearch, StatementPayment } from './search.service.js';
 import type { MailStore } from './store.service.js';
 
 const DAY = 86_400_000;
@@ -37,18 +37,24 @@ export type MailBillInput = {
   transactionId: string | null;
   bodyText: string;
   attachments: { id: string; filename: string; mimeType: string; sha256: string; read: () => Promise<Buffer> }[];
+  /** What the mail pipeline's AI read from this mail, so ITR can fill the bill in without reading it again. */
+  extract?: MailExtract | null;
+  mailType?: MailType | null;
 };
 
 /** Implemented by the ITR module: turns a mail into bill candidates that ITR's own extractor then reads. */
 export interface MailBillSink {
-  fromMail(userId: string, input: MailBillInput): Promise<string[]>;
+  /** `prefill`: fill the bill in from `input.extract` (ready to match now) instead of queueing an AI read. */
+  fromMail(userId: string, input: MailBillInput, options?: { prefill?: boolean }): Promise<string[]>;
   /** Rejects the not-yet-approved bills of a mail the user marked as not financial. */
   forget(userId: string, mailId: string): Promise<void>;
 }
 
 /** Statement rows look up their bill in stored mail through this. */
 export interface StoredMailBills {
-  forStatementRow(userId: string, row: { amountPaise: number; date: string; text: string }): Promise<MailBillInput[]>;
+  forStatementRow(userId: string, row: StatementPayment): Promise<MailBillInput[]>;
+  forStatementRows(userId: string, rows: StatementPayment[], shouldYield?: () => Promise<boolean>): AsyncIterable<MailBillInput>;
+  forMessage(userId: string, accountId: string, gmailId: string): Promise<MailBillInput | undefined>;
   bodyAmounts: MailSearch['bodyAmounts'];
 }
 
@@ -114,13 +120,31 @@ export function toNewTransaction(doc: MailMessage): NewTransaction {
  * the same amount with the merchant text or within 3 days, or a close amount with the text.
  */
 export function storedMailBills(search: MailSearch, poster: MailPoster): StoredMailBills {
+  const eligible = (message: MailMessage, sameDay: boolean) => {
+    if (message.mailType === 'statement' || message.mailType === 'tax_doc') return false;
+    if (isBillWorthy(message)) return true;
+    const extracted = message.extract!;
+    return sameDay && extracted.direction === 'debit' && extracted.moneyMoved !== false
+      && (message.mailType === 'other' || !message.mailType)
+      && (extracted.moneyMoved === true || /payment (?:successful|received|confirmed)|paid successfully/i.test(message.subject + ' ' + extracted.summary));
+  };
+  const find = (userId: string, rows: StatementPayment[], shouldYield?: () => Promise<boolean>) =>
+    search.statementPayments(userId, rows, eligible, shouldYield);
+
   return {
+    async forMessage(userId, accountId, gmailId) {
+      const message = await search.extractedMessage(userId, accountId, gmailId);
+      if (message && isBillWorthy(message) && eligible(message, false)) return poster.billInput(message);
+    },
     bodyAmounts: (userId, ids) => search.bodyAmounts(userId, ids),
     async forStatementRow(userId, row) {
-      const hits = await search.findBills(userId, { amountPaise: row.amountPaise, date: row.date, text: row.text, daysBefore: 7, daysAfter: 3, limit: 5 });
-      const best = hits.find((h) => isBillWorthy(h.message)
-        && ((h.amountMatch === 'exact' && (h.textMatch || Math.abs(h.dayOffset ?? 99) <= 3)) || (h.amountMatch === 'close' && h.textMatch)));
-      return best ? [await poster.billInput(best.message)] : [];
+      return Promise.all((await find(userId, [row])).map(message => poster.billInput(message)));
+    },
+    async *forStatementRows(userId, rows, shouldYield) {
+      for (const message of await find(userId, rows, shouldYield)) {
+        if (await shouldYield?.()) return;
+        yield await poster.billInput(message);
+      }
     },
   };
 }
@@ -188,7 +212,7 @@ export class MailPoster {
       }
     }
     const sink = this.links.bills?.();
-    const billIds = sink && isBillWorthy(doc) ? await sink.fromMail(doc.userId, await this.billInput(doc, transactionId)) : [];
+    const billIds = sink && isBillWorthy(doc) ? await sink.fromMail(doc.userId, await this.billInput(doc, transactionId), { prefill: true }) : [];
     return { transaction, transactionId, billIds, note, postedAt: new Date() };
   }
 
@@ -242,6 +266,8 @@ export class MailPoster {
       fromEmail: doc.fromEmail,
       date: doc.date.getTime(),
       transactionId,
+      extract: doc.extract,
+      mailType: doc.mailType,
       bodyText: files.length ? '' : `From: ${doc.from}\nSubject: ${doc.subject}\nDate: ${doc.date.toISOString()}\n\n${await this.store.text(doc)}`,
       attachments: files.map((a) => ({
         id: a.id, filename: a.filename, mimeType: a.mimeType, sha256: a.sha256!,

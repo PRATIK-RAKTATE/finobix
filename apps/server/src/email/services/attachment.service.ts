@@ -19,18 +19,21 @@ export function mailboxFailure(ref: { accountId: string; mailbox?: string }, err
 
 export interface EmailSource {
   search(userId: string, query: string, accountIds?: string[], options?: SearchOptions): AsyncIterable<RemoteEmailRef>;
-  savedCandidates?(userId: string, from: number, to: number, limit: number): Promise<EmailMessageLite[]>;
+  searchMailboxes?(userId: string): Promise<{ accountId: string; email: string }[]>;
+  searchPage?(userId: string, accountId: string, query: string, pageToken: string | undefined, signal: AbortSignal):
+    Promise<{ ids: string[]; nextPage?: string }>;
+  savedCandidates?(userId: string, from: number, to: number): AsyncIterable<EmailMessageLite>;
   savedAttachments?(userId: string, messageId: string): Promise<EmailAttachment[]>;
   mailbox?(userId: string, accountId: string): Promise<string | undefined>;
   primaryMailbox?(userId: string): Promise<string | undefined>;
   setPrimaryMailbox?(userId: string, accountId: string): Promise<void>;
-  getMessage(userId: string, ref: RemoteEmailRef): Promise<ParsedGmailMessage | null>;
+  getMessage(userId: string, ref: RemoteEmailRef, signal?: AbortSignal): Promise<ParsedGmailMessage | null>;
   saveCandidate(userId: string, ref: RemoteEmailRef, message: ParsedGmailMessage, attachments: ParsedGmailAttachment[]): Promise<{
     message: EmailMessageLite;
     attachments: EmailAttachment[];
   } | null>;
   getSavedMessage(userId: string, id: string): Promise<EmailMessageLite | null>;
-  getAttachment(userId: string, id: string, allowFetch?: boolean): Promise<{ attachment: EmailAttachment; bytes: Buffer }>;
+  getAttachment(userId: string, id: string, allowFetch?: boolean, signal?: AbortSignal): Promise<{ attachment: EmailAttachment; bytes: Buffer }>;
   delete(userId: string): Promise<void>;
 }
 
@@ -95,7 +98,19 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
       }
     },
 
-    savedCandidates: (userId, from, to, limit) => messages.find({ userId, date: { $gte: from, $lt: to } }).sort({ date: 1 }).limit(limit).toArray(),
+    async searchMailboxes(userId) {
+      const mailboxes = await accounts.find({ userId, ...connected }, { projection: { email: 1 } }).sort({ itrPrimary: -1, createdAt: 1 }).toArray();
+      return mailboxes.map(({ _id, email }) => ({ accountId: _id, email }));
+    },
+    async searchPage(userId, accountId, query, pageToken, signal) {
+      const account = await resolve(userId, accountId);
+      if (!account) throw new GmailAuthError('Reconnect Gmail to continue the search.');
+      const page = await gmail.listMessagePage(account, query, 50, pageToken, signal);
+      if (pageToken && pageToken === page.nextPageToken) throw new Error('Gmail returned a repeated page token');
+      return { ids: (page.messages ?? []).map(message => message.id), nextPage: page.nextPageToken };
+    },
+    savedCandidates: (userId, from, to) => messages.find({ userId, date: { $gte: from, $lt: to } })
+      .sort({ date: 1 }).batchSize(100),
     savedAttachments: (userId, messageId) => attachments.find({ userId, messageId }).toArray(),
     mailbox: async (userId, accountId) => (await accounts.findOne({ userId, _id: accountId }, { projection: { email: 1 } }))?.email,
     primaryMailbox: async userId => (await accounts.findOne({ userId, itrPrimary: true, ...connected }, { projection: { _id: 1 } }))?._id,
@@ -105,9 +120,9 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
       await accounts.updateOne({ userId, _id: accountId, ...connected }, { $set: { itrPrimary: true } });
     },
 
-    async getMessage(userId, ref) {
+    async getMessage(userId, ref, signal) {
       const account = await resolve(userId, ref.accountId);
-      return account ? gmail.getMessage(account, ref.gmailMessageId) : null;
+      return account ? gmail.getMessage(account, ref.gmailMessageId, signal) : null;
     },
 
     async saveCandidate(userId, ref, parsed, selected) {
@@ -139,7 +154,7 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
 
     getSavedMessage: (userId, id) => messages.findOne({ userId, _id: id }),
 
-    async getAttachment(userId, id, allowFetch = true) {
+    async getAttachment(userId, id, allowFetch = true, signal) {
       const attachment = await attachments.findOne({ userId, _id: id });
       if (!attachment) throw new ApiError('RESOURCE_NOT_FOUND', 'Attachment not found.');
       try {
@@ -153,7 +168,7 @@ export async function createEmailSource(db: Db, accounts: Collection<EmailAccoun
       const account = message && await resolve(userId, message.accountId);
       if (!account) throw new ApiError('RESOURCE_NOT_FOUND', 'The original is unavailable after disconnecting Gmail.');
       if (attachment.size > MAX_ITR_FILE_BYTES) throw new ApiError('PAYLOAD_TOO_LARGE');
-      const bytes = await gmail.getAttachmentBytes(account, message.gmailMessageId, attachment.gmailAttachmentId);
+      const bytes = await gmail.getAttachmentBytes(account, message.gmailMessageId, attachment.gmailAttachmentId, signal);
       if (!bytes.length) throw new ApiError('RESOURCE_NOT_FOUND', 'The attachment is empty.');
       if (bytes.length > MAX_ITR_FILE_BYTES) throw new ApiError('PAYLOAD_TOO_LARGE');
       if (!(await resolve(userId, account._id))) throw new ApiError('RESOURCE_NOT_FOUND', 'Mailbox disconnected.');

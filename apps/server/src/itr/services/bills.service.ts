@@ -96,10 +96,10 @@ export class BillsService {
     return bill;
   }
 
-  async original(bill: Bill, allowFetch = true) {
+  async original(bill: Bill, allowFetch = true, signal?: AbortSignal) {
     if (bill.storageKey) return this.blobs.get(bill.userId, bill.storageKey);
     if (!bill.messageId) throw new ApiError('RESOURCE_NOT_FOUND', 'Bill source not found.');
-    if (bill.attachmentId) return (await this.email.getAttachment(bill.userId, bill.attachmentId, allowFetch)).bytes;
+    if (bill.attachmentId) return (await this.email.getAttachment(bill.userId, bill.attachmentId, allowFetch, signal)).bytes;
     const message = await this.email.getSavedMessage(bill.userId, bill.messageId);
     if (!message) throw new ApiError('RESOURCE_NOT_FOUND', 'Email source not found.');
     return Buffer.from(message.textBody);
@@ -123,7 +123,7 @@ export class BillsService {
     }
   }
 
-  async process(bill: Bill, signal: AbortSignal) {
+  async process(bill: Bill, signal: AbortSignal, options: { deferDedupe?: boolean } = {}) {
     const { _id, userId, fy } = bill;
     const set = async (fields: Partial<Bill>, clearPassword = false) => {
       signal.throwIfAborted();
@@ -134,7 +134,7 @@ export class BillsService {
     };
     const passwords = await this.passwords(userId, bill.password);
     const cache = await this.readCached(bill);
-    const bytes = cache === null ? await this.original(bill, !bill.storedOnly).catch(error => {
+    const bytes = cache === null ? await this.original(bill, !bill.storedOnly, signal).catch(error => {
       if (bill.storedOnly && error instanceof ApiError && error.status === 404) return undefined;
       throw error;
     }) : undefined;;
@@ -210,7 +210,7 @@ export class BillsService {
         error: statement ? 'Statement document. Import it from Statements to parse transactions.' : skipped ?? '',
         usage: result.usage,
       }, true);
-      await this.dedupe(userId, fy);
+      if (!options.deferDedupe) await this.dedupe(userId, fy);
     } catch (error) {
       if (!(error instanceof ItrVisionUnavailable)) throw error;
       await set({ status: 'needs_review', error: error.message }, true);

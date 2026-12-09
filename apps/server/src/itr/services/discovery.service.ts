@@ -25,10 +25,11 @@ export function discoveryQuery(fy: string, senderDomains: string[], extra?: stri
 export async function discoverCandidate(
   c: ItrCollections, email: EmailSource, run: Run, ref: RemoteEmailRef,
   settings: Pick<Settings, 'senderDomains'>, signal: AbortSignal,
-  targeted?: { from: number; to: number },
+  targeted?: { from: number; to: number; statementId: string },
 ) {
-  const message = await email.getMessage(run.userId, ref);
+  const message = await email.getMessage(run.userId, ref, signal);
   signal.throwIfAborted();
+  if (!message && targeted) throw new Error('Mailbox disconnected during search');
   if (!message || message.isTrash || (message.folders.includes('sent') && !message.folders.includes('inbox'))) return;
   const range = targeted ? { start: targeted.from, end: targeted.to } : fyRange(run.fy);
   if (message.date < range.start || message.date >= range.end) return;
@@ -65,7 +66,10 @@ export async function discoverCandidate(
     };
     try {
       const identity = { userId: run.userId, fy, messageId: bill.messageId, attachmentId: bill.attachmentId ?? { $exists: false } };
-      await c.bills.updateOne(identity, { $setOnInsert: bill }, { upsert: true });
+      await c.bills.updateOne(identity, {
+        $setOnInsert: bill,
+        ...(targeted ? { $addToSet: { statementSearchIds: targeted.statementId } } : {}),
+      }, { upsert: true });
       if (ref.mailbox) await c.bills.updateOne({ ...identity, mailbox: { $exists: false } }, { $set: { mailbox: ref.mailbox } });
       await c.bills.updateOne({ ...identity, $or: [{ status: { $in: ['candidate', 'processing'] }, runId: { $ne: run._id } }, { storedOnly: true, status: 'needs_review', originalReady: { $ne: true } }] }, {
         $set: { runId: run._id, mailbox: ref.mailbox, status: 'candidate', updatedAt: now, ...(targeted ? { standalone: true } : {}) },

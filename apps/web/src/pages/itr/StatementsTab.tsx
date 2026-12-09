@@ -40,7 +40,10 @@ export function StatementStatusPills({ statement }: { statement: ItrStatementDto
           <Pill tone="warning">Verify differences</Pill>
         )
       ) : null}
-      {statement.emailSearchStatus === 'queued' || statement.emailSearchStatus === 'searching' ? <Pill tone="info">Searching email</Pill> : null}
+      {statement.matchingPending ? <Pill tone="info">Matching payments</Pill>
+        : statement.emailSearchStatus === 'reading' ? <Pill tone="info">Reading bills</Pill>
+        : statement.emailSearchStatus === 'queued' || statement.emailSearchStatus === 'searching' ? <Pill tone="info">Searching email</Pill>
+        : statement.emailSearchStatus === 'failed' || statement.matchingError ? <Pill tone="warning">Bill search interrupted</Pill> : null}
     </span>
   );
 }
@@ -62,7 +65,11 @@ export function StatementsTab({ fy }: { fy: string }) {
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => itrApi.statements({ fy, status: status || undefined, limit: 50, cursor: pageParam }),
     getNextPageParam: (last) => last.pagination.nextCursor ?? undefined,
-    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((s) => ACTIVE_STATEMENT.has(s.status))) ? 3000 : false),
+    // Also while a bill search runs, so "Searching email" clears without a reload.
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((p) => p.items.some((s) => ACTIVE_STATEMENT.has(s.status) || s.matchingPending || s.emailSearchStatus === 'queued' || s.emailSearchStatus === 'searching' || s.emailSearchStatus === 'reading'))
+        ? 3000
+        : false,
   });
   const statements = query.data?.pages.flatMap((p) => p.items) ?? [];
 

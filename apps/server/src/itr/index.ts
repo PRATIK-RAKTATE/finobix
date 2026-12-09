@@ -52,14 +52,14 @@ export async function createItrModule(options: {
     { partialFilterExpression: { itrForward: true } });
   const matches = new MatchService(c, finance, bills, ai);
   const corroboration = new StatementCorroboration(c, finance);
-  let wake: (userId: string) => Promise<void> = async () => undefined;
-  const mailBills = new MailBills(c, options.blobs, (userId) => wake(userId));
-  const invoices = new InvoiceSearchService(c, options.email, bills, options.rate, finance,
+  let wake: (userId: string, fy?: string) => Promise<void> = async () => undefined;
+  const mailBills = new MailBills(c, options.blobs, (userId, fy) => wake(userId, fy));
+  const invoices = new InvoiceSearchService(c, options.email, bills, finance,
     options.db.collection<RawMessageDoc>('raw_messages'), options.blobs, options.storedMail, mailBills);
   const work = new ItrWork(c, options.email, bills, statements, async userId => (await users.countDocuments({ _id: userId, deletingAt: { $exists: false } }, { limit: 1 })) > 0,
-    (userId, fy, signal) => matches.reconcile(userId, fy, signal), documents, corroboration, invoices,
+    (userId, fy, signal) => matches.reconcile(userId, fy, signal, { tiebreakMs: 4_000 }), documents, corroboration, invoices,
     { captures, blobs: options.receiptBlobs ?? options.blobs, transactions: finance });
-  wake = (userId) => work.wake(userId);
+  wake = (userId, fy) => work.wake(userId, fy);
 
   const userData: UserDataProvider = {
     async export(userId) {

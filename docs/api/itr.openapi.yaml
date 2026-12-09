@@ -178,6 +178,9 @@ paths:
     post:
       operationId: searchItrStatementEmail
       summary: Queue a targeted email search for unmatched verified debits
+      description: >-
+        Looks in mail stored in Finobix first, then searches connected Gmail with consent for this statement. Upload and
+        verification start a saved-mail search. A failed search resumes from its last checkpoint. 409 while matching runs.
       parameters:
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -1770,7 +1773,28 @@ components:
         missingSms: {type: array, items: {$ref: '#/components/schemas/MissingStatementSms'}}
         corroborationConflicts: {type: integer}
         mailboxes: {type: array, items: {$ref: '#/components/schemas/MailboxSearch'}}
-        emailSearchStatus: {enum: [queued, searching, complete, failed]}
+        emailSearchStatus: {enum: [queued, searching, reading, complete, failed]}
+        matchingPending: {type: boolean}
+        matchingError: {type: string}
+        reviewRevision: {type: integer, description: Changes when the payment match results change.}
+        gmailSearchRequested: {type: boolean, description: Gmail search was authorized for the active job.}
+        emailSearchError: {type: string, description: Why the last bill search failed. "Search email" then resumes where it stopped.}
+        progress:
+          type: object
+          description: >-
+            Only on GET /statements/{id}, once parsed. Where finding bills is: checking (SMS / email payments) → matching
+            (bills already found) → saved_mail (mail stored in Finobix) → gmail → reading_bills (bills found are being read)
+            → done, or failed. Poll while the phase is not done or failed.
+          required: [phase, rowsTotal, rowsSearched, rowsWithBills, billsReading, billsFound, billsWithErrors]
+          properties:
+            phase: {enum: [checking, matching, saved_mail, gmail, reading_bills, done, failed]}
+            rowsTotal: {type: integer, description: Debit rows a bill is looked for.}
+            rowsSearched: {type: integer, description: Debit rows the current search step has covered.}
+            rowsWithBills: {type: integer}
+            billsReading: {type: integer, description: Bills queued for this statement that still need to be read.}
+            billsFound: {type: integer}
+            billsWithErrors: {type: integer}
+            estimatedSecondsRemaining: {type: integer, description: Estimated time left in the current search phase.}
         checks:
           type: object
           properties:

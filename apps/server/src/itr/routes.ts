@@ -22,6 +22,7 @@ import { matchDto, type MatchService } from './services/match.service.js';
 import type { StatementCorroboration } from './services/statement-corroboration.js';
 import { confidenceBand, statementReview } from './services/statement-review-data.js';
 import { streamStatementPack } from './services/statement-pack.service.js';
+import { statementProgress } from './services/statement-progress.js';
 import { rowDto, statementDto, type StatementsService } from './services/statements.service.js';
 import type { ItrWork } from './work.js';
 
@@ -193,7 +194,7 @@ export function createItrRouter(options: {
   });
 
   router.get('/consent', (_req, res) => {
-    ok(res, { notice: 'Scanning and verified-statement invoice matching search connected Gmail mailboxes for ITR-related email and can read attachments. Candidate emails, extracted bills and stored originals remain after disconnecting Gmail and are removed when you delete your Finobix account. Review suggested ITR sections with your CA.' });
+    ok(res, { notice: 'Verified statements are checked against mail already saved in Finobix. Starting a Gmail scan or approving a statement email search lets Finobix search your connected Gmail mailboxes and read relevant attachments. Candidate emails, extracted bills and stored originals remain after disconnecting Gmail and are removed when you delete your Finobix account. Review suggested ITR sections with your CA.' });
   });
   router.post('/scan', scanLimit, json, async (req, res) => {
     const body = parse(ItrScan, req.body);
@@ -349,7 +350,8 @@ export function createItrRouter(options: {
     ok(res, result.items.map(statementDto), result.meta);
   });
   router.get('/statements/:id', async (req, res) => {
-    ok(res, statementDto(await statements.get(uid(res), parse(id, req.params.id))));
+    const statement = await statements.get(uid(res), parse(id, req.params.id));
+    ok(res, { ...statementDto(statement), progress: await statementProgress(c, statement) });
   });
   router.get('/statements/:id/file', async (req, res) => {
     const statement = await statements.get(uid(res), parse(id, req.params.id));
@@ -369,7 +371,7 @@ export function createItrRouter(options: {
     const statementId = parse(id, req.params.id);
     const result = await work.handle(userId, async signal => {
       const statement = await statements.get(userId, statementId);
-      if (statement.status !== 'parsed' || statement.verification?.status !== 'verified' || statement.matchingPending) {
+      if (statement.status !== 'parsed' || statement.verification?.status !== 'verified' || statement.matchingPending || statement.matchingError || statement.emailSearchStatus === 'reading') {
         throw new ApiError('RESOURCE_CONFLICT', 'Wait for verification and matching to finish.');
       }
       const rows = await c.rows.find({ userId, statementId }).sort({ rowIndex: 1 }).toArray();
@@ -443,7 +445,27 @@ export function createItrRouter(options: {
       if (selected.status !== 'parsed' || selected.verification?.status !== 'verified') {
         throw new ApiError('RESOURCE_CONFLICT', 'Verify the statement before running a batch email search.');
       }
-      await invoices.queue(selected);
+      const active = selected.emailSearchStatus === 'queued' || selected.emailSearchStatus === 'searching'
+        || selected.emailSearchStatus === 'reading';
+      if (selected.matchingPending) throw new ApiError('RESOURCE_CONFLICT', 'Wait for matching to finish before searching.');
+      if (selected.matchingError && selected.matchingStage) {
+        await c.statements.updateOne({ userId, _id: statementId }, {
+          $set: { matchingPending: true, gmailSearchConsent: true, updatedAt: Date.now() }, $unset: { matchingError: '' },
+        });
+      } else if (active && selected.savedSearchPending && !selected.gmailSearchConsent) {
+        await c.statements.updateOne({ userId, _id: statementId }, { $set: { gmailSearchConsent: true, updatedAt: Date.now() } });
+      } else if (!active) {
+        if (selected.matchingError) {
+          for (const year of await c.bills.distinct('fy', { userId, statementSearchIds: statementId })) await work.wake(userId, year);
+          const retryMatching = selected.emailSearchStatus !== 'failed';
+          await c.statements.updateOne({ userId, _id: statementId }, {
+            $unset: { matchingError: '' },
+            ...(retryMatching ? { $set: { emailSearchStatus: 'reading', updatedAt: Date.now() } } : {}),
+          });
+          if (retryMatching) return statements.get(userId, statementId);
+        }
+        await invoices.queue(selected, { gmail: true });
+      }
       return statements.get(userId, statementId);
     }, WAIT);
     ok(res, statementDto(statement), undefined, 202);
@@ -493,6 +515,7 @@ export function createItrRouter(options: {
       await c.matches.deleteMany({ userId, source: 'statement', transactionId: { $regex: '^' + statementId + ':' } });
       await c.rows.deleteMany({ userId, statementId });
       await c.statements.deleteOne({ userId, _id: statementId });
+      await c.bills.updateMany({ userId, statementSearchIds: statementId }, { $pull: { statementSearchIds: statementId } });
       await matches.syncPayments(userId, new Set(existing.flatMap(row => row.billIds)));
     }, WAIT);
     res.status(204).end();

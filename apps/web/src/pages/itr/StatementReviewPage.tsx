@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCheck, Download, FileDown, Mail, RefreshCw, Trash2 } from 'lucide-react';
@@ -24,6 +24,7 @@ import { formatPaise, formatSignedPaise } from '../../lib/money';
 import { MappingEditor } from './MappingEditor';
 import { InvoiceCard, MatchActions, MatchStatusPill, Reasons } from './MatchActions';
 import { MailboxResults } from './OverviewTab';
+import { MATCHING_PHASES, StatementSearchProgress, WORKING_PHASES } from './StatementSearchProgress';
 import { ACTIVE_STATEMENT, StatementStatusPills, statementTitle } from './StatementsTab';
 
 type Check = 'check1' | 'check2';
@@ -220,13 +221,27 @@ export function StatementReviewPage() {
     queryFn: () => itrApi.statement(id),
     refetchInterval: (q) => {
       const s = q.state.data;
-      return s && (ACTIVE_STATEMENT.has(s.status) || s.emailSearchStatus === 'queued' || s.emailSearchStatus === 'searching') ? 3000 : false;
+      // Keep refreshing until parsing, matching, the bill search and reading the bills found are all done.
+      return s && (ACTIVE_STATEMENT.has(s.status) || s.emailSearchStatus === 'queued' || s.emailSearchStatus === 'searching' || s.emailSearchStatus === 'reading'
+        || (s.progress && (WORKING_PHASES.has(s.progress.phase) || s.progress.billsReading > 0))) ? 3000 : false;
     },
   });
   const statement = statementQuery.data;
+  const statementStatus = statement?.status;
+  const verificationStatus = statement?.verification?.status;
+  const verificationRevision = statement?.verification?.revision;
+  const searchPhase = statement?.progress?.phase;
+  const reviewRevision = statement?.reviewRevision;
+
+  useEffect(() => {
+    if (statementStatus === 'parsed') {
+      // Refresh the rows already loaded when their checks or matches change.
+      void queryClient.invalidateQueries({ queryKey: itrKeys.review(id), exact: true });
+    }
+  }, [id, queryClient, statementStatus, verificationStatus, verificationRevision, searchPhase, reviewRevision]);
 
   const reviewQuery = useInfiniteQuery({
-    queryKey: [...itrKeys.review(id), statement?.updatedAt ?? ''],
+    queryKey: itrKeys.review(id),
     enabled: statement?.status === 'parsed',
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => itrApi.statementReview(id, { limit: 100, cursor: pageParam }),
@@ -281,7 +296,7 @@ export function StatementReviewPage() {
     onSuccess: async () => {
       setSearchConsent(false);
       await refresh();
-      toast({ title: 'Searching Gmail for missing invoices', variant: 'success' });
+      toast({ title: statement?.emailSearchStatus === 'failed' ? 'Resuming the bill search' : 'Searching saved mail and Gmail for missing bills', variant: 'success' });
     },
     onError: (err) => {
       setSearchConsent(false);
@@ -352,6 +367,10 @@ export function StatementReviewPage() {
 
   const v = statement.verification;
   const verified = v?.status === 'verified';
+  const phase = statement.progress?.phase;
+  const matchingNow = !!statement.matchingPending || (!!phase && MATCHING_PHASES.has(phase));
+  const searchingNow = statement.emailSearchStatus === 'queued' || statement.emailSearchStatus === 'searching' || statement.emailSearchStatus === 'reading';
+  const canAddGmail = phase === 'saved_mail' && !statement.gmailSearchRequested;
   const isSpreadsheet = statement.mimeType !== 'application/pdf' && !!(statement.mappingPreview || statement.columnMapping);
   const pendingIssues = v ? v.check1.issues.filter((i) => !v.acceptedIssues.includes(i)) : [];
   const pendingExtra = v ? v.check2.extraRows.filter((r) => !v.acceptedIssues.includes(r.id)) : [];
@@ -606,28 +625,24 @@ export function StatementReviewPage() {
                 <button
                   type="button"
                   className={FINOBIX_SECONDARY_BTN_CLASS}
-                  disabled={!verified || searchEmail.isPending || statement.emailSearchStatus === 'queued' || statement.emailSearchStatus === 'searching'}
-                  title={!verified ? 'Verify the statement first' : undefined}
+                  disabled={!verified || searchEmail.isPending || (searchingNow && !canAddGmail) || matchingNow}
+                  title={!verified ? 'Verify the statement first' : searchingNow && !canAddGmail ? 'The search is running' : matchingNow ? 'Wait for matching to finish' : undefined}
                   onClick={() => setSearchConsent(true)}
                 >
-                  <Mail className="h-3.5 w-3.5" /> Search email for missing
+                  <Mail className="h-3.5 w-3.5" /> {phase === 'failed' ? 'Resume bill search' : 'Search email for missing'}
                 </button>
                 <button
                   type="button"
                   className={FINOBIX_PRIMARY_BTN_CLASS}
-                  disabled={!verified || confirmHigh.isPending || !first?.totals.high}
-                  title={!verified ? 'Verify the statement first' : undefined}
+                  disabled={!verified || confirmHigh.isPending || !first?.totals.high || matchingNow || phase === 'reading_bills' || !!statement.matchingError}
+                  title={!verified ? 'Verify the statement first' : matchingNow ? 'Wait for matching to finish' : undefined}
                   onClick={() => confirmHigh.mutate()}
                 >
                   <CheckCheck className="h-3.5 w-3.5" /> Confirm all High
                 </button>
               </div>
             </div>
-            {statement.emailSearchStatus === 'failed' ? (
-              <div className="px-4 pb-3">
-                <ErrorBanner title="Email search failed" message="Check the mailbox messages above, reconnect Gmail if asked, then try again." />
-              </div>
-            ) : null}
+            <StatementSearchProgress statement={statement} resuming={searchEmail.isPending} onResume={() => setSearchConsent(true)} />
 
             {importIds.size ? (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] px-4 py-2.5 text-xs">
@@ -737,7 +752,7 @@ export function StatementReviewPage() {
       <ConsentDialog
         open={searchConsent}
         notice={notice}
-        title="Search Gmail for invoices missing from this statement"
+        title="Search saved mail and Gmail for missing bills"
         confirmLabel="Search"
         pending={searchEmail.isPending}
         onConfirm={() => searchEmail.mutate()}

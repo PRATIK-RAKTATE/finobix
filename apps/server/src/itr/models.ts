@@ -21,6 +21,7 @@ export type Bill = {
   mailbox?: string;
   storedOnly?: boolean;
   standalone?: boolean;
+  statementSearchIds?: string[];
   attachmentId?: string;
   documentSource: ItrBillDto['documentSource'];
   filename: string;
@@ -117,9 +118,37 @@ export type Statement = {
   missingSms?: ItrMissingStatementSms[];
   corroborationConflicts?: number;
   mailboxes?: ItrMailboxSearch[];
-  emailSearchStatus?: 'queued' | 'searching' | 'complete' | 'failed';
+  emailSearchStatus?: 'queued' | 'searching' | 'reading' | 'complete' | 'failed';
+  gmailSearchConsent?: true;
+  searchPhaseStartedAt?: number;
+  reviewRevision?: number;
+  billsReadSinceMatch?: number;
+  gmailBatch?: {
+    query: string;
+    from: number;
+    to: number;
+    after: number;
+    exhausted: boolean;
+    mailboxes: {
+      accountId: string;
+      email: string;
+      nextPage?: string;
+      pending?: string[];
+      done?: boolean;
+      failure?: Extract<ItrMailboxSearch, { status: 'failed' }>['reason'];
+    }[];
+  };
+  emailSearchError?: string;
+  /** Last debit rowIndex the Gmail search covered. Kept on failure so a retry resumes. */
   emailSearchAfter?: number;
+  /** The search looks in mail stored on the server before Gmail. */
+  savedSearchPending?: boolean;
+  /** Last debit rowIndex the stored-mail search covered. */
+  savedSearchAfter?: number;
   matchingPending?: boolean;
+  matchingError?: string;
+  /** Which part of matchingPending is running, for progress. */
+  matchingStage?: 'checking' | 'matching';
   password?: EncryptedSecret;
   usage?: ModelUsage[];
   error?: string;
@@ -155,6 +184,9 @@ export type UserWork = {
   _id: string; userId: string; lastWorkedAt: number; deleting?: boolean; lease?: string; leaseUntil?: number;
   /** A user request is waiting for the lease; the worker doesn't claim before this time. */
   wantedUntil?: number;
+  /** FYs to match again once the bills queued for reading are done (one pass instead of one per bill). */
+  reconcileFys?: string[];
+  reconcileRevision?: number;
 };
 
 export async function itrCollections(db: Db) {
@@ -188,6 +220,7 @@ export async function itrCollections(db: Db) {
     }),
     c.bills.createIndex({ userId: 1, fy: 1, status: 1, createdAt: -1, _id: -1 }),
     c.bills.createIndex({ userId: 1, runId: 1, status: 1 }),
+    c.bills.createIndex({ userId: 1, statementSearchIds: 1, status: 1 }, { sparse: true }),
     c.runs.createIndex({ userId: 1, active: 1 }, { unique: true, partialFilterExpression: { active: true } }),
     c.runs.createIndex({ userId: 1, fy: 1, startedAt: -1 }),
     c.statements.createIndex({ userId: 1, sha256: 1 }, { unique: true }),

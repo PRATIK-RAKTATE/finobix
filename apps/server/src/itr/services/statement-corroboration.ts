@@ -92,7 +92,7 @@ export class StatementCorroboration {
       signal.throwIfAborted();
       await this.c.rows.bulkWrite(updates.slice(i, i + 500));
     }
-    await this.c.statements.updateOne({ userId: statement.userId, _id: statement._id }, { $set: { missingSms, corroborationConflicts: [...decisions.values()].filter(item => item.status === 'conflict').length } });
+    await this.c.statements.updateOne({ userId: statement.userId, _id: statement._id }, { $set: { missingSms, updatedAt: Date.now(), corroborationConflicts: [...decisions.values()].filter(item => item.status === 'conflict').length } });
     return missingSms;
   }
 }

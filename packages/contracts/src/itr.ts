@@ -159,6 +159,29 @@ export interface ItrRunDto {
 
 export type ItrSettingsDto = Omit<ItrSettingsInput, 'pdfPasswords'> & { pdfPasswordCount: number };
 
+/**
+ * Where finding bills for a statement is:
+ * checking (against SMS / email payments) → matching (bills already found) → saved_mail (mail stored on the server)
+ * → gmail (searching connected mailboxes) → reading_bills (the bills found are being read) → done | failed.
+ */
+export type ItrStatementPhase = 'checking' | 'matching' | 'saved_mail' | 'gmail' | 'reading_bills' | 'done' | 'failed';
+
+export interface ItrStatementProgress {
+  phase: ItrStatementPhase;
+  /** Debit rows a bill is looked for. */
+  rowsTotal: number;
+  /** Debit rows the current search phase (saved_mail or gmail) has covered; rowsTotal once done. */
+  rowsSearched: number;
+  /** Debit rows linked to at least one bill. */
+  rowsWithBills: number;
+  /** Bills queued for this statement that still need to be read. */
+  billsReading: number;
+  billsFound: number;
+  billsWithErrors: number;
+  /** Rough remaining time for the current search phase. */
+  estimatedSecondsRemaining?: number;
+}
+
 export interface ItrStatementDto {
   id: string;
   fy: string;
@@ -186,7 +209,15 @@ export interface ItrStatementDto {
   missingSms?: ItrMissingStatementSms[];
   corroborationConflicts?: number;
   mailboxes?: ItrMailboxSearch[];
-  emailSearchStatus?: 'queued' | 'searching' | 'complete' | 'failed';
+  emailSearchStatus?: 'queued' | 'searching' | 'reading' | 'complete' | 'failed';
+  matchingPending?: boolean;
+  matchingError?: string;
+  reviewRevision?: number;
+  gmailSearchRequested?: boolean;
+  /** Why the last bill search failed, in plain words. */
+  emailSearchError?: string;
+  /** Live progress of finding bills for this statement. Only on GET /statements/:id. */
+  progress?: ItrStatementProgress;
   checks?: { balanceReconciles: boolean | null; runningBalanceBreaks: number; ungroundedRows: number };
   costUsd: number;
   error?: string;

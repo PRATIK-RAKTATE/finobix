@@ -482,23 +482,35 @@ export class GmailService {
    * waits its turn in the mailbox's quota; rate limits pause the whole
    * mailbox, other temporary failures are retried with backoff.
    */
-  private async gmailRequest<T>(account: EmailAccount, path: string, units: number = GMAIL_UNITS.message, timeoutMs = 30_000): Promise<T> {
+  private async gmailRequest<T>(account: EmailAccount, path: string, units: number = GMAIL_UNITS.message, timeoutMs = 30_000, signal?: AbortSignal): Promise<T> {
     const run = async (bearer: string) => fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${bearer}` },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
+    const accessToken = async (refresh = false, rejected?: string) => {
+      signal?.throwIfAborted();
+      const token = this.getValidAccessToken(account, refresh, rejected);
+      if (!signal) return token;
+
+      // Refresh is shared by callers. Cancel this request's wait without interrupting the refresh.
+      return new Promise<string>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        void token.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+      });
+    };
     for (let attempt = 0; ; attempt++) {
-      const release = await this.throttle.acquire(account._id, units);
+      const release = await this.throttle.acquire(account._id, units, signal);
       let status: number;
       let body: string;
       let wait: number | undefined;
       try {
-        let token = await this.getValidAccessToken(account, false);
+        let token = await accessToken();
         let res = await run(token);
         if (res.status === 401) {
           await res.body?.cancel().catch(() => undefined);
-          token = await this.getValidAccessToken(account, true, token);
+          token = await accessToken(true, token);
           res = await run(token);
         }
         if (res.ok) return await res.json() as T;
@@ -507,9 +519,10 @@ export class GmailService {
         body = await res.text().catch(() => '');
       } catch (error) {
         // A timeout or dropped connection: a GET is safe to repeat.
+        signal?.throwIfAborted();
         if (error instanceof GmailAuthError || error instanceof SyntaxError || attempt >= REQUEST_RETRIES) throw error;
         release();
-        await delay(backoffMs(attempt));
+        await delay(backoffMs(attempt), undefined, { signal });
         continue;
       } finally {
         release();
@@ -518,7 +531,7 @@ export class GmailService {
       if ((rateLimited || status >= 500) && attempt < REQUEST_RETRIES) {
         const ms = wait ?? backoffMs(attempt);
         if (rateLimited) this.throttle.penalize(account._id, ms);
-        else await delay(ms);
+        else await delay(ms, undefined, { signal });
         continue;
       }
       throw new GmailApiError(status, body);
@@ -530,11 +543,11 @@ export class GmailService {
   }
 
   /** One page (up to 500) of message ids matching a Gmail search, newest first. */
-  listMessagePage(account: EmailAccount, query: string | undefined, batch: number, pageToken?: string) {
+  listMessagePage(account: EmailAccount, query: string | undefined, batch: number, pageToken?: string, signal?: AbortSignal) {
     const params = new URLSearchParams({ maxResults: String(batch), includeSpamTrash: 'false' });
     if (query) params.set('q', query);
     if (pageToken) params.set('pageToken', pageToken);
-    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(account, `/messages?${params}`, GMAIL_UNITS.list);
+    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(account, `/messages?${params}`, GMAIL_UNITS.list, undefined, signal);
   }
 
   /**
@@ -548,8 +561,8 @@ export class GmailService {
     return this.gmailRequest<GmailHistoryPage>(account, `/history?${params}`, GMAIL_UNITS.history);
   }
 
-  async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
-    const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`);
+  async getMessage(account: EmailAccount, gmailMessageId: string, signal?: AbortSignal): Promise<ParsedGmailMessage> {
+    const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`, GMAIL_UNITS.message, undefined, signal);
     return parseGmailMessage(raw);
   }
 
@@ -564,9 +577,9 @@ export class GmailService {
     } while (pageToken);
   }
 
-  async getAttachmentBytes(account: EmailAccount, messageId: string, attachmentId: string): Promise<Buffer> {
+  async getAttachmentBytes(account: EmailAccount, messageId: string, attachmentId: string, signal?: AbortSignal): Promise<Buffer> {
     if (attachmentId.startsWith('inline:')) {
-      const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(messageId)}?format=full`);
+      const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(messageId)}?format=full`, GMAIL_UNITS.message, undefined, signal);
       const partId = attachmentId.slice('inline:'.length);
       const parts = raw.payload ? [raw.payload] : [];
       for (const part of parts) {
@@ -576,7 +589,7 @@ export class GmailService {
       return Buffer.alloc(0);
     }
     const path = `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
-    const attachment = await this.gmailRequest<{ data?: string }>(account, path, GMAIL_UNITS.attachment, 60_000);
+    const attachment = await this.gmailRequest<{ data?: string }>(account, path, GMAIL_UNITS.attachment, 60_000, signal);
     return decodeBase64Url(attachment.data);
   }
 

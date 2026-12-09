@@ -7,7 +7,7 @@ import type { TransactionDoc } from '../../src/finance/models.js';
 import type { Match, StatementRow } from '../../src/itr/models.js';
 import { expandUploads } from '../../src/itr/services/document-upload.js';
 import { classifyDocumentText } from '../../src/itr/services/documents.service.js';
-import { indianGrouping, invoiceEmailTerms } from '../../src/itr/services/invoice-search.service.js';
+import { indianGrouping, invoiceEmailTerms, mentionsAmount, withoutGateways } from '../../src/itr/services/invoice-search.service.js';
 import { invoicePageRanges, sliceInvoicePdf } from '../../src/itr/services/invoice-pdf.js';
 import { corroborateRows } from '../../src/itr/services/statement-corroboration.js';
 import { confidenceBand } from '../../src/itr/services/statement-review-data.js';
@@ -118,4 +118,26 @@ test('invoice email search tries the Indian digit grouping for large amounts', (
   assert.match(query, /"1,23,456\.00"/);
   assert.match(query, /"1,23,456"/);
   assert.match(query, /"123,456\.00"/);
+});
+
+test('a bill email shows the statement amount however the amount is written', () => {
+  // "Rs." puts a dot right before the figure; it used to hide the amount.
+  for (const content of ['paid rs.499 to swiggy', 'total: rs.499.00', 'amount ₹499', 'inr 499.', 'rs. 499,', '(499)', '499']) {
+    assert.equal(mentionsAmount(content, '499') || mentionsAmount(content, '499.00'), true, content);
+  }
+  assert.equal(mentionsAmount('rs.1,23,456.00 paid', '1,23,456.00'), true);
+  assert.equal(mentionsAmount('total rs.1,499.00', '1,499.00'), true);
+  // Never part of a bigger or different number.
+  for (const content of ['rs.1,499', 'total 1499', 'rs 4.99', 'rs.499,000', '499.50 due', '2499.00', 'v1.499']) {
+    assert.equal(mentionsAmount(content, '499'), false, content);
+  }
+  assert.equal(mentionsAmount('total 1499.00', '499.00'), false);
+});
+
+test('email search leaves out payment companies when the narration names the merchant', () => {
+  assert.deepEqual(withoutGateways(['razorpay', 'zomato']), ['zomato']);
+  assert.deepEqual(withoutGateways(['paytm']), [], 'the gateway alone does not identify the merchant');
+  const { words } = invoiceEmailTerms({ date: '2026-04-03', merchant: undefined, narration: 'UPI/123456789012/RAZORPAY/ZOMATO LTD', amountPaise: 49900 }, {});
+  assert.ok(words.includes('zomato'), words.join());
+  assert.ok(!words.some(word => word.includes('razorpay')), words.join());
 });

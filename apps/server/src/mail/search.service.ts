@@ -17,6 +17,8 @@ export type BillQuery = {
   limit?: number;
 };
 
+export type StatementPayment = { amountPaise: number; date: string; text: string };
+
 export type BillCandidate = {
   message: MailMessage;
   score: number;
@@ -31,10 +33,18 @@ export type BillCandidate = {
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (date: string) => Date.parse(`${date}T00:00:00Z`);
 
+const GATEWAYS = new Set(['paytm', 'razorpay', 'phonepe', 'gpay', 'googlepay', 'bharatpe', 'cashfree', 'payu', 'billdesk', 'ccavenue', 'juspay', 'pinelabs', 'instamojo', 'easebuzz', 'mobikwik', 'amazonpay']);
+
 /** Words worth searching for from a bank narration: drops UPI/NEFT noise, numbers and short tokens. */
+export function withoutGateways(words: string[]): string[] {
+  return words.filter(word => !word.split(' ').some(part => GATEWAYS.has(part)));
+}
+
 export function narrationTerms(text: string): string[] {
   const noise = new Set(['upi', 'neft', 'imps', 'rtgs', 'pos', 'ecom', 'txn', 'ref', 'payment', 'paid', 'to', 'from', 'by', 'via', 'ach', 'nach', 'debit', 'credit', 'card', 'bank', 'ltd', 'pvt', 'private', 'limited', 'india', 'inr', 'www', 'com', 'the', 'and', 'for']);
-  return [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !/^\d+$/.test(t) && !noise.has(t)))].slice(0, 8);
+  const terms = [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !/^\d+$/.test(t) && !noise.has(t)))];
+  // A payment company (Paytm, Razorpay…) is not the merchant: drop it when the narration names one.
+  return withoutGateways(terms).slice(0, 8);
 }
 
 /**
@@ -59,6 +69,54 @@ export class MailSearch {
       }
     }
     return amounts;
+  }
+
+  extractedMessage(userId: string, accountId: string, gmailId: string) {
+    return this.c.messages.findOne({ userId, accountId, gmailId, 'extract.amountGrounded': true, 'extract.fromImages': { $ne: true } });
+  }
+
+  /** Finds the best grounded candidate per payment with one indexed query for the whole batch. */
+  async statementPayments(userId: string, payments: StatementPayment[], eligible: (message: MailMessage, sameDay: boolean) => boolean, shouldYield?: () => Promise<boolean>) {
+    if (!payments.length) return [];
+    const rowsByDay = new Map<string, number[]>();
+    const searches = payments.map((payment, i) => {
+      const date = dayMs(payment.date);
+      for (let offset = -7; offset <= 3; offset++) {
+        const day = ymd(date + offset * DAY);
+        const rows = rowsByDay.get(day) ?? [];
+        rows.push(i);
+        rowsByDay.set(day, rows);
+      }
+      const tolerance = Math.max(100, Math.round(payment.amountPaise * 0.005));
+      return {
+        'extract.amountPaise': { $gte: payment.amountPaise - tolerance, $lte: payment.amountPaise + tolerance },
+        'extract.txnDate': { $gte: ymd(date - 7 * DAY), $lte: ymd(date + 3 * DAY) },
+      };
+    });
+    const terms = payments.map(payment => narrationTerms(payment.text));
+    const best = new Map<number, { message: MailMessage; score: number }>();
+    const found = this.c.messages.find({
+      userId, 'extract.amountGrounded': true, 'extract.fromImages': { $ne: true }, 'extract.direction': { $ne: 'credit' }, $or: searches,
+    }).batchSize(100);
+    for await (const message of found) {
+      if (await shouldYield?.()) break;
+      const extract = message.extract!;
+      if (extract.amountPaise === null) continue;
+      const content = new Set([message.subject, message.fromEmail, extract.title, extract.merchant, extract.reference, extract.summary]
+        .filter(Boolean).join(' ').toLowerCase().split(/[^a-z0-9]+/));
+      for (const i of rowsByDay.get(extract.txnDate) ?? []) {
+        const row = payments[i];
+        const days = Math.abs(dayMs(row.date) - dayMs(extract.txnDate)) / DAY;
+        const diff = Math.abs(row.amountPaise - extract.amountPaise);
+        if (!eligible(message, days === 0 && diff === 0)) continue;
+        const merchant = terms[i].some(term => content.has(term));
+        if (diff === 0 ? !merchant && days > 3 : !merchant || diff > Math.max(100, row.amountPaise * 0.005)) continue;
+        const score = (diff === 0 ? 50 : 40) + (merchant ? 20 : 0) + 3 * (10 - days);
+        const previous = best.get(i);
+        if (!previous || score > previous.score || (score === previous.score && message._id < previous.message._id)) best.set(i, { message, score });
+      }
+    }
+    return [...new Map([...best.values()].map(({ message }) => [message._id, message])).values()];
   }
 
   async findBills(userId: string, q: BillQuery): Promise<BillCandidate[]> {
