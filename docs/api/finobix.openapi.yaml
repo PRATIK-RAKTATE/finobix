@@ -1335,6 +1335,108 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/overview:
+    get:
+      tags: [Admin]
+      operationId: getAdminOverview
+      summary: List Finobix user, session, and Gmail usage
+      description: Requires an authenticated user in ADMIN_EMAILS. Full-mailbox copies and financial email records can overlap. Summary counts may be cached for one minute.
+      parameters:
+        - name: after
+          in: query
+          description: Cursor returned by the previous page.
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 25 }
+      responses:
+        "200":
+          description: Platform totals and a page of users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [summary, users, nextCursor]
+                    properties:
+                      summary:
+                        allOf:
+                          - $ref: "#/components/schemas/AdminMailboxUsage"
+                          - type: object
+                            required: [registeredUsers, signedInUsers, asOf]
+                            properties:
+                              registeredUsers: { type: integer, minimum: 0 }
+                              signedInUsers:
+                                type: integer
+                                minimum: 0
+                                description: Users with at least one unexpired session. A user with multiple sessions is counted once.
+                              asOf: { type: string, format: date-time }
+                      users:
+                        type: array
+                        items:
+                          allOf:
+                            - $ref: "#/components/schemas/AdminMailboxUsage"
+                            - type: object
+                              required: [id, email, name, signedIn]
+                              properties:
+                                id: { type: string }
+                                email: { type: string, format: email }
+                                name: { type: [string, "null"] }
+                                signedIn: { type: boolean }
+                      nextCursor: { type: [string, "null"] }
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /admin/users/{id}/storage:
+    get:
+      tags: [Admin]
+      operationId: getAdminUserStorage
+      summary: Measure storage usage for a Finobix user
+      description: Requires an authenticated user in ADMIN_EMAILS. Returns tenant-scoped object bytes and the logical BSON size of retained full-mailbox and financial email records. MongoDB's physical usage, indexes, and other collections are outside the measurement.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Measured usage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [objectBytes, mailDatabaseBytes]
+                    properties:
+                      objectBytes: { type: integer, minimum: 0 }
+                      mailDatabaseBytes: { type: integer, minimum: 0 }
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/ai-settings:
     get:
       tags:
@@ -1949,6 +2051,30 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    AdminMailboxUsage:
+      type: object
+      required: [connectedAccounts, syncedMails, financialEmailRecords, oldestMailAt, newestMailAt]
+      properties:
+        connectedAccounts:
+          type: integer
+          minimum: 0
+          description: Saved Gmail connections with credentials, including connections needing attention.
+        syncedMails:
+          type: integer
+          minimum: 0
+          description: Full-mailbox copies currently retained in Finobix.
+        financialEmailRecords:
+          type: integer
+          minimum: 0
+          description: Retained email records from the financial email sync.
+        oldestMailAt:
+          type: [string, "null"]
+          format: date-time
+          description: Oldest message date across both mail stores.
+        newestMailAt:
+          type: [string, "null"]
+          format: date-time
+          description: Newest message date across both mail stores.
     User:
       type: object
       required:

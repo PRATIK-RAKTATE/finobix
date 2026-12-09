@@ -119,7 +119,7 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
   };
 
   const requireAdmin: RequestHandler = (req, res, next) => {
-    void requireUser(req, res, (err?: unknown) => {
+    return requireUser(req, res, (err?: unknown) => {
       if (err) return next(err);
       if (!res.locals.user?.isAdmin) return next(new ApiError('ACCESS_DENIED', 'Only Finobix admins can do this.'));
       next();

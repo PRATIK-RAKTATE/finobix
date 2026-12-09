@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { BSON } from 'mongodb';
+import { createApp } from '../src/app.js';
+import type { Session, User } from '../src/auth/index.js';
+import { createBrainer } from '../src/brainer/index.js';
+import { createBlobStore } from '../src/shared/blob-store.js';
+import { loadConfig } from '../src/shared/config.js';
+import { connectDatabase } from '../src/shared/db.js';
+
+const uri = process.env.FINOBIX_TEST_MONGODB_URI;
+
+test('admin usage is protected and measures retained mail, sessions and tenant storage', {
+  skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API tests',
+}, async (t) => {
+  const localDir = await mkdtemp(join(tmpdir(), 'finobix-admin-'));
+  t.after(() => rm(localDir, { recursive: true, force: true }));
+  const env = { MONGODB_URI: uri, ADMIN_EMAILS: 'admin@example.com' };
+  const config = loadConfig(env);
+  const database = await connectDatabase(config.mongoUri, `finobix_admin_${process.pid}_${Date.now()}`);
+  t.after(async () => {
+    await database.db.dropDatabase();
+    await database.close();
+  });
+  const brainer = await createBrainer({ BRAINER_MODE: 'memory' });
+  t.after(brainer.close);
+  const blobs = createBlobStore(env, { production: false, localDir });
+  const finobix = await createApp({ config, env, database, brainer: brainer.brainer, blobs });
+  const server = finobix.app.listen(0, '127.0.0.1');
+  t.after(async () => {
+    server.close();
+    await finobix.close();
+  });
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = (path: string, token?: string, body?: unknown) => fetch(base + path, {
+    headers: {
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+  });
+
+  const credentials = { email: 'admin@example.com', password: 'private test password' };
+  const registered = await call('/v1/auth/register', undefined, credentials);
+  assert.equal(registered.status, 201);
+  const { user: admin } = (await registered.json()).data;
+  const login = await call('/v1/auth/login', undefined, credentials);
+  assert.equal(login.status, 200);
+  const token: string = (await login.json()).data.accessToken;
+  const normal = await call('/v1/auth/register', undefined, { ...credentials, email: 'viewer@example.com' });
+  const { accessToken: normalToken, user: viewer } = (await normal.json()).data;
+
+  const now = new Date();
+  const offline = 'offline-user';
+  await database.db.collection<User>('users').insertOne({
+    _id: offline, email: 'offline@example.com', name: null, passwordHash: 'unused', createdAt: now, updatedAt: now,
+  });
+  await database.db.collection<Session>('sessions').insertOne({
+    _id: 'expired', userId: offline, client: 'web', deviceName: null, createdAt: now, lastUsedAt: now, expiresAt: new Date(0),
+  });
+
+  const january = new Date('2026-01-01T00:00:00.000Z');
+  const february = new Date('2026-02-01T00:00:00.000Z');
+  const march = new Date('2026-03-01T00:00:00.000Z');
+  const fullMail = [{ userId: admin.id, date: february, text: 'private message' }, { userId: admin.id, date: march }];
+  const rawMail = { userId: admin.id, source: 'email', sourceRef: 'one', receivedAt: january };
+  await Promise.all([
+    database.db.collection('email_accounts').insertMany([
+      { userId: admin.id, email: 'one@example.com', status: 'connected', credentials: { ciphertext: 'private OAuth token' } },
+      { userId: admin.id, email: 'two@example.com', status: 'error', credentials: { ciphertext: 'private OAuth token' } },
+      { userId: admin.id, email: 'three@example.com', status: 'disconnected', credentials: { ciphertext: 'private OAuth token' } },
+      { userId: viewer.id, email: 'four@example.com', status: 'connected' },
+    ]),
+    database.db.collection('mail_messages').insertMany(fullMail),
+    database.db.collection('raw_messages').insertMany([
+      rawMail, { ...rawMail, source: 'sms', sourceRef: 'not an email', receivedAt: new Date(0) },
+    ]),
+    blobs.put(admin.id, 'mail/att/body', Buffer.alloc(9), 'application/octet-stream'),
+    blobs.put(admin.id, 'receipt', Buffer.alloc(5), 'application/octet-stream'),
+    blobs.put(viewer.id, 'receipt', Buffer.alloc(123), 'application/octet-stream'),
+  ]);
+
+  const ui = await call('/admin');
+  assert.equal(ui.status, 200);
+  assert.match(ui.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
+  assert.match(await ui.text(), /Finobix Admin/);
+  assert.equal((await call('/admin/assets/app.js')).status, 200);
+
+  const endpoint = '/v1/admin/overview';
+  const storage = `/v1/admin/users/${admin.id}/storage`;
+  for (const path of [endpoint, storage]) {
+    assert.equal((await call(path)).status, 401);
+    assert.equal((await call(path, normalToken)).status, 403);
+  }
+  assert.equal((await call(endpoint + '?limit=51', token)).status, 422);
+  assert.equal((await call('/v1/admin/users/missing/storage', token)).status, 404);
+
+  const results = [];
+  let cursor: string | null = null;
+  do {
+    const response = await call(endpoint + '?limit=1' + (cursor ? '&after=' + cursor : ''), token);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store, private');
+    const { data } = await response.json();
+    assert.equal(data.users.length, 1);
+    assert.equal(data.summary.registeredUsers, 3);
+    assert.equal(data.summary.signedInUsers, 2);
+    assert.equal(data.summary.connectedAccounts, 2);
+    assert.equal(data.summary.syncedMails, 2);
+    assert.equal(data.summary.financialEmailRecords, 1);
+    assert.equal(data.summary.oldestMailAt, january.toISOString());
+    assert.equal(data.summary.newestMailAt, march.toISOString());
+    results.push(data.users[0]);
+    cursor = data.nextCursor;
+  } while (cursor && results.length <= 3);
+  assert.equal(cursor, null);
+  assert.equal(new Set(results.map((user) => user.id)).size, 3);
+  assert.deepEqual(results.find((user) => user.id === admin.id), {
+    id: admin.id, email: admin.email, name: null, signedIn: true,
+    connectedAccounts: 2, syncedMails: 2, financialEmailRecords: 1,
+    oldestMailAt: january.toISOString(), newestMailAt: march.toISOString(),
+  });
+  assert.equal(results.find((user) => user.id === offline).signedIn, false);
+
+  const measured = await call(storage, token);
+  assert.equal(measured.status, 200);
+  assert.deepEqual((await measured.json()).data, {
+    objectBytes: 14,
+    mailDatabaseBytes: [...fullMail, rawMail].reduce((total, record) => total + BSON.calculateObjectSize(record), 0),
+  });
+});

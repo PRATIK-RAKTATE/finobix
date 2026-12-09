@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, opendir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { createStorageModule } from '#r2store';
+import { createStorageModule, type StorageHandle } from '#r2store';
 import { logger } from '../brainer/observe.js';
 
 /**
@@ -14,6 +14,8 @@ export interface BlobStore {
   put(userId: string, key: string, body: Buffer, contentType: string): Promise<void>;
   get(userId: string, key: string): Promise<Buffer>;
   delete(userId: string, key: string): Promise<void>;
+  /** Tenant-scoped inventory, supported by the built-in storage adapters. */
+  bytesUsed?(userId: string, signal: AbortSignal): Promise<number>;
 }
 
 /** Maps generic or files-specific R2 settings onto r2store's `files` domain. */
@@ -40,8 +42,9 @@ function resolveR2FilesEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefine
 class R2BlobStore implements BlobStore {
   readonly kind = 'r2' as const;
   private readonly storage;
+  private inventory?: StorageHandle;
 
-  constructor(env: NodeJS.ProcessEnv, caller: 'finance' | 'itr' | 'mail') {
+  constructor(private readonly env: NodeJS.ProcessEnv, caller: 'finance' | 'itr' | 'mail') {
     this.storage = createStorageModule({
       env,
       grants: { [caller]: { files: ['upload', 'get', 'head', 'delete'] } },
@@ -62,6 +65,24 @@ class R2BlobStore implements BlobStore {
   async delete(userId: string, key: string) {
     await this.storage.delete({ scope: { tenantId: userId }, key });
   }
+
+  async bytesUsed(userId: string, signal: AbortSignal) {
+    const inventory = this.inventory ??= createStorageModule({
+      env: this.env,
+      grants: { admin: { files: ['list'] } },
+    }).admin.files;
+    let bytes = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await inventory.list({ scope: { tenantId: userId }, cursor, limit: 1000, signal });
+      for (const object of page.objects) {
+        if (object.size === undefined) throw new Error('Object inventory is missing a size');
+        bytes += object.size;
+      }
+      cursor = page.cursor;
+    } while (cursor);
+    return bytes;
+  }
 }
 
 class LocalBlobStore implements BlobStore {
@@ -72,10 +93,15 @@ class LocalBlobStore implements BlobStore {
     this.root = resolve(directory);
   }
 
+  private tenantRoot(userId: string) {
+    if (!/^[A-Za-z0-9_-]+$/.test(userId)) throw new Error('Invalid storage key');
+    return resolve(this.root, userId);
+  }
+
   private path(userId: string, key: string) {
-    const tenantRoot = resolve(this.root, userId);
+    const tenantRoot = this.tenantRoot(userId);
     const target = resolve(tenantRoot, key);
-    if (!target.startsWith(tenantRoot + sep) || !/^[A-Za-z0-9_-]+$/.test(userId)) throw new Error('Invalid storage key');
+    if (!target.startsWith(tenantRoot + sep)) throw new Error('Invalid storage key');
     return target;
   }
 
@@ -98,6 +124,32 @@ class LocalBlobStore implements BlobStore {
   async delete(userId: string, key: string) {
     await rm(this.path(userId, key), { force: true });
   }
+
+  bytesUsed(userId: string, signal: AbortSignal) {
+    return localBytes(this.tenantRoot(userId), signal);
+  }
+}
+
+async function localBytes(directory: string, signal: AbortSignal): Promise<number> {
+  let bytes = 0;
+  try {
+    signal.throwIfAborted();
+    for await (const entry of await opendir(directory)) {
+      signal.throwIfAborted();
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) bytes += await localBytes(path, signal);
+      else if (entry.isFile() && !/\.[\da-f-]{36}\.tmp$/i.test(entry.name)) {
+        try {
+          bytes += (await lstat(path)).size;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return bytes;
 }
 
 /** Stores an immutable object. Retries of a content-addressed write reuse its bytes. */

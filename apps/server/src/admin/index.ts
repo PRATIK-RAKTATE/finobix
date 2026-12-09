@@ -1,0 +1,167 @@
+import { fileURLToPath } from 'node:url';
+import express, { type RequestHandler } from 'express';
+import type { Collection, Db, Document, Filter } from 'mongodb';
+import { z } from 'zod';
+import type { Session, User } from '../auth/index.js';
+import type { EmailAccount } from '../email/models.js';
+import type { BlobStore } from '../shared/blob-store.js';
+import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
+
+const assets = fileURLToPath(new URL('./ui/', import.meta.url));
+const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+const query = z.object({
+  after: id.optional(),
+  limit: z.string().regex(/^\d{1,2}$/).transform(Number).pipe(z.number().int().min(1).max(50)).optional(),
+}).strict();
+const availableUsers = { deletingAt: { $exists: false } };
+const connectedAccounts: Filter<EmailAccount> = { status: { $in: ['connected', 'error'] }, credentials: { $exists: true } };
+const dbOptions = { maxTimeMS: 5_000 };
+
+type CountByUser = { _id: string; count: number };
+type MailRollup = CountByUser & { oldest: Date | null; newest: Date | null };
+
+function mailUsage(accounts: number, full?: MailRollup, financial?: MailRollup) {
+  const oldest = [full?.oldest, financial?.oldest].flatMap((date) => date ? [date.getTime()] : []);
+  const newest = [full?.newest, financial?.newest].flatMap((date) => date ? [date.getTime()] : []);
+  return {
+    connectedAccounts: accounts,
+    syncedMails: full?.count ?? 0,
+    financialEmailRecords: financial?.count ?? 0,
+    oldestMailAt: oldest.length ? new Date(Math.min(...oldest)).toISOString() : null,
+    newestMailAt: newest.length ? new Date(Math.max(...newest)).toISOString() : null,
+  };
+}
+
+function rollupMail(collection: Collection, field: string, filter: Document, groupId: string | null) {
+  return collection.aggregate<MailRollup>([
+    { $match: filter },
+    { $group: { _id: groupId, count: { $sum: 1 }, oldest: { $min: field }, newest: { $max: field } } },
+  ], dbOptions);
+}
+
+function mailBytes(collection: Collection, filter: Document) {
+  return collection.aggregate<{ bytes: number }>([
+    { $match: filter },
+    { $group: { _id: null, bytes: { $sum: { $bsonSize: '$$ROOT' } } } },
+  ], dbOptions).next();
+}
+
+export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: RequestHandler) {
+  const users = db.collection<User>('users');
+  const sessions = db.collection<Session>('sessions');
+  const accounts = db.collection<EmailAccount>('email_accounts');
+  const fullMail = db.collection('mail_messages');
+  const financialMail = db.collection('raw_messages');
+  const emailRecords = { source: 'email' };
+
+  async function loadSummary() {
+    const now = new Date();
+    const [registeredUsers, signedIn, accountsCount, full, financial] = await Promise.all([
+      users.countDocuments(availableUsers, dbOptions),
+      sessions.aggregate<{ count: number }>([
+        { $match: { expiresAt: { $gt: now } } },
+        { $group: { _id: '$userId' } },
+        {
+          $lookup: {
+            from: users.collectionName,
+            localField: '_id',
+            foreignField: '_id',
+            pipeline: [{ $match: availableUsers }, { $project: { _id: 1 } }],
+            as: 'user',
+          },
+        },
+        { $match: { 'user.0': { $exists: true } } },
+        { $count: 'count' },
+      ], dbOptions).next(),
+      accounts.countDocuments(connectedAccounts, dbOptions),
+      rollupMail(fullMail, '$date', {}, null).next(),
+      rollupMail(financialMail, '$receivedAt', emailRecords, null).next(),
+    ]);
+    return {
+      registeredUsers,
+      signedInUsers: signedIn?.count ?? 0,
+      asOf: now.toISOString(),
+      ...mailUsage(accountsCount, full ?? undefined, financial ?? undefined),
+    };
+  }
+
+  // Coalesce requests for the same summary so paging doesn't rescan all mail.
+  let summary: { result: ReturnType<typeof loadSummary>; expiresAt: number } | undefined;
+  function getSummary() {
+    if (summary && summary.expiresAt > Date.now()) return summary.result;
+    const result = loadSummary().catch((error) => {
+      summary = undefined;
+      throw error;
+    });
+    summary = { result, expiresAt: Date.now() + 60_000 };
+    return result;
+  }
+
+  const api = express.Router();
+  const adminLimit = rateLimit({ windowMs: 60_000, max: 60, key: (_req, res) => res.locals.user!.id });
+  const storageLimit = rateLimit({ windowMs: 60_000, max: 15, key: (_req, res) => res.locals.user!.id });
+  api.get('/overview', requireAdmin, adminLimit, async (req, res) => {
+    const { after, limit = 25 } = parse(query, req.query);
+    const [totals, results] = await Promise.all([
+      getSummary(),
+      users.find<Pick<User, '_id' | 'email' | 'name'>>(
+        { ...availableUsers, ...(after ? { _id: { $gt: after } } : {}) },
+        { ...dbOptions, projection: { _id: 1, email: 1, name: 1 }, sort: { _id: 1 }, limit: limit + 1 },
+      ).toArray(),
+    ]);
+    const page = results.slice(0, limit);
+    const nextCursor = results.length > limit ? page.at(-1)!._id : null;
+    if (!page.length) return ok(res, { summary: totals, users: [], nextCursor });
+
+    const userId = { $in: page.map((user) => user._id) };
+    const [signedIn, counts, full, financial] = await Promise.all([
+      sessions.distinct('userId', { userId, expiresAt: { $gt: new Date() } }, dbOptions),
+      accounts.aggregate<CountByUser>([
+        { $match: { userId, ...connectedAccounts } },
+        { $group: { _id: '$userId', count: { $sum: 1 } } },
+      ], dbOptions).toArray(),
+      rollupMail(fullMail, '$date', { userId }, '$userId').toArray(),
+      rollupMail(financialMail, '$receivedAt', { userId, ...emailRecords }, '$userId').toArray(),
+    ]);
+    const signedInIds = new Set(signedIn);
+    const countByUser = new Map(counts.map((row) => [row._id, row.count]));
+    const fullByUser = new Map(full.map((row) => [row._id, row]));
+    const financialByUser = new Map(financial.map((row) => [row._id, row]));
+    ok(res, {
+      summary: totals,
+      users: page.map((user) => ({
+        id: user._id,
+        email: user.email,
+        name: user.name ?? null,
+        signedIn: signedInIds.has(user._id),
+        ...mailUsage(countByUser.get(user._id) ?? 0, fullByUser.get(user._id), financialByUser.get(user._id)),
+      })),
+      nextCursor,
+    });
+  });
+
+  api.get('/users/:id/storage', requireAdmin, storageLimit, async (req, res) => {
+    const userId = parse(id, req.params.id);
+    const user = await users.findOne({ _id: userId, ...availableUsers }, { ...dbOptions, projection: { _id: 1 } });
+    if (!user) throw new ApiError('RESOURCE_NOT_FOUND');
+    if (!blobs.bytesUsed) throw new ApiError('SERVICE_UNAVAILABLE', 'Object storage usage is unavailable.');
+
+    const [objectBytes, full, financial] = await Promise.all([
+      blobs.bytesUsed(userId, AbortSignal.timeout(15_000)).catch(() => {
+        throw new ApiError('SERVICE_UNAVAILABLE', 'Object storage usage could not be measured. Try again.');
+      }),
+      mailBytes(fullMail, { userId }),
+      mailBytes(financialMail, { userId, ...emailRecords }),
+    ]);
+    ok(res, { objectBytes, mailDatabaseBytes: (full?.bytes ?? 0) + (financial?.bytes ?? 0) });
+  });
+
+  const ui = express.Router();
+  ui.use((_req, res, next) => {
+    res.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    next();
+  });
+  ui.get('/', (_req, res) => res.sendFile('index.html', { root: assets }));
+  ui.use('/assets', express.static(assets, { index: false, redirect: false, cacheControl: false }));
+  return { api, ui };
+}

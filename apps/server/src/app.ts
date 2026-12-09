@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import express, { type Express, type RequestHandler } from 'express';
+import { createAdminModule } from './admin/index.js';
 import { createAuthModule } from './auth/index.js';
 import type { Brainer } from './brainer/index.js';
 import { createEmailModule, type EmailModule } from './email/index.js';
@@ -138,10 +139,14 @@ export async function createApp(options: {
     else if (!config.production) app.use('/internal/brainer', options.brainerConsole);
   }
 
+  const admin = createAdminModule(database.db, options.blobs, auth.requireAdmin);
+  app.use('/admin', admin.ui);
+
   const v1 = express.Router();
   v1.use(cors(config.webAppOrigins));
   v1.use(email.callbackRouter);
   v1.use(auth.router);
+  v1.use('/admin', admin.api);
   v1.use('/email', email.router);
   if (config.itr.enabled && itr) v1.use('/itr', itr.router);
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);

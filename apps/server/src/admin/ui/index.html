@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Finobix Admin</title>
+  <link rel="stylesheet" href="/admin/assets/style.css">
+  <script src="/admin/assets/app.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-content">
+      <a class="brand" href="/admin">Finobix <span>Admin</span></a>
+      <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main class="container">
+    <section id="sign-in" class="sign-in" aria-labelledby="sign-in-title">
+      <h1 id="sign-in-title">Admin sign-in</h1>
+      <p>Use your Finobix admin account.</p>
+      <form id="login" method="post">
+        <label for="email">Email address</label>
+        <input id="email" name="email" type="email" autocomplete="username" required maxlength="254">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128">
+        <button class="primary" type="submit">Sign in</button>
+        <p id="login-error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden aria-labelledby="dashboard-title">
+      <div class="section-heading">
+        <div>
+          <h1 id="dashboard-title" tabindex="-1">Platform usage</h1>
+          <p id="snapshot"></p>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <p id="dashboard-error" class="error" role="alert" hidden></p>
+      <div id="metrics" hidden>
+        <dl class="metrics">
+          <div><dt>Registered users</dt><dd id="registered-users"></dd></div>
+          <div><dt>Signed-in users</dt><dd id="signed-in-users"></dd><dd class="metric-note">At least one valid session</dd></div>
+          <div><dt>Gmail connections</dt><dd id="connected-accounts"></dd></div>
+          <div><dt>Synced mail copies</dt><dd id="synced-mails"></dd><dd id="financial-records" class="metric-note"></dd></div>
+        </dl>
+        <p class="coverage"><strong>Retained mail dates</strong> <span id="mail-coverage"></span></p>
+      </div>
+
+      <section class="users" aria-labelledby="users-title">
+        <div class="users-heading">
+          <h2 id="users-title">Users</h2>
+          <p>Mail dates are in UTC. A message can appear in both mail stores.</p>
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="User usage table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">User</th>
+                <th scope="col">Session</th>
+                <th scope="col" class="number">Gmail</th>
+                <th scope="col" class="number">Mail copies</th>
+                <th scope="col" class="number">Financial emails</th>
+                <th scope="col">Retained mail dates</th>
+                <th scope="col">Storage</th>
+              </tr>
+            </thead>
+            <tbody id="user-rows"></tbody>
+          </table>
+        </div>
+        <div class="users-footer">
+          <p id="page-status" role="status"></p>
+          <nav aria-label="User pages">
+            <button id="previous" type="button" disabled>Previous</button>
+            <button id="next" type="button" disabled>Next</button>
+          </nav>
+        </div>
+      </section>
+      <p class="storage-note">Storage measurement covers uploaded files and attachments, plus logical database bytes for retained mail.</p>
+    </section>
+  </main>
+</body>
+</html>

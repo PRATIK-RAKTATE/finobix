@@ -59,4 +59,14 @@ Or copy the APK to the phone and open it using your file manager. Android may as
 
 Set `EXPO_PUBLIC_API_URL` in `apps/android/.env` to the production HTTPS origin. Supply the owner’s keystore by absolute path in `FINOBIX_ANDROID_RELEASE_KEYSTORE`. Set `FINOBIX_ANDROID_RELEASE_KEY_ALIAS`, `FINOBIX_ANDROID_RELEASE_STORE_PASSWORD`, and `FINOBIX_ANDROID_RELEASE_KEY_PASSWORD` in the build environment.
 
+## Admin usage dashboard
+
+Set the server's `ADMIN_EMAILS` to a comma-separated list of Finobix sign-in emails. Open `/admin` on the API host (`http://localhost:4000/admin` for local development) and sign in with an allowlisted account.
+
+Signed-in users have at least one unexpired Finobix session. The dashboard shows saved Gmail connections, retained mailbox copies, and retained financial email records. One message can be present in both stores. The date range uses the oldest and newest retained message dates, displayed in UTC.
+
+Select **Measure** next to a user to see tenant file bytes and logical MongoDB document bytes for their mailbox copies and financial email records. R2 credentials must support listing objects in the files bucket. The dashboard uses existing records and requires no migration.
+
+The JSON endpoints are documented in [the Finobix OpenAPI contract](docs/api/finobix.openapi.yaml).
+
 Run `pnpm --filter @finobix/android build:release` to put the signed Play bundle and universal APK in `dist/`. The `pnpm android:apk` command uses debug signing when owner credentials are absent.
