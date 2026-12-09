@@ -107,6 +107,17 @@ export type ItrColumnMapping = z.infer<typeof ItrColumnMapping>;
 export const ItrStatementStatus = z.enum(['storing', 'uploaded', 'parsing', 'needs_password', 'needs_mapping', 'parsed', 'error']);
 export const ItrMatchStatus = z.enum(['unmatched', 'suggested', 'auto_matched', 'confirmed', 'rejected', 'ignored']);
 
+export interface ItrSourceAmount {
+  amountPaise: number | null;
+  foreignAmount: z.infer<typeof ItrForeignAmount> | null;
+}
+
+export interface ItrBillSourceAmounts {
+  statement: { rowId: string; statementId: string; amountPaise: number; suggested: boolean }[];
+  email: ItrSourceAmount | null;
+  document: ItrSourceAmount | null;
+}
+
 export interface ItrBillDto {
   id: string;
   fy: string;
@@ -123,6 +134,7 @@ export interface ItrBillDto {
   fromEmail: string;
   status: z.infer<typeof ItrBillStatus>;
   fields: ItrBillFields | null;
+  sourceAmounts?: ItrBillSourceAmounts;
   evidence: { field: string; quote: string }[];
   validation: { passed: boolean; issues: { code: string; field?: string; message: string; severity?: string }[] } | null;
   duplicateOf: string | null;

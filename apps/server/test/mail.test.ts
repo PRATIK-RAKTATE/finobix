@@ -428,6 +428,11 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     // A statement row finds its bill in stored mail and becomes a bill candidate for the matcher.
     await itr.bills.deleteMany({ userId: 'u5', messageId: mailMessageId(rcpt._id) });
     const holder = { current: storedMailBills(new MailSearch(c), poster) };
+    const mailIds = [created._id, locked._id, scan._id];
+    assert.deepEqual(await holder.current.bodyAmounts('u5', mailIds), new Map([
+      [created._id, { amountPaise: 118000, foreignAmount: null }],
+    ]));
+    assert.equal((await holder.current.bodyAmounts('u4', mailIds)).size, 0);
     assert.deepEqual(await holder.current.forStatementRow('u5', { amountPaise: 999_999, date: '2026-12-05', text: 'SHOP' }), []);
     const statement = { _id: 'st-1', userId: 'u5', fy: '2026-27' } as Statement;
     const row = {

@@ -3,12 +3,13 @@ import express, { type RequestHandler, type Response } from 'express';
 import multer from 'multer';
 import type { Collection, Filter } from 'mongodb';
 import { z } from 'zod';
-import type { ItrRunDto } from '@finobix/contracts';
+import type { ItrBillDto, ItrRunDto } from '@finobix/contracts';
 import { ItrAcceptVerification, ItrBillEdits, ItrBillStatus, ItrDocumentOverride, ItrDocumentUpload, ItrEmailSearchInput, ItrPrimaryMailboxInput, ItrColumnMapping, ItrFy, ItrMatchStatus, ItrPackInclude, ItrScan, ItrSection, ItrSettingsInput, ItrStatementStatus, ItrUnlock } from '@finobix/contracts';
 import { MAX_ITR_FILE_BYTES } from '../email/services/attachment.service.js';
 import type { EmailSource } from '../email/services/attachment.service.js';
 import type { CryptoService } from '../email/services/crypto.service.js';
 import type { AiCallDoc } from '../finance/models.js';
+import type { StoredMailBills } from '../mail/post.service.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, decodeCursor, encodeCursor, ok, parse, rateLimit } from '../shared/http.js';
 import type { Bill, ItrCollections, Run, Statement, StatementRow } from './models.js';
@@ -117,6 +118,7 @@ export function createItrRouter(options: {
   email: EmailSource;
   statements: StatementsService;
   matches: MatchService;
+  storedMail?: { current?: StoredMailBills };
   work: ItrWork;
   crypto: CryptoService;
   blobs: BlobStore;
@@ -126,6 +128,34 @@ export function createItrRouter(options: {
   router.use(options.requireUser);
   const scanLimit = rateLimit({ windowMs: 60_000, max: 6, key: (_req, res) => uid(res) });
   const uploadLimit = rateLimit({ windowMs: 60_000, max: 10, key: (_req, res) => uid(res) });
+
+  async function billsWithSourceAmounts(userId: string, items: Bill[]): Promise<ItrBillDto[]> {
+    const mailIds = new Set<string>();
+    for (const bill of items) {
+      if (bill.messageId?.startsWith('mail:')) mailIds.add(bill.messageId.slice(5));
+    }
+    const [statementAmounts, mailAmounts] = await Promise.all([
+      matches.statementBillAmounts(userId, items.map(bill => bill._id)),
+      options.storedMail?.current?.bodyAmounts(userId, [...mailIds]),
+    ]);
+    return items.map(bill => {
+      const extraction = bill.extraction;
+      const amount = extraction && (extraction.totalPaise != null || extraction.foreignAmount)
+        ? { amountPaise: extraction.totalPaise ?? null, foreignAmount: extraction.foreignAmount ?? null }
+        : null;
+      const mailId = bill.messageId?.startsWith('mail:') ? bill.messageId.slice(5) : '';
+      const emailAmount = mailAmounts?.get(mailId) ?? null;
+      const isEmailBody = bill.documentSource === 'email_body';
+      return {
+        ...billDto(bill),
+        sourceAmounts: {
+          statement: statementAmounts.get(bill._id) ?? [],
+          email: (isEmailBody ? amount : null) ?? emailAmount,
+          document: isEmailBody ? null : amount,
+        },
+      };
+    });
+  }
 
   router.post('/documents', uploadLimit, uploadDocuments, async (req, res) => {
     const { fy } = parse(ItrDocumentUpload, req.body);
@@ -234,10 +264,12 @@ export function createItrRouter(options: {
     };
     if (section) filter.$and = [{ $or: [{ 'edits.itrSection': section }, { 'edits.itrSection': { $exists: false }, 'extraction.itrSection': section }] }];
     const result = await page(c.bills, filter, limit, cursor);
-    ok(res, result.items.map(billDto), result.meta);
+    ok(res, await billsWithSourceAmounts(uid(res), result.items), result.meta);
   });
   router.get('/bills/:id', async (req, res) => {
-    ok(res, billDto(await bills.get(uid(res), parse(id, req.params.id))));
+    const userId = uid(res);
+    const [bill] = await billsWithSourceAmounts(userId, [await bills.get(userId, parse(id, req.params.id))]);
+    ok(res, bill);
   });
   router.get('/bills/:id/file', async (req, res) => {
     const userId = uid(res);

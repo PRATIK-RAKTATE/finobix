@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { read } from 'xlsx';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type { ItrBillDto } from '@finobix/contracts';
 import { migrateEmailSourceRefs } from '../src/finance/email-source-ref.js';
 import { financeCollections } from '../src/finance/models.js';
 import type { Extracted } from '../src/finance/extraction.service.js';
@@ -269,6 +270,19 @@ test('ITR scans, exports, matches, parses statements and deletes only the authen
   // Deliberately inject a foreign tenant's stale link. Every archive lookup must still be tenant scoped.
   const matches = database.db.collection('itr_matches');
   await matches.updateOne({ userId: a.userId, transactionId: review.rows[0].id }, { $set: { status: 'confirmed', billIds: [billA.id, billB.id] } });
+  await matches.updateOne({ userId: a.userId, transactionId: review.rows[1].id }, { $set: { status: 'suggested', billIds: [billA.id] } });
+  const listedBills = (await api(`/itr/bills?fy=${fy}`, 200, a)).data as ItrBillDto[];
+  const sources = listedBills.find(bill => bill.id === billA.id)?.sourceAmounts;
+  assert.ok(sources);
+  assert.deepEqual({ ...sources, statement: sources.statement.filter(payment => payment.statementId === status.statementId) }, {
+    document: { amountPaise: 11825, foreignAmount: null },
+    email: null,
+    statement: [
+      { rowId: review.rows[0].id, statementId: status.statementId, amountPaise: 11825, suggested: false },
+      { rowId: review.rows[1].id, statementId: status.statementId, amountPaise: 11825, suggested: true },
+    ],
+  });
+  assert.deepEqual((await api('/itr/bills/' + billB.id, 200, b)).data.sourceAmounts.statement, []);
   await matches.updateOne({ userId: a.userId, transactionId: review.rows[1].id }, { $set: { status: 'confirmed', billIds: [billA.id] } });
   const packPath = `/itr/statements/${status.statementId}/pack`;
   await api(packPath, 404, b);

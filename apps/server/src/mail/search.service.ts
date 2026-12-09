@@ -1,3 +1,4 @@
+import type { ItrSourceAmount } from '@finobix/contracts';
 import type { Filter } from 'mongodb';
 import type { MailCollections, MailMessage } from './models.js';
 
@@ -44,6 +45,21 @@ export function narrationTerms(text: string): string[] {
  */
 export class MailSearch {
   constructor(private readonly c: MailCollections) {}
+
+  async bodyAmounts(userId: string, mailIds: string[]) {
+    const amounts = new Map<string, ItrSourceAmount>();
+    if (!mailIds.length) return amounts;
+    const messages = await this.c.messages.find({
+      userId, _id: { $in: mailIds }, 'extract.amountGrounded': true,
+      'extract.attachmentsRead': { $size: 0 }, 'extract.fromImages': false,
+    }, { projection: { 'extract.amountPaise': 1, 'extract.foreignAmount': 1 } }).toArray();
+    for (const { _id, extract } of messages) {
+      if (extract && (extract.amountPaise != null || extract.foreignAmount)) {
+        amounts.set(_id, { amountPaise: extract.amountPaise ?? null, foreignAmount: extract.foreignAmount ?? null });
+      }
+    }
+    return amounts;
+  }
 
   async findBills(userId: string, q: BillQuery): Promise<BillCandidate[]> {
     const limit = Math.min(q.limit ?? 10, 50);

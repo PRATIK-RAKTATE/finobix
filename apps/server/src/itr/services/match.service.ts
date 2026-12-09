@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ItrMatchDto } from '@finobix/contracts';
+import type { ItrBillSourceAmounts, ItrMatchDto } from '@finobix/contracts';
 import type { AnyBulkWriteOperation } from 'mongodb';
 import type { TransactionDoc } from '../../finance/models.js';
 import { toApi } from '../../finance/transactions.service.js';
@@ -100,6 +100,37 @@ export class MatchService {
     private readonly bills: BillsService,
     private readonly ai: ItrAiService,
   ) {}
+
+  async statementBillAmounts(userId: string, billIds: string[]) {
+    const amounts = new Map<string, ItrBillSourceAmounts['statement']>();
+    if (!billIds.length) return amounts;
+    const visibleBills = new Set(billIds);
+    const links = await this.c.matches.find({
+      userId, source: 'statement', billIds: { $in: billIds }, status: { $in: ['confirmed', 'auto_matched', 'suggested'] },
+    }, { projection: { billIds: 1, transactionId: 1, status: 1 }, sort: { status: 1, transactionId: 1 } }).toArray();
+    if (!links.length) return amounts;
+    const rows = await this.c.rows.find({
+      userId, _id: { $in: links.map(link => link.transactionId) }, direction: 'debit',
+    }, { projection: { statementId: 1, amountPaise: 1 } }).toArray();
+    if (!rows.length) return amounts;
+    const statements = await this.c.statements.find({
+      userId, _id: { $in: [...new Set(rows.map(row => row.statementId))] }, status: 'parsed',
+    }, { projection: { _id: 1 } }).toArray();
+    const parsed = new Set(statements.map(statement => statement._id));
+    const byId = new Map(rows.map(row => [row._id, row]));
+    for (const link of links) {
+      const row = byId.get(link.transactionId);
+      if (!row || !parsed.has(row.statementId)) continue;
+      const payment = { rowId: row._id, statementId: row.statementId, amountPaise: row.amountPaise, suggested: link.status === 'suggested' };
+      for (const billId of new Set(link.billIds)) {
+        if (!visibleBills.has(billId)) continue;
+        const entries = amounts.get(billId) ?? [];
+        entries.push(payment);
+        amounts.set(billId, entries);
+      }
+    }
+    return amounts;
+  }
 
   async row(userId: string, source: Match['source'], id: string): Promise<SourceRow> {
     if (source === 'finance') {

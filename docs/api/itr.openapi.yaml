@@ -1584,6 +1584,12 @@ components:
               description: {type: string}
               amountPaise: {type: [integer, 'null'], description: Indian paise}
         foreignAmount: {oneOf: [{$ref: '#/components/schemas/ForeignAmount'}, {type: 'null'}]}
+    BillSourceAmount:
+      type: object
+      required: [amountPaise, foreignAmount]
+      properties:
+        amountPaise: {type: [integer, 'null'], description: Indian paise}
+        foreignAmount: {oneOf: [{$ref: '#/components/schemas/ForeignAmount'}, {type: 'null'}]}
     Bill:
       type: object
       required: [id, fy, filename, status, fields]
@@ -1603,6 +1609,23 @@ components:
         fromEmail: {type: string}
         status: {$ref: '#/components/schemas/BillStatus'}
         fields: {oneOf: [{$ref: '#/components/schemas/BillFields'}, {type: 'null'}]}
+        sourceAmounts:
+          type: object
+          description: Amounts available on the bill list and detail. Each value comes from its own source.
+          required: [statement, email, document]
+          properties:
+            statement:
+              type: array
+              items:
+                type: object
+                required: [rowId, statementId, amountPaise, suggested]
+                properties:
+                  rowId: {type: string}
+                  statementId: {type: string, format: uuid}
+                  amountPaise: {type: integer, description: Indian paise}
+                  suggested: {type: boolean}
+            email: {oneOf: [{$ref: '#/components/schemas/BillSourceAmount'}, {type: 'null'}]}
+            document: {oneOf: [{$ref: '#/components/schemas/BillSourceAmount'}, {type: 'null'}]}
         evidence:
           type: array
           items:

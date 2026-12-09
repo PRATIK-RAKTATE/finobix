@@ -49,6 +49,7 @@ export interface MailBillSink {
 /** Statement rows look up their bill in stored mail through this. */
 export interface StoredMailBills {
   forStatementRow(userId: string, row: { amountPaise: number; date: string; text: string }): Promise<MailBillInput[]>;
+  bodyAmounts: MailSearch['bodyAmounts'];
 }
 
 /** Why an extracted mail is not added as a transaction, or null when it is. */
@@ -114,6 +115,7 @@ export function toNewTransaction(doc: MailMessage): NewTransaction {
  */
 export function storedMailBills(search: MailSearch, poster: MailPoster): StoredMailBills {
   return {
+    bodyAmounts: (userId, ids) => search.bodyAmounts(userId, ids),
     async forStatementRow(userId, row) {
       const hits = await search.findBills(userId, { amountPaise: row.amountPaise, date: row.date, text: row.text, daysBefore: 7, daysAfter: 3, limit: 5 });
       const best = hits.find((h) => isBillWorthy(h.message)
