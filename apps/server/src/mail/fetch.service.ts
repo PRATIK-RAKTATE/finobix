@@ -9,17 +9,27 @@ import type { MailCollections, MailSyncState } from './models.js';
 import type { MailStore } from './store.service.js';
 
 const PAGE_SIZE = 500;
-const CONCURRENCY = 6;
-const FETCH_ATTEMPTS = 3;
+/** Messages downloaded at once per mailbox; the Gmail client's throttle keeps them inside Gmail's quota. */
+const DEFAULT_CONCURRENCY = 16;
+/** Mailboxes downloading their history at once (each one runs for hours on a big mailbox). */
+const DEFAULT_BACKFILLS = 4;
+/** Mailboxes being brought up to date (new mail only) at once; these runs take seconds. */
+const MAX_LIVE_RUNS = 25;
+/** Gmail errors are already retried by the client; this covers storage hiccups. Then the id waits for the next run. */
+const FETCH_ATTEMPTS = 2;
 const LEASE_MS = 5 * 60_000;
 const MAX_FAILED_IDS = 5000;
-const MAX_PARALLEL_ACCOUNTS = 4;
+/** How often new mail is fetched while a mailbox's history is still downloading. */
+const LIVE_EVERY_MS = 60_000;
+/** After a gap in Gmail's history, mail is listed again from this long before the last good check. */
+const GAP_MARGIN_MS = 2 * 86_400_000;
 /** Labels whose mail is not kept: drafts change constantly, spam and trash are not the user's records. */
 const SKIP_LABELS = new Set(['DRAFT', 'SPAM', 'TRASH']);
 
 export const floorQuery = () => `after:${Math.floor(EMAIL_SYNC_FLOOR / 1000) - 1}`;
 
 type Gmail = Pick<GmailService, 'listMessagePage' | 'getMessage' | 'listHistory' | 'getProfile' | 'getAttachmentBytes'>;
+type Save = (set: Partial<MailSyncState> | Record<string, unknown>) => Promise<void>;
 
 class LeaseLostError extends Error {
   constructor() {
@@ -30,30 +40,58 @@ class LeaseLostError extends Error {
 
 export type FetchSummary = { listed: number; stored: number; skipped: number; failed: number; deleted: number };
 
+export type FetchOptions = {
+  /** Messages downloaded at once per mailbox. */
+  concurrency?: number;
+  /** Mailboxes downloading their history at once on this server. */
+  backfills?: number;
+  /** How often new mail is fetched during a history download (tests). */
+  liveEveryMs?: number;
+};
+
+const reason = (error: unknown) => (error instanceof Error ? error.message.slice(0, 200) : 'unknown');
+
 /**
  * Downloads every message of a mailbox from EMAIL_SYNC_FLOOR to now and keeps
- * it current. First a full listing (resumable page by page), then live changes
- * from Gmail's history. A message the user purged is never fetched again.
+ * it current. The history is listed newest first (so recent months arrive
+ * first), page by page and resumable; the next page is listed while one
+ * downloads. New mail is followed through Gmail's history every minute, also
+ * while the history download is still running. A message the user purged is
+ * never fetched again.
+ *
+ * History downloads take a few slots per server; keeping mailboxes up to date
+ * has its own, larger pool, so big downloads never hold up other users' new mail.
  */
 export class MailFetchService {
-  private readonly runs = new Map<string, Promise<FetchSummary | undefined>>();
+  private readonly runs = new Map<string, { done: Promise<FetchSummary | undefined>; backfill: boolean }>();
   private readonly stopping = new AbortController();
+  private readonly concurrency: number;
+  private readonly backfills: number;
+  private readonly liveEveryMs: number;
 
   constructor(
     private readonly accounts: Collection<EmailAccount>,
     private readonly c: MailCollections,
     private readonly gmail: Gmail,
     private readonly store: MailStore,
-  ) {}
+    options: FetchOptions = {},
+  ) {
+    this.concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
+    this.backfills = Math.max(1, options.backfills ?? DEFAULT_BACKFILLS);
+    this.liveEveryMs = Math.max(10, options.liveEveryMs ?? LIVE_EVERY_MS);
+  }
 
   isRunning(accountId: string) {
     return this.runs.has(accountId);
   }
 
+  /** Mailboxes whose history is still downloading. */
+  async backfilling(): Promise<string[]> {
+    return (await this.c.sync.find({ 'listing.done': false }, { projection: { _id: 1 } }).toArray()).map((s) => s._id);
+  }
+
   async tick(): Promise<void> {
     if (this.stopping.signal.aborted) return;
-    const free = MAX_PARALLEL_ACCOUNTS - this.runs.size;
-    if (free <= 0) return;
     const now = Date.now();
     const busy = await this.c.sync
       .find({ 'lease.until': { $gt: now } }, { projection: { _id: 1 } })
@@ -65,22 +103,39 @@ export class MailFetchService {
           credentials: { $exists: true },
           _id: { $nin: [...this.runs.keys(), ...busy.map((b) => b._id)] },
         },
-        { projection: { _id: 1 }, limit: free },
+        { projection: { _id: 1 } },
       )
       .toArray();
-    for (const { _id } of due) void this.syncAccount(_id).catch(() => undefined);
+    if (!due.length) return;
+    const states = new Map(
+      (await this.c.sync
+        .find({ _id: { $in: due.map((d) => d._id) } }, { projection: { listing: 1, lastRunAt: 1 } })
+        .toArray()).map((s) => [s._id, s]),
+    );
+    const live: string[] = [];
+    const backfill: string[] = [];
+    for (const { _id } of due) (states.get(_id)?.listing?.done ? live : backfill).push(_id);
+    // The mailbox that waited longest goes first.
+    const lastRun = (id: string) => states.get(id)?.lastRunAt?.getTime() ?? 0;
+    backfill.sort((a, b) => lastRun(a) - lastRun(b));
+
+    const running = [...this.runs.values()];
+    const liveFree = MAX_LIVE_RUNS - running.filter((r) => !r.backfill).length;
+    const backfillFree = this.backfills - running.filter((r) => r.backfill).length;
+    for (const id of live.slice(0, Math.max(0, liveFree))) void this.syncAccount(id, false).catch(() => undefined);
+    for (const id of backfill.slice(0, Math.max(0, backfillFree))) void this.syncAccount(id, true).catch(() => undefined);
   }
 
-  syncAccount(accountId: string): Promise<FetchSummary | undefined> {
+  syncAccount(accountId: string, backfill = true): Promise<FetchSummary | undefined> {
     if (this.runs.has(accountId)) return Promise.reject(new Error('Mailbox download already running'));
-    const run = this.run(accountId).finally(() => this.runs.delete(accountId));
-    this.runs.set(accountId, run);
-    return run;
+    const done = this.run(accountId).finally(() => this.runs.delete(accountId));
+    this.runs.set(accountId, { done, backfill });
+    return done;
   }
 
   async stop(): Promise<void> {
     this.stopping.abort(new Error('Server is shutting down'));
-    await Promise.allSettled(this.runs.values());
+    await Promise.allSettled([...this.runs.values()].map((r) => r.done));
   }
 
   private async run(accountId: string): Promise<FetchSummary | undefined> {
@@ -101,6 +156,7 @@ export class MailFetchService {
             failedIds: [],
             lease: null,
             lastRunAt: null,
+            liveAt: null,
             lastError: null,
             createdAt: new Date(),
             updatedAt: new Date(),
@@ -125,58 +181,59 @@ export class MailFetchService {
         .catch(() => undefined);
     }, LEASE_MS / 5);
     renew.unref();
-    const save = async (set: Partial<MailSyncState> | Record<string, unknown>) => {
+    const save: Save = async (set) => {
       const r = await this.c.sync.updateOne({ _id: accountId, 'lease.owner': owner }, { $set: { ...set, updatedAt: new Date() } });
       if (!r.matchedCount) throw new LeaseLostError();
     };
 
     const summary: FetchSummary = { listed: 0, stored: 0, skipped: 0, failed: 0, deleted: 0 };
-    let failedIds = new Set(state.failedIds);
+    const failedIds = new Set(state.failedIds);
     try {
       // Mail that failed before is retried first.
       if (failedIds.size) {
-        const retry = [...failedIds];
-        const result = await this.fetchIds(account, retry, signal, summary);
-        failedIds = new Set([...failedIds].filter((id) => !result.done.has(id)));
+        const result = await this.fetchIds(account, [...failedIds], signal, summary);
+        for (const id of result.done) failedIds.delete(id);
         await save({ failedIds: [...failedIds] });
       }
 
-      let current = state;
-      if (!current.listing.done) {
-        if (!current.startHistoryId) {
-          const profile = await this.gmail.getProfile(account);
-          await save({ startHistoryId: profile.historyId });
-          current = { ...current, startHistoryId: profile.historyId };
+      let historyId = state.historyId;
+      if (!state.listing.done) {
+        let startHistoryId = state.startHistoryId;
+        if (!startHistoryId) {
+          startHistoryId = (await this.gmail.getProfile(account)).historyId;
+          await save({ startHistoryId });
         }
-        let pageToken = current.listing.pageToken ?? undefined;
-        let listed = current.listing.listed;
-        for (;;) {
-          signal.throwIfAborted();
-          const page = await this.gmail.listMessagePage(account, current.listing.query, PAGE_SIZE, pageToken);
-          const ids = (page.messages ?? []).map((m) => m.id);
-          const result = await this.fetchIds(account, ids, signal, summary);
-          for (const id of result.failed) failedIds.add(id);
-          listed += ids.length;
-          summary.listed += ids.length;
-          const next = page.nextPageToken;
-          if (next && next === pageToken) throw new Error('Gmail returned a repeated page token');
-          await save({
-            'listing.pageToken': next ?? null,
-            'listing.listed': listed,
-            ...(current.listing.estimatedTotal === null && page.resultSizeEstimate !== undefined
-              ? { 'listing.estimatedTotal': Math.max(page.resultSizeEstimate, listed) }
-              : {}),
-            failedIds: [...failedIds].slice(-MAX_FAILED_IDS),
-          });
-          if (!next) break;
-          pageToken = next;
+        // New mail is followed from the moment the listing started, while it runs too.
+        if (!historyId) {
+          historyId = startHistoryId;
+          await save({ historyId });
         }
-        // Listing finished: live changes continue from where it started.
-        await save({ 'listing.done': true, 'listing.finishedAt': new Date(), 'listing.pageToken': null, historyId: current.startHistoryId });
-        current = { ...current, historyId: current.startHistoryId };
+        const liveStop = new AbortController();
+        const live = (async () => {
+          for (;;) {
+            try {
+              await delay(this.liveEveryMs, undefined, { signal: AbortSignal.any([signal, liveStop.signal]) });
+            } catch {
+              return;
+            }
+            try {
+              historyId = await this.followHistory(account, historyId!, signal, summary, failedIds, save);
+            } catch (error) {
+              if (signal.aborted || liveStop.signal.aborted) return;
+              logger.warn({ event: 'mail_live_failed', accountId, reason: reason(error) });
+            }
+          }
+        })();
+        try {
+          await this.backfill(account, state, signal, summary, failedIds, save);
+        } finally {
+          liveStop.abort();
+          await live;
+        }
+        await save({ 'listing.done': true, 'listing.finishedAt': new Date(), 'listing.pageToken': null });
       }
 
-      if (current.historyId) await this.followHistory(account, current.historyId, signal, summary, failedIds, save);
+      if (historyId) await this.followHistory(account, historyId, signal, summary, failedIds, save);
 
       await save({ failedIds: [...failedIds].slice(-MAX_FAILED_IDS), lastRunAt: new Date(), lastError: failedIds.size ? `${failedIds.size} messages could not be downloaded; retrying.` : null, lease: null });
       return summary;
@@ -197,15 +254,78 @@ export class MailFetchService {
     }
   }
 
-  /** Applies Gmail's change log since `historyId`; a gap Gmail no longer remembers is re-listed. */
+  /**
+   * Lists the mailbox newest first from the saved page and downloads each page,
+   * listing the next page meanwhile. Progress is saved after every page.
+   */
+  private async backfill(account: EmailAccount, state: MailSyncState, signal: AbortSignal, summary: FetchSummary, failedIds: Set<string>, save: Save) {
+    let query = state.listing.query;
+    let token = state.listing.pageToken ?? undefined;
+    let listed = state.listing.listed;
+    let estimated = state.listing.estimatedTotal;
+    const list = (pageToken: string | undefined) => {
+      const page = this.gmail.listMessagePage(account, query, PAGE_SIZE, pageToken);
+      page.catch(() => undefined); // awaited below; this only keeps an abandoned page from being an unhandled rejection
+      return page;
+    };
+    let pending = list(token);
+    for (;;) {
+      signal.throwIfAborted();
+      let page: Awaited<ReturnType<Gmail['listMessagePage']>>;
+      try {
+        page = await pending;
+      } catch (error) {
+        // A saved page token Gmail no longer accepts: list again, only mail older than what is already stored.
+        if (error instanceof GmailApiError && error.status === 400 && token) {
+          query = await this.olderThanStored(account, query);
+          token = undefined;
+          await save({ 'listing.query': query, 'listing.pageToken': null });
+          pending = list(undefined);
+          continue;
+        }
+        throw error;
+      }
+      const ids = (page.messages ?? []).map((m) => m.id);
+      const next = page.nextPageToken;
+      if (next && next === token) throw new Error('Gmail returned a repeated page token');
+      if (next) pending = list(next);
+      const result = await this.fetchIds(account, ids, signal, summary);
+      for (const id of result.failed) failedIds.add(id);
+      listed += ids.length;
+      summary.listed += ids.length;
+      if (estimated === null && page.resultSizeEstimate !== undefined) estimated = Math.max(page.resultSizeEstimate, listed);
+      await save({
+        'listing.pageToken': next ?? null,
+        'listing.listed': listed,
+        'listing.estimatedTotal': estimated,
+        failedIds: [...failedIds].slice(-MAX_FAILED_IDS),
+      });
+      if (!next) return;
+      token = next;
+    }
+  }
+
+  /** The listing query limited to mail older than the oldest stored message (plus a day of overlap). */
+  private async olderThanStored(account: EmailAccount, query: string): Promise<string> {
+    const base = query.replace(/\s*before:\d+/g, '');
+    const oldest = await this.c.messages
+      .find({ userId: account.userId, accountId: account._id }, { projection: { date: 1 }, sort: { date: 1 }, limit: 1 })
+      .next();
+    return oldest ? `${base} before:${Math.floor(oldest.date.getTime() / 1000) + 86_400}` : base;
+  }
+
+  /**
+   * Applies Gmail's change log since `historyId` and returns the new history id.
+   * A gap Gmail no longer remembers is listed again by date.
+   */
   private async followHistory(
     account: EmailAccount,
     historyId: string,
     signal: AbortSignal,
     summary: FetchSummary,
     failedIds: Set<string>,
-    save: (set: Record<string, unknown>) => Promise<void>,
-  ) {
+    save: Save,
+  ): Promise<string> {
     let pageToken: string | undefined;
     let latest = historyId;
     const added = new Set<string>();
@@ -227,18 +347,7 @@ export class MailFetchService {
         pageToken = page.nextPageToken;
       } while (pageToken);
     } catch (error) {
-      if (error instanceof GmailApiError && error.status === 404) {
-        // Gmail forgot this point in history: list the gap again (stored mail is skipped).
-        const lastRun = (await this.c.sync.findOne({ _id: account._id }))?.lastRunAt?.getTime() ?? Date.now();
-        const since = Math.max(EMAIL_SYNC_FLOOR, lastRun - 2 * 86_400_000);
-        const profile = await this.gmail.getProfile(account);
-        await save({
-          historyId: null,
-          startHistoryId: profile.historyId,
-          listing: { query: `after:${Math.floor(since / 1000) - 1}`, pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: new Date(), finishedAt: null },
-        });
-        return;
-      }
+      if (error instanceof GmailApiError && error.status === 404) return this.catchUp(account, signal, summary, failedIds, save);
       throw error;
     }
 
@@ -257,7 +366,29 @@ export class MailFetchService {
       if (op.add?.length) await this.c.messages.updateOne(filter, { $addToSet: { labelIds: { $each: op.add } } });
       if (op.remove?.length) await this.c.messages.updateOne(filter, { $pull: { labelIds: { $in: op.remove } } });
     }
-    await save({ historyId: latest, failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
+    await save({ historyId: latest, liveAt: new Date(), failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
+    return latest;
+  }
+
+  /** Gmail forgot our point in history: list the mail since a little before the last good check (stored mail is skipped). */
+  private async catchUp(account: EmailAccount, signal: AbortSignal, summary: FetchSummary, failedIds: Set<string>, save: Save): Promise<string> {
+    const s = await this.c.sync.findOne({ _id: account._id });
+    const base = s?.liveAt?.getTime() ?? (s && !s.listing.done ? s.listing.startedAt.getTime() : s?.lastRunAt?.getTime()) ?? Date.now();
+    const since = Math.max(EMAIL_SYNC_FLOOR, base - GAP_MARGIN_MS);
+    const profile = await this.gmail.getProfile(account);
+    const query = `after:${Math.floor(since / 1000) - 1}`;
+    let pageToken: string | undefined;
+    do {
+      signal.throwIfAborted();
+      const page = await this.gmail.listMessagePage(account, query, PAGE_SIZE, pageToken);
+      const result = await this.fetchIds(account, (page.messages ?? []).map((m) => m.id), signal, summary);
+      for (const id of result.failed) failedIds.add(id);
+      if (page.nextPageToken && page.nextPageToken === pageToken) throw new Error('Gmail returned a repeated page token');
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    logger.info({ event: 'mail_history_gap_listed', accountId: account._id, since: new Date(since).toISOString() });
+    await save({ historyId: profile.historyId, liveAt: new Date(), failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
+    return profile.historyId;
   }
 
   /** Downloads and stores the ids not already stored or purged, a few at a time. */
@@ -304,12 +435,12 @@ export class MailFetchService {
               summary.failed++;
               break;
             }
-            await delay(1000 * attempt);
+            await delay(1000 * attempt, undefined, { signal }).catch(() => undefined);
           }
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(this.concurrency, todo.length) }, worker));
     if (halted !== undefined) throw halted;
     return { done, failed };
   }

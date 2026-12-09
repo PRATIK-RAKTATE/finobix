@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { CryptoService } from './crypto.service.js';
 import type { Collection } from 'mongodb';
 import type { EmailAccount, EmailFolder } from '../models.js';
+import { GMAIL_UNITS, GmailThrottle } from './gmail-throttle.js';
 import { decodeHtmlEntities, htmlToPlainText, sanitizeEmailHtml } from './sanitize.service.js';
 
 export type OAuthCredentials = {
@@ -242,12 +243,42 @@ export function isReadOnlyGmailGrant(scope: string | undefined): boolean {
   return granted.includes('https://www.googleapis.com/auth/gmail.readonly') && !granted.some((s) => WRITE_SCOPES.includes(s));
 }
 
+/** Retries of one Gmail call after rate limits, Google-side errors, timeouts and dropped connections. */
+const REQUEST_RETRIES = 5;
+
+function intFromEnv(value: string | undefined, fallback: number, min: number, max: number): number {
+  const n = Number(value);
+  return value !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+/** Waits from a Retry-After header (seconds or a date), if Gmail sent one. */
+function retryAfterMs(res: Response): number | undefined {
+  const value = res.headers.get('retry-after');
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 120_000) : undefined;
+}
+
+const backoffMs = (attempt: number) => Math.min(32_000, 1000 * 2 ** attempt) * (0.75 + Math.random() * 0.5);
+
 export class GmailService {
+  /** Every Gmail call of a mailbox, from any sync, shares its quota here. */
+  readonly throttle: GmailThrottle;
+  /** Access tokens in memory, and one refresh at a time per mailbox. */
+  private readonly tokens = new Map<string, { token: string; expiry: number }>();
+  private readonly refreshing = new Map<string, Promise<string>>();
+
   constructor(
     private readonly accounts: Collection<EmailAccount>,
     private readonly crypto: CryptoService,
     private readonly env: NodeJS.ProcessEnv
-  ) {}
+  ) {
+    this.throttle = new GmailThrottle({
+      unitsPerSecond: intFromEnv(env.GMAIL_UNITS_PER_SECOND, 200, 10, 250),
+      maxInFlight: intFromEnv(env.GMAIL_MAX_IN_FLIGHT, 16, 1, 50),
+    });
+  }
 
   getOAuthConfig(): OAuthClientConfig | undefined {
     if (!this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET) return undefined;
@@ -374,14 +405,27 @@ export class GmailService {
   }
 
 
-  private async getValidAccessToken(account: EmailAccount, forceRefresh = false): Promise<string> {
+  private async getValidAccessToken(account: EmailAccount, forceRefresh = false, rejected?: string): Promise<string> {
     if (!account.credentials || account.status === 'disconnected') {
       throw new GmailAuthError(`Mailbox ${account.email} is disconnected`);
     }
-    const creds = this.crypto.decryptJson<OAuthCredentials>(account.credentials);
+    const cached = this.tokens.get(account._id);
+    if (cached && cached.token !== rejected && (!forceRefresh || rejected) && cached.expiry > Date.now() + 60_000) return cached.token;
+    // Many parallel requests may find the token expired at once: one refresh serves them all.
+    const pending = this.refreshing.get(account._id);
+    if (pending) return pending;
+    const run = this.loadOrRefreshToken(account, forceRefresh).finally(() => this.refreshing.delete(account._id));
+    this.refreshing.set(account._id, run);
+    return run;
+  }
+
+  private async loadOrRefreshToken(account: EmailAccount, forceRefresh: boolean): Promise<string> {
+    const creds = this.crypto.decryptJson<OAuthCredentials>(account.credentials!);
     if (!forceRefresh && creds.accessToken && creds.expiryDate > Date.now() + 60_000) {
+      this.tokens.set(account._id, { token: creds.accessToken, expiry: creds.expiryDate });
       return creds.accessToken;
     }
+    this.tokens.delete(account._id);
     if (!creds.refreshToken) {
       await this.accounts.updateOne(
         { _id: account._id },
@@ -424,6 +468,7 @@ export class GmailService {
     const encrypted = this.crypto.encryptJson(updated);
     account.credentials = encrypted;
     account.status = 'connected';
+    this.tokens.set(account._id, { token: updated.accessToken, expiry: updated.expiryDate });
     await this.accounts.updateOne(
       { _id: account._id },
       { $set: { credentials: encrypted, status: 'connected', updatedAt: Date.now() } }
@@ -432,35 +477,56 @@ export class GmailService {
   }
 
 
-  /** GET-only: this client never changes anything in the mailbox. */
-  private async gmailRequest<T>(account: EmailAccount, path: string, timeoutMs = 20_000): Promise<T> {
-    let token = await this.getValidAccessToken(account, false);
+  /**
+   * GET-only: this client never changes anything in the mailbox. Each call
+   * waits its turn in the mailbox's quota; rate limits pause the whole
+   * mailbox, other temporary failures are retried with backoff.
+   */
+  private async gmailRequest<T>(account: EmailAccount, path: string, units: number = GMAIL_UNITS.message, timeoutMs = 30_000): Promise<T> {
     const run = async (bearer: string) => fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${bearer}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-
-    let res = await run(token);
-    if (res.status === 401) {
-      token = await this.getValidAccessToken(account, true);
-      res = await run(token);
-    }
-    // Rate limits and Google-side errors: back off and retry.
-    for (let attempt = 0; attempt < 5 && (res.status === 429 || res.status === 403 || res.status >= 500); attempt++) {
-      if (res.status === 403) {
-        const txt = await res.clone().text().catch(() => '');
-        if (!/quota|rateLimit/i.test(txt)) break;
+    for (let attempt = 0; ; attempt++) {
+      const release = await this.throttle.acquire(account._id, units);
+      let status: number;
+      let body: string;
+      let wait: number | undefined;
+      try {
+        let token = await this.getValidAccessToken(account, false);
+        let res = await run(token);
+        if (res.status === 401) {
+          await res.body?.cancel().catch(() => undefined);
+          token = await this.getValidAccessToken(account, true, token);
+          res = await run(token);
+        }
+        if (res.ok) return await res.json() as T;
+        status = res.status;
+        wait = retryAfterMs(res);
+        body = await res.text().catch(() => '');
+      } catch (error) {
+        // A timeout or dropped connection: a GET is safe to repeat.
+        if (error instanceof GmailAuthError || error instanceof SyntaxError || attempt >= REQUEST_RETRIES) throw error;
+        release();
+        await delay(backoffMs(attempt));
+        continue;
+      } finally {
+        release();
       }
-      await delay(2000 * 2 ** attempt);
-      res = await run(token);
+      const rateLimited = status === 429 || (status === 403 && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|Too many concurrent/i.test(body));
+      if ((rateLimited || status >= 500) && attempt < REQUEST_RETRIES) {
+        const ms = wait ?? backoffMs(attempt);
+        if (rateLimited) this.throttle.penalize(account._id, ms);
+        else await delay(ms);
+        continue;
+      }
+      throw new GmailApiError(status, body);
     }
-    if (!res.ok) throw new GmailApiError(res.status, await res.text());
-    return await res.json() as T;
   }
 
   async getProfile(account: EmailAccount): Promise<{ emailAddress: string; historyId: string; messagesTotal?: number }> {
-    return this.gmailRequest(account, '/profile');
+    return this.gmailRequest(account, '/profile', GMAIL_UNITS.profile);
   }
 
   /** One page (up to 500) of message ids matching a Gmail search, newest first. */
@@ -468,7 +534,7 @@ export class GmailService {
     const params = new URLSearchParams({ maxResults: String(batch), includeSpamTrash: 'false' });
     if (query) params.set('q', query);
     if (pageToken) params.set('pageToken', pageToken);
-    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(account, `/messages?${params}`);
+    return this.gmailRequest<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(account, `/messages?${params}`, GMAIL_UNITS.list);
   }
 
   /**
@@ -479,7 +545,7 @@ export class GmailService {
     const params = new URLSearchParams({ startHistoryId, maxResults: '500' });
     for (const type of ['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved']) params.append('historyTypes', type);
     if (pageToken) params.set('pageToken', pageToken);
-    return this.gmailRequest<GmailHistoryPage>(account, `/history?${params}`);
+    return this.gmailRequest<GmailHistoryPage>(account, `/history?${params}`, GMAIL_UNITS.history);
   }
 
   async getMessage(account: EmailAccount, gmailMessageId: string): Promise<ParsedGmailMessage> {
@@ -510,7 +576,7 @@ export class GmailService {
       return Buffer.alloc(0);
     }
     const path = `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
-    const attachment = await this.gmailRequest<{ data?: string }>(account, path);
+    const attachment = await this.gmailRequest<{ data?: string }>(account, path, GMAIL_UNITS.attachment, 60_000);
     return decodeBase64Url(attachment.data);
   }
 

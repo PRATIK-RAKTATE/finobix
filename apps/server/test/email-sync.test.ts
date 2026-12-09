@@ -119,6 +119,27 @@ describe('Gmail sync', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, 
     assert.deepEqual(state?.syncFailedIds, []);
   });
 
+  test('a mailbox the full download is reading is skipped, then resumes', async () => {
+    const gmail = new FakeGmail([{ id: 'y', date: Date.now() - DAY }]);
+    const seen: string[] = [];
+    const sink = async (_u: string, emails: EmailInput[]) => {
+      seen.push(...emails.map((e) => e.id));
+      return { received: emails.length, transactions: 0, alreadyReceived: 0, duplicates: 0, ignored: 0, queuedForAi: 0 };
+    };
+    await account('c');
+    const sync = new EmailSyncService(accounts, gmail as unknown as GmailService, sink);
+    let paused = ['c'];
+    sync.pauseWhile(async () => paused);
+    assert.equal(await sync.syncAccount('c'), undefined, 'stops before reading');
+    assert.deepEqual(seen, []);
+    const state = await accounts.findOne({ _id: 'c' });
+    assert.equal(state?.syncLease, undefined);
+    assert.equal(state?.syncStatus, 'idle');
+    paused = [];
+    assert.ok(await sync.syncAccount('c'));
+    assert.deepEqual(seen, ['y']);
+  });
+
   test('a live lease from another server is respected, an expired one is taken over', async () => {
     const gmail = new FakeGmail([{ id: 'x', date: Date.now() - DAY }]);
     const seen: string[] = [];

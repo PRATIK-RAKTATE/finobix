@@ -15,6 +15,46 @@ import {
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 
+/** Attachments above this size are downloaded a few at a time per server, so parallel downloads can't exhaust memory. */
+const LARGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const LARGE_ATTACHMENTS_AT_ONCE = 4;
+
+/** Gmail tabs whose mail is rarely about money: the AI reads it after everything else. */
+const LOW_PRIORITY_LABELS = ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS'];
+
+/** 1 for promotions, social and forum mail without attachments; 0 otherwise. Low priority is read later, never skipped. */
+export function aiPriority(labelIds: string[], attachments: number): number {
+  return attachments === 0 && labelIds.some((l) => LOW_PRIORITY_LABELS.includes(l)) ? 1 : 0;
+}
+
+/** Marks stored mail from before `aiPriority` existed, so the AI reads it in the same order. */
+export async function backfillAiPriority(c: MailCollections): Promise<number> {
+  const r = await c.messages.updateMany(
+    { stage: 'stored', aiPriority: { $exists: false }, labelIds: { $in: LOW_PRIORITY_LABELS }, 'attachments.0': { $exists: false } },
+    { $set: { aiPriority: 1 } },
+  );
+  return r.modifiedCount;
+}
+
+class Slots {
+  private free: number;
+  private readonly waiting: (() => void)[] = [];
+  constructor(size: number) {
+    this.free = size;
+  }
+  async use<T>(work: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
+}
+
 /** R2 key of a message body part. Keys only use ids we generated or Gmail's hex ids. */
 export function bodyKey(accountId: string, gmailId: string, part: 'text' | 'html') {
   return `mail/${accountId}/${safe(gmailId)}/${part}.gz`;
@@ -40,6 +80,8 @@ function attachmentId(index: number, filename: string) {
  * addressed or deterministic, so a retry after a crash is harmless.
  */
 export class MailStore {
+  private readonly large = new Slots(LARGE_ATTACHMENTS_AT_ONCE);
+
   constructor(
     private readonly c: MailCollections,
     private readonly blobs: BlobStore,
@@ -64,10 +106,11 @@ export class MailStore {
       await putImmutable(this.blobs, userId, htmlRef, gzipSync(html), 'application/gzip');
     }
 
-    const attachments: MailAttachment[] = [];
-    for (const [i, a] of m.attachments.entries()) {
-      attachments.push(await this.copyAttachment(account, m.gmailMessageId, i, a));
-    }
+    // In parallel: the Gmail client's throttle keeps them inside the mailbox's quota.
+    const attachments: MailAttachment[] = await Promise.all(m.attachments.map((a, i) =>
+      a.size > LARGE_ATTACHMENT_BYTES && a.size <= MAX_ATTACHMENT_BYTES
+        ? this.large.use(() => this.copyAttachment(account, m.gmailMessageId, i, a))
+        : this.copyAttachment(account, m.gmailMessageId, i, a)));
 
     const now = new Date();
     const doc: MailMessage = {
@@ -95,6 +138,7 @@ export class MailStore {
       attachments,
       deletedInGmail: false,
       stage: 'stored',
+      aiPriority: aiPriority(m.labelIds, m.attachments.length),
       claimUntil: null,
       claimToken: null,
       attempts: 0,
@@ -110,12 +154,18 @@ export class MailStore {
       createdAt: now,
       updatedAt: now,
     };
-    const result = await this.c.messages.updateOne(
-      { userId, accountId, gmailId: m.gmailMessageId },
-      { $setOnInsert: doc },
-      { upsert: true },
-    );
-    return { inserted: result.upsertedCount > 0 };
+    try {
+      const result = await this.c.messages.updateOne(
+        { userId, accountId, gmailId: m.gmailMessageId },
+        { $setOnInsert: doc },
+        { upsert: true },
+      );
+      return { inserted: result.upsertedCount > 0 };
+    } catch (error) {
+      // The same message saved at the same moment by the history follower: already stored.
+      if ((error as { code?: number })?.code === 11000) return { inserted: false };
+      throw error;
+    }
   }
 
   private async copyAttachment(

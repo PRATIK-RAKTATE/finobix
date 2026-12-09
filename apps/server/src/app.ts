@@ -106,11 +106,17 @@ export async function createApp(options: {
   const mail = mailDataExists ? await createMailModule({
     db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer: options.brainer,
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
+    aiWorkers: config.mail.aiWorkers,
+    fetchOptions: { concurrency: config.mail.fetchConcurrency, backfills: config.mail.fetchBackfills },
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
     bills: config.itr.enabled ? itr?.mailBills : undefined,
     passwords: itr ? (userId) => itr!.pdfPasswords(userId) : undefined,
   }) : undefined;
-  if (config.mail.enabled && mail) storedMail.current = mail.storedBills;
+  if (config.mail.enabled && mail) {
+    storedMail.current = mail.storedBills;
+    // The full download already reads every message: the finance-only sync waits until it is done.
+    email.pauseSync(() => mail.fetch.backfilling());
+  }
   auth.addUserDataProvider(finance.userData);
   if (mail) auth.addUserDataProvider(mail.userData);
   if (itr) auth.addUserDataProvider(itr.userData);

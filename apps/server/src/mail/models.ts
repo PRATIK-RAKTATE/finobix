@@ -105,6 +105,8 @@ export type MailMessage = {
   deletedInGmail: boolean;
 
   stage: MailStage;
+  /** AI order: 0 first, 1 (promotions, social, forums without attachments) after. Missing on mail stored before 9 Dec 2026 = 0. */
+  aiPriority?: number;
   /** Pipeline claim, attempts and the last error of the current stage. */
   claimUntil: Date | null;
   claimToken: string | null;
@@ -132,7 +134,7 @@ export type MailMessage = {
 export type MailSyncState = {
   _id: string; // the email account id
   userId: string;
-  /** Gmail history id that live sync continues from, set once the listing is complete. */
+  /** Gmail history id that live sync continues from; set when the listing starts, so new mail arrives during it too. */
   historyId: string | null;
   /** History id taken before the listing started, so mail arriving during it is picked up afterwards. */
   startHistoryId: string | null;
@@ -152,6 +154,8 @@ export type MailSyncState = {
   failedIds: string[];
   lease: { owner: string; until: number } | null;
   lastRunAt: Date | null;
+  /** Last time new mail was read from Gmail's history; a history gap is re-listed from shortly before it. */
+  liveAt?: Date | null;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -195,6 +199,8 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     messages.createIndex({ userId: 1, date: -1, _id: -1 }),
     messages.createIndex({ userId: 1, mailType: 1, date: -1 }),
     messages.createIndex({ stage: 1, claimUntil: 1, userId: 1, date: -1 }),
+    // AI order within a user: priority, then newest first.
+    messages.createIndex({ stage: 1, userId: 1, aiPriority: 1, date: -1 }),
     messages.createIndex({ userId: 1, 'attachments.sha256': 1 }),
     // Statement matching: by amount and date, in rupees or in the bill's own currency.
     messages.createIndex({ userId: 1, 'extract.amountPaise': 1, 'extract.txnDate': 1 }),

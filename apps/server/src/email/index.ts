@@ -25,6 +25,8 @@ export interface EmailModule {
   /** Read-only Gmail client and the mailbox rows, for the full-mailbox store (`mail` module). */
   gmail: GmailService;
   accounts: Collection<EmailAccount>;
+  /** Mailboxes the finance-only sync skips for now (the full-mailbox store is downloading them). */
+  pauseSync(paused: () => Promise<string[]>): void;
   startWorkers(): void;
   close(): Promise<void>;
 }
@@ -179,6 +181,9 @@ export async function createEmailModule(options: {
     userData,
     gmail,
     accounts,
+    pauseSync(paused) {
+      sync.pauseWhile(paused);
+    },
     startWorkers() {
       if (timer) return;
       const tick = () => void sync.tick().catch((error: unknown) => {

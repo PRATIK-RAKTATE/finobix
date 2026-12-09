@@ -31,6 +31,13 @@ class LeaseLostError extends Error {
   }
 }
 
+class SyncPausedError extends Error {
+  constructor() {
+    super('Paused while the full mailbox downloads');
+    this.name = 'SyncPausedError';
+  }
+}
+
 /**
  * Pulls only likely-financial mail from Gmail (search query on bank domains
  * and payment subjects) and hands it to the finance module. Personal mail is
@@ -45,12 +52,27 @@ class LeaseLostError extends Error {
 export class EmailSyncService {
   private readonly runs = new Map<string, Promise<SyncSummary | undefined>>();
   private readonly stopping = new AbortController();
+  /** Mailboxes this sync leaves alone for now (the full-mailbox store is downloading them). */
+  private paused: () => Promise<string[]> = async () => [];
 
   constructor(
     private readonly accounts: Collection<EmailAccount>,
     private readonly gmail: GmailService,
     private readonly sink: EmailSink,
   ) {}
+
+  /**
+   * While the full-mailbox store downloads a mailbox it has Gmail's whole
+   * quota: this sync would fetch the same finance mail again. It resumes from
+   * its saved progress once the download is done.
+   */
+  pauseWhile(paused: () => Promise<string[]>) {
+    this.paused = paused;
+  }
+
+  private async isPaused(accountId: string): Promise<boolean> {
+    return (await this.paused().catch((): string[] => [])).includes(accountId);
+  }
 
   isSyncing(accountId: string) {
     return this.runs.has(accountId);
@@ -62,12 +84,13 @@ export class EmailSyncService {
     const free = MAX_PARALLEL_ACCOUNTS - this.runs.size;
     if (free <= 0) return;
     const now = Date.now();
+    const paused = await this.paused().catch((): string[] => []);
     const due = await this.accounts
       .find(
         {
           status: { $in: ['connected', 'error'] },
           credentials: { $exists: true },
-          _id: { $nin: [...this.runs.keys()] },
+          _id: { $nin: [...this.runs.keys(), ...paused] },
           $or: [{ syncLease: { $exists: false } }, { 'syncLease.until': { $lt: now } }],
         },
         { projection: { _id: 1 }, sort: { lastSyncedAt: 1 }, limit: free },
@@ -153,6 +176,7 @@ export class EmailSyncService {
       let cursor = account.syncCursor ?? EMAIL_SYNC_FLOOR;
       while (slice || cursor < target) {
         signal.throwIfAborted();
+        if (await this.isPaused(accountId)) throw new SyncPausedError();
         if (!slice) {
           const start = Math.max(EMAIL_SYNC_FLOOR, cursor - OVERLAP_MS);
           const end = Math.min(cursor + SLICE_MS, target);
@@ -206,7 +230,7 @@ export class EmailSyncService {
       });
       return summary;
     } catch (error) {
-      const stopped = signal.aborted || error instanceof LeaseLostError;
+      const stopped = signal.aborted || error instanceof LeaseLostError || error instanceof SyncPausedError;
       const set: Partial<EmailAccount> = stopped
         ? { syncStatus: 'idle', updatedAt: Date.now() }
         : {
@@ -218,6 +242,7 @@ export class EmailSyncService {
       await this.accounts
         .updateOne({ _id: accountId, 'syncLease.owner': owner }, { $set: set, $unset: { syncLease: '' } })
         .catch(() => undefined);
+      if (error instanceof SyncPausedError) return undefined;
       throw error;
     } finally {
       clearInterval(renew);

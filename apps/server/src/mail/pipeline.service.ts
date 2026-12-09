@@ -118,7 +118,7 @@ export class MailPipeline {
 
   private async claim(userId: string, stage: MailMessage['stage'], limit: number): Promise<MailMessage[]> {
     const ids = (await this.c.messages
-      .find({ ...this.claimable(stage), userId }, { projection: { _id: 1 }, sort: { date: -1 }, limit })
+      .find({ ...this.claimable(stage), userId }, { projection: { _id: 1 }, sort: { aiPriority: 1, date: -1 }, limit })
       .toArray()).map((d) => d._id);
     if (!ids.length) return [];
     const token = randomUUID();

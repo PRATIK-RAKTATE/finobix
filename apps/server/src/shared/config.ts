@@ -36,6 +36,16 @@ const schema = z.object({
   MAIL_PIPELINE_ENABLED: optional,
   /** Emails AI-classified per user per day (cost cap). */
   MAIL_AI_DAILY_LIMIT: optional,
+  /** Parallel AI loops for mail (each of classify and extract); all share AI_GLOBAL_RPM. */
+  MAIL_AI_WORKERS: optional,
+  /** Messages downloaded at once per mailbox (Gmail's quota is enforced separately). */
+  MAIL_FETCH_CONCURRENCY: optional,
+  /** Mailboxes downloading their history at once per server. */
+  MAIL_FETCH_BACKFILLS: optional,
+  /** Gmail quota units per mailbox per second this server uses (Gmail allows 250). */
+  GMAIL_UNITS_PER_SECOND: optional,
+  /** Most Gmail requests in flight per mailbox. */
+  GMAIL_MAX_IN_FLIGHT: optional,
   ITR_AI_MONTHLY_USD: optional,
   AI_GLOBAL_RPM: optional,
   /** Per-user upload quotas (requests per minute). */
@@ -78,7 +88,7 @@ export interface Config {
   rawMessageRetentionDays?: number;
   rateLimits: RateLimits;
   itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
-  mail: { enabled: boolean; dailyLimit: number };
+  mail: { enabled: boolean; dailyLimit: number; aiWorkers: number; fetchConcurrency: number; fetchBackfills: number };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -105,7 +115,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     production,
     itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
-    mail: { enabled: e.MAIL_PIPELINE_ENABLED === 'true', dailyLimit: positiveInt(e.MAIL_AI_DAILY_LIMIT, 3000, 'MAIL_AI_DAILY_LIMIT') },
+    mail: {
+      enabled: e.MAIL_PIPELINE_ENABLED === 'true',
+      dailyLimit: positiveInt(e.MAIL_AI_DAILY_LIMIT, 3000, 'MAIL_AI_DAILY_LIMIT'),
+      aiWorkers: Math.min(16, positiveInt(e.MAIL_AI_WORKERS, 4, 'MAIL_AI_WORKERS')),
+      fetchConcurrency: Math.min(50, positiveInt(e.MAIL_FETCH_CONCURRENCY, 16, 'MAIL_FETCH_CONCURRENCY')),
+      fetchBackfills: Math.min(32, positiveInt(e.MAIL_FETCH_BACKFILLS, 4, 'MAIL_FETCH_BACKFILLS')),
+    },
     host: e.HOST ?? '127.0.0.1',
     port: Number(e.PORT ?? 4000),
     mongoUri,

@@ -15,12 +15,12 @@ import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, decodeCursor, encodeCursor, ok, parse } from '../shared/http.js';
 import type { UserDataProvider } from '../shared/user-data.js';
 import { BrainerMailAi, type MailAi } from './ai.service.js';
-import { MailFetchService } from './fetch.service.js';
+import { MailFetchService, type FetchOptions } from './fetch.service.js';
 import { MAIL_TYPES, NON_FINANCE_TYPES, mailCollections, type MailCollections, type MailMessage } from './models.js';
 import { MAX_ATTEMPTS, MailPipeline } from './pipeline.service.js';
 import { MailPoster, storedMailBills, type MailBillSink, type StoredMailBills } from './post.service.js';
 import { MailSearch } from './search.service.js';
-import { MailStore } from './store.service.js';
+import { backfillAiPriority, MailStore } from './store.service.js';
 
 const FETCH_INTERVAL_MS = 60_000;
 const IDLE_MS = 10_000;
@@ -121,6 +121,10 @@ export async function createMailModule(options: {
   rate?: AiRate;
   /** AI-classified messages per user per day. */
   dailyLimit: number;
+  /** Parallel classify loops and extract loops (default 1 each). */
+  aiWorkers?: number;
+  /** Gmail download parallelism. */
+  fetchOptions?: FetchOptions;
   /** Override the AI (tests). */
   ai?: MailAi;
   /** Where extracted payments go. Without them the mail is only summarized and searchable. */
@@ -133,7 +137,7 @@ export async function createMailModule(options: {
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
   const store = new MailStore(c, options.blobs, options.gmail);
-  const fetch = new MailFetchService(options.accounts, c, options.gmail, store);
+  const fetch = new MailFetchService(options.accounts, c, options.gmail, store, options.fetchOptions);
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
   const ai = options.ai ?? new BrainerMailAi(options.brainer, options.recordAiCall, options.rate);
@@ -438,9 +442,14 @@ export async function createMailModule(options: {
       tick();
       timer = setInterval(tick, FETCH_INTERVAL_MS);
       timer.unref();
+      void backfillAiPriority(c)
+        .then((n) => { if (n) logger.info({ event: 'mail_ai_priority_backfilled', count: n }); })
+        .catch((error: unknown) => logger.warn({ event: 'mail_ai_priority_backfill_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' }));
+      // Several loops at once: each AI call waits for the shared AI rate, so this only fills it.
+      for (let k = 0; k < Math.max(1, options.aiWorkers ?? 1); k++) {
+        loops.push(loop('classify', () => pipeline.classifyOnce()), loop('extract', () => pipeline.extractOnce()));
+      }
       loops.push(
-        loop('classify', () => pipeline.classifyOnce()),
-        loop('extract', () => pipeline.extractOnce()),
         // Catches up mail extracted before posting existed, and posts that failed (retried after 10 minutes).
         loop('post', () => poster.postOnce()),
       );
