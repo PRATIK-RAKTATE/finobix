@@ -69,6 +69,43 @@
         </details>
       </section>
 
+      <section class="sync ai-cost" aria-labelledby="cost-title">
+        <div class="sync-heading">
+          <div>
+            <h2 id="cost-title">AI cost</h2>
+            <p id="cost-snapshot">What the AI has cost, in US dollars, by India-time day. Kept for 90 days.</p>
+          </div>
+          <div class="sync-actions">
+            <label class="toggle" for="cost-days">Period</label>
+            <select id="cost-days">
+              <option value="1">Today</option>
+              <option value="7">Last 7 days</option>
+              <option value="30" selected>Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+            <button id="cost-refresh" type="button">Refresh</button>
+          </div>
+        </div>
+        <p id="cost-error" class="error" role="alert" hidden></p>
+        <dl id="cost-totals" class="sync-totals"></dl>
+        <p id="cost-note" class="sync-server"></p>
+        <div id="cost-days-chart" class="cost-chart" role="img"></div>
+        <div class="cost-tables">
+          <div>
+            <h3>By user</h3>
+            <div class="table-scroll"><table class="compact"><thead><tr><th scope="col">User</th><th scope="col" class="number">Calls</th><th scope="col" class="number">Cost</th><th scope="col" class="number">Today</th></tr></thead><tbody id="cost-users"></tbody></table></div>
+          </div>
+          <div>
+            <h3>By kind of work</h3>
+            <div class="table-scroll"><table class="compact"><thead><tr><th scope="col">Work</th><th scope="col" class="number">Calls</th><th scope="col" class="number">Failed</th><th scope="col" class="number">Cost</th><th scope="col" class="number">Per call</th></tr></thead><tbody id="cost-kinds"></tbody></table></div>
+          </div>
+          <div>
+            <h3>By model</h3>
+            <div class="table-scroll"><table class="compact"><thead><tr><th scope="col">Model</th><th scope="col" class="number">Calls</th><th scope="col" class="number">Tokens in / out</th><th scope="col" class="number">Cost</th></tr></thead><tbody id="cost-models"></tbody></table></div>
+          </div>
+        </div>
+      </section>
+
       <section class="users" aria-labelledby="users-title">
         <div class="users-heading">
           <h2 id="users-title">Users</h2>
@@ -84,6 +121,7 @@
                 <th scope="col" class="number">Mail copies</th>
                 <th scope="col" class="number">Financial emails</th>
                 <th scope="col">Retained mail dates</th>
+                <th scope="col" class="number">AI cost (30 days)</th>
                 <th scope="col">Storage</th>
               </tr>
             </thead>

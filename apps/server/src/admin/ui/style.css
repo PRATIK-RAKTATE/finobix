@@ -135,6 +135,7 @@ tbody tr:hover { background: #f8fbfa; }
 .sync-totals div { border: 1px solid var(--border); border-radius: 9px; padding: 8px 12px; min-width: 120px; }
 .sync-totals dt { font-size: .74rem; color: var(--muted); font-weight: 650; }
 .sync-totals dd { font-size: 1.3rem; font-weight: 720; font-variant-numeric: tabular-nums; }
+.sync-totals .metric-note { font-size: .72rem; font-weight: 450; color: var(--muted); }
 .sync-server { padding: 10px 20px 14px; }
 .sync-list { display: grid; gap: 0; }
 .mailbox-card { border-top: 1px solid var(--border); padding: 14px 20px; }
@@ -163,6 +164,17 @@ tbody tr:hover { background: #f8fbfa; }
 .event-list time, #sync-events time { color: var(--muted); margin-right: .4rem; }
 .sync-events { border-top: 1px solid var(--border); padding: 12px 20px; font-size: .82rem; }
 .sync-events .sync-note { margin-top: .4rem; }
+
+.ai-cost select { min-height: 36px; border: 1px solid var(--border); border-radius: 7px; padding: .3rem .5rem; font: inherit; background: #fff; }
+.cost-chart { display: flex; align-items: end; gap: 3px; height: 120px; margin: 0 20px 6px; padding-top: 8px; border-bottom: 1px solid var(--border); }
+.cost-chart div { flex: 1; min-width: 3px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 1px; }
+.cost-chart div.zero { background: #d8e5e2; }
+.cost-chart-labels { display: flex; justify-content: space-between; margin: 0 20px 12px; font-size: .72rem; color: var(--muted); }
+.cost-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; padding: 8px 20px 18px; }
+.cost-tables h3 { font-size: .9rem; margin: 0 0 .4rem; }
+table.compact { min-width: 0; font-size: .8rem; }
+table.compact th, table.compact td { padding: 7px 8px; }
+table.compact th:first-child, table.compact td:first-child { padding-left: 8px; }
 
 @media (max-width: 760px) {
   .container { width: calc(100% - 28px); }

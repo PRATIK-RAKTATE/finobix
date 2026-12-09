@@ -22,6 +22,9 @@ const syncError = select('sync-error');
 const syncRefresh = select('sync-refresh');
 const syncAuto = select('sync-auto');
 const syncEvents = select('sync-events');
+const costDays = select('cost-days');
+const costRefresh = select('cost-refresh');
+const costError = select('cost-error');
 
 const PAGE_SIZE = 25;
 const SESSION_KEY = 'finobix_admin_session';
@@ -76,6 +79,7 @@ function showSignIn(error = '') {
   syncList.replaceChildren();
   syncTotals.replaceChildren();
   syncEvents.replaceChildren();
+  for (const id of ['cost-totals', 'cost-days-chart', 'cost-users', 'cost-kinds', 'cost-models']) select(id).replaceChildren();
   metrics.hidden = true;
   dashboard.hidden = true;
   signOut.hidden = true;
@@ -93,6 +97,7 @@ async function showDashboard(accessToken) {
   select('dashboard-title').focus();
   startSyncTimer();
   void loadSync();
+  void loadCost();
   await loadPage([null]);
 }
 
@@ -242,6 +247,7 @@ function renderUser(user) {
   cell(row, number.format(user.syncedMails), 'number');
   cell(row, number.format(user.financialEmailRecords), 'number');
   cell(row, dateRange(user.oldestMailAt, user.newestMailAt), 'date');
+  cell(row, usd(user.aiCostUsd30d ?? 0), 'number').title = number.format(user.aiCalls30d ?? 0) + ' AI calls in the last 30 days';
 
   const storage = cell(row, '', 'storage');
   const result = document.createElement('output');
@@ -508,6 +514,123 @@ async function loadSync() {
     syncRefresh.disabled = false;
   }
 }
+
+function usd(value) {
+  const abs = Math.abs(value);
+  const digits = abs === 0 ? 2 : abs < 0.01 ? 4 : abs < 1 ? 3 : 2;
+  return '$' + new Intl.NumberFormat(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+}
+
+const KIND_LABELS = {
+  mail_classify: 'Mail: summarize and classify',
+  mail_extract: 'Mail: read the payment',
+  sms: 'SMS reading',
+  email: 'Finance email reading',
+  capture_text: 'Shared text',
+  capture_image: 'Shared image / receipt',
+  categorize: 'Categorizing',
+  itr_extract: 'ITR: read a bill',
+  itr_statement: 'ITR: read a statement',
+  itr_tiebreak: 'ITR: match a bill',
+};
+
+function rowsInto(id, items, render) {
+  const body = select(id);
+  body.replaceChildren();
+  if (!items.length) {
+    const row = body.insertRow();
+    const empty = cell(row, 'No AI calls in this period.');
+    empty.colSpan = 5;
+    return;
+  }
+  for (const item of items) render(body.insertRow(), item);
+}
+
+let costLoading = false;
+async function loadCost() {
+  if (costLoading || !token) return;
+  const accessToken = token;
+  costLoading = true;
+  costRefresh.disabled = costDays.disabled = true;
+  try {
+    const report = await api('/admin/ai-cost?days=' + encodeURIComponent(costDays.value), { accessToken });
+    if (token !== accessToken) return;
+    message(costError, '');
+    const t = report.totals;
+    select('cost-totals').replaceChildren(...[
+      ['Today', t.today], ['Last 7 days', t.last7Days], ['This month', t.thisMonth], ['Last 30 days', t.last30Days],
+    ].map(([label, value]) => {
+      const box = document.createElement('div');
+      box.append(element('dt', '', label), element('dd', '', usd(value.costUsd)), element('dd', 'metric-note', number.format(value.calls) + ' calls'));
+      return box;
+    }), (() => {
+      const box = document.createElement('div');
+      box.append(element('dt', '', 'Month at this rate'), element('dd', '', usd(t.projectedMonthUsd)), element('dd', 'metric-note', 'last 7 days × days in month'));
+      return box;
+    })());
+
+    const p = report.period;
+    const notes = [
+      'Selected period: ' + usd(p.costUsd) + ' for ' + number.format(p.calls) + ' calls (' + number.format(p.errors) + ' failed), ' +
+        number.format(p.inputTokens) + ' tokens in, ' + number.format(p.outputTokens) + ' out.',
+    ];
+    if (report.mail.classifyCostPer1000MailsUsd !== null) {
+      notes.push('Mail summarizing costs about ' + usd(report.mail.classifyCostPer1000MailsUsd) + ' per 1,000 mails (' + usd(report.mail.classifyCostPerCallUsd) + ' per call of up to 15 mails; smaller batches cost more per mail).');
+    }
+    if (p.unpriced) notes.push(number.format(p.unpriced) + ' successful calls had no price from the provider and count as $0.');
+    notes.push('Checked ' + localTime.format(new Date(report.asOf)) + '.');
+    select('cost-note').textContent = notes.join(' ');
+
+    const chart = select('cost-days-chart');
+    const max = Math.max(...report.dailyCost.map((d) => d.costUsd), 0);
+    chart.setAttribute('aria-label', 'AI cost per day, ' + report.dailyCost[0]?.date + ' to ' + report.dailyCost.at(-1)?.date);
+    chart.replaceChildren(...report.dailyCost.map((d) => {
+      const bar = document.createElement('div');
+      bar.style.height = (max > 0 ? Math.max(1, (d.costUsd / max) * 100) : 1) + '%';
+      if (!d.costUsd) bar.className = 'zero';
+      bar.title = d.date + ': ' + usd(d.costUsd) + ', ' + number.format(d.calls) + ' calls';
+      return bar;
+    }));
+    let labels = chart.nextElementSibling;
+    if (!labels?.classList.contains('cost-chart-labels')) {
+      labels = element('div', 'cost-chart-labels');
+      chart.after(labels);
+    }
+    labels.replaceChildren(element('span', '', report.dailyCost[0]?.date ?? ''), element('span', '', 'highest day ' + usd(max)), element('span', '', report.dailyCost.at(-1)?.date ?? ''));
+
+    rowsInto('cost-users', report.byUser, (row, u) => {
+      const who = cell(row, '', 'identity');
+      who.append(element('strong', '', u.name || u.email || u.userId));
+      if (u.name && u.email) who.append(element('small', '', u.email));
+      cell(row, number.format(u.calls), 'number');
+      cell(row, usd(u.costUsd), 'number');
+      cell(row, usd(u.todayCostUsd), 'number');
+    });
+    rowsInto('cost-kinds', report.byKind, (row, k) => {
+      cell(row, KIND_LABELS[k.kind] || k.kind);
+      cell(row, number.format(k.calls), 'number');
+      cell(row, number.format(k.errors), 'number');
+      cell(row, usd(k.costUsd), 'number');
+      cell(row, usd(k.avgCostUsd), 'number');
+    });
+    rowsInto('cost-models', report.byModel, (row, m) => {
+      cell(row, (m.model || 'unknown') + (m.provider ? ' · ' + m.provider : ''));
+      cell(row, number.format(m.calls), 'number');
+      cell(row, number.format(m.inputTokens) + ' / ' + number.format(m.outputTokens), 'number');
+      cell(row, usd(m.costUsd), 'number');
+    });
+  } catch (error) {
+    if (token !== accessToken) return;
+    if ([401, 403].includes(error.status)) showSignIn(error.message);
+    else message(costError, 'Could not load AI cost: ' + error.message);
+  } finally {
+    costLoading = false;
+    costRefresh.disabled = costDays.disabled = false;
+  }
+}
+
+costRefresh.addEventListener('click', () => loadCost());
+costDays.addEventListener('change', () => loadCost());
 
 syncRefresh.addEventListener('click', () => loadSync());
 syncAuto.addEventListener('change', () => { if (syncAuto.checked) void loadSync(); });

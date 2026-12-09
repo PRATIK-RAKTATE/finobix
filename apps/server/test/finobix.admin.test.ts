@@ -93,6 +93,18 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
     blobs.put(viewer.id, 'receipt', Buffer.alloc(123), 'application/octet-stream'),
   ]);
 
+  const aiCall = (userId: string, kind: string, costUsd: number | null, at: Date, status = 'success') => ({
+    _id: `${userId}-${kind}-${at.getTime()}-${costUsd}`, userId, requestId: 'r', kind, subjectType: 'mail_message', subjectId: 's',
+    capability: 'decisions', tier: 'low', status, errorCode: null, errorMessage: null, model: 'small-model', provider: 'openrouter',
+    inputTokens: 1000, outputTokens: 100, costUsd, latencyMs: 10, input: null, output: null, createdAt: at,
+  });
+  await database.db.collection('ai_calls').insertMany([
+    aiCall(admin.id, 'mail_classify', 0.0015, now),
+    aiCall(admin.id, 'mail_extract', 0.002, new Date(now.getTime() - 3 * 86_400_000)),
+    aiCall(admin.id, 'mail_classify', 0.5, new Date(now.getTime() - 40 * 86_400_000)),
+    aiCall(viewer.id, 'itr_extract', null, now),
+  ] as never[]);
+
   const ui = await call('/admin');
   assert.equal(ui.status, 200);
   assert.match(ui.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
@@ -134,6 +146,7 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
     id: admin.id, email: admin.email, name: null, signedIn: true,
     connectedAccounts: 2, syncedMails: 3, financialEmailRecords: 2,
     oldestMailAt: january.toISOString(), newestMailAt: march.toISOString(),
+    aiCalls30d: 2, aiCostUsd30d: 0.0035,
   });
   assert.equal(results.find((user) => user.id === offline).signedIn, false);
 
@@ -161,6 +174,27 @@ test('admin usage is protected and measures retained mail, sessions and tenant s
     objectBytes: 14,
     mailDatabaseBytes: [...fullMail, rawMail, legacyMail].reduce((total, record) => total + BSON.calculateObjectSize(record), 0),
   });
+
+  const costPath = '/v1/admin/ai-cost';
+  assert.equal((await call(costPath)).status, 401);
+  assert.equal((await call(costPath, normalToken)).status, 403);
+  assert.equal((await call(costPath + '?days=91', token)).status, 422);
+  const costResponse = await call(costPath + '?days=7', token);
+  assert.equal(costResponse.status, 200);
+  const cost = (await costResponse.json()).data;
+  assert.equal(cost.days, 7);
+  assert.equal(cost.dailyCost.length, 7);
+  assert.equal(cost.period.calls, 3);
+  assert.equal(cost.period.costUsd, 0.0035);
+  assert.equal(cost.period.unpriced, 1, 'a call the provider did not price');
+  assert.equal(cost.totals.today.calls >= 2, true);
+  assert.equal(cost.byUser[0].email, admin.email);
+  assert.equal(cost.byUser[0].costUsd, 0.0035);
+  assert.deepEqual(cost.byKind.map((k: { kind: string }) => k.kind), ['mail_extract', 'mail_classify', 'itr_extract']);
+  assert.equal(cost.byModel[0].model, 'small-model');
+  assert.equal(cost.mail.classifyCostPer1000MailsUsd, 0.1);
+  const wide = (await (await call(costPath + '?days=90', token)).json()).data;
+  assert.equal(wide.period.costUsd, 0.5035, 'older calls inside 90 days count');
 
   const sync = '/v1/admin/sync';
   assert.equal((await call(sync)).status, 401);

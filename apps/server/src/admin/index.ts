@@ -7,6 +7,7 @@ import type { EmailAccount } from '../email/models.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import { syncReport, type SyncSources } from './sync-status.js';
+import { AI_COST_MAX_DAYS, aiCostReport } from './ai-cost.js';
 
 const assets = fileURLToPath(new URL('./ui/', import.meta.url));
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -17,6 +18,9 @@ const query = z.object({
 const availableUsers = { deletingAt: { $exists: false } };
 const connectedAccounts: Filter<EmailAccount> = { status: { $in: ['connected', 'error'] }, credentials: { $exists: true } };
 const dbOptions = { maxTimeMS: 5_000 };
+const aiCostQuery = z.object({
+  days: z.string().regex(/^\d{1,2}$/).transform(Number).pipe(z.number().int().min(1).max(AI_COST_MAX_DAYS)).optional(),
+}).strict();
 
 type CountByUser = { _id: string; count: number };
 type MailRollup = { _id: string | null; count: number; oldest: Date | null; newest: Date | null };
@@ -123,7 +127,7 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
     if (!page.length) return ok(res, { summary: totals, users: [], nextCursor });
 
     const userId = { $in: page.map((user) => user._id) };
-    const [signedIn, counts, full, financial] = await Promise.all([
+    const [signedIn, counts, full, financial, aiCost] = await Promise.all([
       sessions.distinct('userId', { userId, expiresAt: { $gt: new Date() } }, dbOptions),
       accounts.aggregate<CountByUser>([
         { $match: { userId, ...connectedAccounts } },
@@ -131,7 +135,12 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
       ], dbOptions).toArray(),
       rollupMail(fullMail, '$date', { userId }, '$userId').toArray(),
       rollupMail(financialMail, '$receivedAt', { userId, ...emailRecords }, '$userId').toArray(),
+      db.collection('ai_calls').aggregate<{ _id: string; costUsd: number; calls: number }>([
+        { $match: { userId, createdAt: { $gte: new Date(Date.now() - 30 * 86_400_000) } } },
+        { $group: { _id: '$userId', costUsd: { $sum: { $ifNull: ['$costUsd', 0] } }, calls: { $sum: 1 } } },
+      ], dbOptions).toArray(),
     ]);
+    const aiByUser = new Map(aiCost.map((row) => [row._id, row]));
     const signedInIds = new Set(signedIn);
     const countByUser = new Map(counts.map((row) => [row._id, row.count]));
     const fullByUser = new Map(full.map((row) => [row._id, row]));
@@ -144,6 +153,8 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
         name: user.name ?? null,
         signedIn: signedInIds.has(user._id),
         ...mailUsage(countByUser.get(user._id) ?? 0, fullByUser.get(user._id), financialByUser.get(user._id)),
+        aiCalls30d: aiByUser.get(user._id)?.calls ?? 0,
+        aiCostUsd30d: Math.round((aiByUser.get(user._id)?.costUsd ?? 0) * 1e6) / 1e6,
       })),
       nextCursor,
     });
@@ -160,6 +171,22 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
       sync = { result, expiresAt: Date.now() + 10_000 };
     }
     ok(res, await sync.result);
+  });
+
+  // AI cost: totals, per day, per user, per kind of work and per model (India time days).
+  const aiCost = new Map<number, { result: ReturnType<typeof aiCostReport>; expiresAt: number }>();
+  api.get('/ai-cost', requireAdmin, adminLimit, async (req, res) => {
+    const { days = 30 } = parse(aiCostQuery, req.query);
+    let cached = aiCost.get(days);
+    if (!cached || cached.expiresAt <= Date.now()) {
+      const result = aiCostReport(db, days).catch((error) => {
+        aiCost.delete(days);
+        throw error;
+      });
+      cached = { result, expiresAt: Date.now() + 30_000 };
+      aiCost.set(days, cached);
+    }
+    ok(res, await cached.result);
   });
 
   api.get('/users/:id/mailboxes', requireAdmin, adminLimit, async (req, res) => {
