@@ -1340,7 +1340,7 @@ paths:
       tags: [Admin]
       operationId: openAdminAccountAccess
       summary: Start a read-only session for a Finobix account
-      description: Requires the enrolled ADMIN_EMAILS account, a sign-in no older than five minutes, and a fresh authenticator code. The session expires within 15 minutes or when the admin signs out. The grant is audited.
+      description: Requires the enrolled ADMIN_EMAILS account, either a sign-in no older than five minutes or the current admin password, and a fresh authenticator code. The session expires within 15 minutes or when the admin signs out. The grant is audited.
       requestBody:
         required: true
         content:
@@ -1352,6 +1352,7 @@ paths:
               properties:
                 email: { type: string, format: email, maxLength: 254 }
                 code: { type: string, pattern: '^[0-9]{6}$' }
+                password: { type: string, minLength: 8, maxLength: 128 }
                 reason: { type: string, minLength: 1, maxLength: 300 }
       responses:
         "201":
@@ -1381,6 +1382,45 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/account-access/work:
+    post:
+      tags: [Admin]
+      operationId: runAdminAccountWork
+      summary: Schedule Gmail sync or resume mail AI for the opened account
+      description: Requires the admin's own bearer token and an active read-only account token issued from that same admin session. The target is taken from the account token. The action is audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, accountToken]
+              properties:
+                action: { type: string, enum: [sync, resume-ai] }
+                accountToken: { type: string, pattern: '^fbx_[A-Za-z0-9_-]{43}$' }
+      responses:
+        "202":
+          description: The Gmail sync scheduling or mail AI resume request was accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - type: object
+                        required: [started]
+                        properties:
+                          started: { type: integer, minimum: 0 }
+                      - type: object
+                        required: [requeued, processing]
+                        properties:
+                          requeued: { type: integer, minimum: 0, maximum: 100 }
+                          processing: { type: boolean }
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/overview:
     get:
       tags: [Admin]
@@ -1406,7 +1446,7 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [summary, users, nextCursor]
+                    required: [summary, users, nextCursor, accountAccess]
                     properties:
                       summary:
                         allOf:
@@ -1433,6 +1473,7 @@ paths:
                                 name: { type: [string, "null"] }
                                 signedIn: { type: boolean }
                       nextCursor: { type: [string, "null"] }
+                      accountAccess: { type: boolean }
         "401":
           $ref: "#/components/responses/Problem"
         "403":

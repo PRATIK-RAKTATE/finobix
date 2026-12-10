@@ -115,8 +115,8 @@ export class MailFetchService {
     return (await this.c.sync.find({ 'listing.done': false }, { projection: { _id: 1 } }).toArray()).map((s) => s._id);
   }
 
-  async tick(): Promise<void> {
-    if (this.stopping.signal.aborted) return;
+  async tick(userId?: string): Promise<number> {
+    if (this.stopping.signal.aborted) return 0;
     const now = Date.now();
     const busy = await this.c.sync
       .find({ 'lease.until': { $gt: now } }, { projection: { _id: 1 } })
@@ -126,12 +126,13 @@ export class MailFetchService {
         {
           status: { $in: ['connected', 'error'] },
           credentials: { $exists: true },
+          ...(userId ? { userId } : {}),
           _id: { $nin: [...this.runs.keys(), ...busy.map((b) => b._id)] },
         },
         { projection: { _id: 1 } },
       )
       .toArray();
-    if (!due.length) return;
+    if (!due.length) return 0;
     const states = new Map(
       (await this.c.sync
         .find({ _id: { $in: due.map((d) => d._id) } }, { projection: { listing: 1, lastRunAt: 1 } })
@@ -147,8 +148,11 @@ export class MailFetchService {
     const running = [...this.runs.values()];
     const liveFree = MAX_LIVE_RUNS - running.filter((r) => !r.backfill).length;
     const backfillFree = this.backfills - running.filter((r) => r.backfill).length;
-    for (const id of live.slice(0, Math.max(0, liveFree))) void this.syncAccount(id, false).catch(() => undefined);
-    for (const id of backfill.slice(0, Math.max(0, backfillFree))) void this.syncAccount(id, true).catch(() => undefined);
+    const liveRuns = live.slice(0, Math.max(0, liveFree));
+    const backfills = backfill.slice(0, Math.max(0, backfillFree));
+    for (const id of liveRuns) void this.syncAccount(id, false).catch(() => undefined);
+    for (const id of backfills) void this.syncAccount(id, true).catch(() => undefined);
+    return liveRuns.length + backfills.length;
   }
 
   syncAccount(accountId: string, backfill = true): Promise<FetchSummary | undefined> {

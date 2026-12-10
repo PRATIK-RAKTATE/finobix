@@ -15,6 +15,13 @@ const mailboxDialog = select('mailbox-dialog');
 const mailboxStatus = select('mailbox-status');
 const mailboxResults = select('mailbox-results');
 const mailboxRows = select('mailbox-rows');
+const accountDialog = select('account-dialog');
+const accountConfirm = select('account-confirm');
+const accountActions = select('account-actions');
+const accountStatus = select('account-status');
+const accountFrame = select('account-frame');
+const accountSync = select('account-sync');
+const accountAi = select('account-ai');
 const syncList = select('sync-list');
 const syncTotals = select('sync-totals');
 const syncServer = select('sync-server');
@@ -36,6 +43,10 @@ let cursorTrail = [null];
 let nextCursor = null;
 let loading = false;
 let mailboxRequest;
+let targetAccount;
+let accountToken;
+let accountTimer;
+let accountGeneration = 0;
 let syncTimer;
 let syncLoading = false;
 const SYNC_REFRESH_MS = 30_000;
@@ -70,6 +81,10 @@ function showSignIn(error = '') {
   token = null;
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* Storage may be blocked. */ }
   if (mailboxDialog.open) mailboxDialog.close();
+  if (accountDialog.open) {
+    resetAccountView();
+    accountDialog.close();
+  }
   cursorTrail = [null];
   nextCursor = null;
   loading = false;
@@ -222,7 +237,115 @@ async function openMailboxes(user) {
   }
 }
 
-function renderUser(user) {
+function resetAccountView() {
+  accountGeneration++;
+  if (accountToken) void api('/auth/logout', { method: 'POST', accessToken: accountToken }).catch(() => {});
+  accountToken = undefined;
+  clearTimeout(accountTimer);
+  accountFrame.replaceChildren();
+  accountActions.hidden = true;
+  accountConfirm.hidden = false;
+  accountDialog.classList.remove('account-open');
+  accountConfirm.reset();
+  accountStatus.textContent = '';
+}
+
+function openAccount(user) {
+  resetAccountView();
+  targetAccount = user;
+  select('account-user').textContent = user.email;
+  accountDialog.showModal();
+  if (!('credentialless' in HTMLIFrameElement.prototype)) {
+    accountStatus.textContent = 'Use Chrome or Edge to open an isolated account view.';
+  }
+}
+
+accountDialog.addEventListener('close', resetAccountView);
+
+accountConfirm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!('credentialless' in HTMLIFrameElement.prototype)) return;
+  const button = accountConfirm.querySelector('button');
+  if (button.disabled || !token || !targetAccount) return;
+  const generation = accountGeneration;
+  const user = targetAccount;
+  const body = {
+    email: user.email,
+    reason: select('account-reason').value,
+    password: select('account-password').value,
+    code: select('account-code').value,
+  };
+  select('account-password').value = '';
+  select('account-code').value = '';
+  button.disabled = true;
+  accountStatus.textContent = 'Opening account…';
+  try {
+    const session = await api('/admin/account-access', { method: 'POST', accessToken: token, body });
+    if (generation !== accountGeneration || !accountDialog.open) {
+      void api('/auth/logout', { method: 'POST', accessToken: session.accessToken }).catch(() => {});
+      return;
+    }
+    accountToken = session.accessToken;
+    accountConfirm.hidden = true;
+    accountActions.hidden = false;
+    accountDialog.classList.add('account-open');
+
+    const frame = document.createElement('iframe');
+    frame.title = 'Finobix dashboard for ' + user.email;
+    frame.credentialless = true;
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-downloads');
+    frame.src = '/admin/account-view';
+    accountFrame.replaceChildren(frame);
+    accountTimer = setTimeout(() => {
+      if (generation === accountGeneration) {
+        resetAccountView();
+        accountStatus.textContent = 'The account session expired. Open it again to continue.';
+      }
+    }, Math.max(0, Date.parse(session.expiresAt) - Date.now()));
+  } catch (error) {
+    if (generation === accountGeneration) accountStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+window.addEventListener('message', (event) => {
+  const frame = accountFrame.querySelector('iframe');
+  if (!frame || event.source !== frame.contentWindow || event.origin !== window.location.origin || !accountToken) return;
+  if (event.data?.type === 'finobix-account-ready' && !frame.dataset.authorized) {
+    frame.dataset.authorized = 'true';
+    frame.contentWindow.postMessage({ type: 'finobix-account-session', accessToken: accountToken }, window.location.origin);
+  }
+  if (event.data?.type === 'finobix-account-opened') {
+    accountStatus.textContent = 'Read-only account session. Gmail sync and mail AI actions are audited.';
+  }
+});
+
+async function runAccountWork(button, action) {
+  if (!token || !accountToken || button.disabled) return;
+  const generation = accountGeneration;
+  button.disabled = true;
+  try {
+    const result = await api('/admin/account-access/work', {
+      method: 'POST', accessToken: token, body: { action, accountToken },
+    });
+    if (generation !== accountGeneration) return;
+    accountStatus.textContent = action === 'sync'
+      ? result.started ? 'Gmail sync scheduled for ' + number.format(result.started) + ' mailbox(es).' : 'No Gmail sync scheduled. Mailboxes may already be running, disconnected, or waiting for a slot.'
+      : (result.processing ? 'Mail AI is processing available work.' : 'Mail AI is unavailable.') +
+        (result.requeued ? ' Requeued ' + number.format(result.requeued) + ' failed emails.' : '');
+    void loadSync();
+  } catch (error) {
+    if (generation === accountGeneration) accountStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+accountSync.addEventListener('click', () => runAccountWork(accountSync, 'sync'));
+accountAi.addEventListener('click', () => runAccountWork(accountAi, 'resume-ai'));
+
+function renderUser(user, canOpenAccounts) {
   const row = rows.insertRow();
   const identity = cell(row, '', 'identity');
   const name = document.createElement('strong');
@@ -256,6 +379,15 @@ function renderUser(user) {
   button.textContent = 'Measure';
   button.setAttribute('aria-label', 'Measure storage for ' + user.email);
   storage.append(result, button);
+  const account = cell(row, '', 'storage');
+  if (canOpenAccounts) {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = 'Open account';
+    open.setAttribute('aria-label', 'Open account for ' + user.email);
+    open.addEventListener('click', () => openAccount(user));
+    account.append(open);
+  }
   button.addEventListener('click', async () => {
     const accessToken = token;
     button.disabled = true;
@@ -302,7 +434,7 @@ async function loadPage(trail) {
     select('snapshot').textContent = 'Totals as of ' + timestamp.format(new Date(summary.asOf)) + ' UTC';
     metrics.hidden = false;
     rows.replaceChildren();
-    users.forEach(renderUser);
+    users.forEach(user => renderUser(user, data.accountAccess));
     cursorTrail = trail;
     nextCursor = data.nextCursor;
     pageStatus.textContent = users.length ? 'Page ' + trail.length + ' · ' + users.length + ' users' : 'No users on this page';

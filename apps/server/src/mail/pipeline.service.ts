@@ -102,14 +102,18 @@ export class MailPipeline {
     return { stage, attempts: { $lt: MAX_ATTEMPTS }, $or: [{ claimUntil: null }, { claimUntil: { $lte: new Date() } }] };
   }
 
+  private async underDailyLimit(userId: string): Promise<boolean> {
+    if (!this.dailyLimit) return true;
+    const since = new Date(Date.now() - 86_400_000);
+    return await this.c.messages.countDocuments({ userId, classifiedAt: { $gte: since } }, { limit: this.dailyLimit }) < this.dailyLimit;
+  }
+
   /** The next user with work at this stage who is under today's AI limit, round robin. */
   private async nextUser(stage: MailMessage['stage']): Promise<string | undefined> {
     const users = (await this.c.messages.distinct('userId', this.claimable(stage))).sort();
     for (let k = 0; k < users.length; k++) {
       const userId = users[(this.turn + k) % users.length];
-      const since = new Date(Date.now() - 86_400_000);
-      if (stage === 'classified' || !this.dailyLimit
-        || await this.c.messages.countDocuments({ userId, classifiedAt: { $gte: since } }, { limit: this.dailyLimit }) < this.dailyLimit) {
+      if (stage === 'classified' || await this.underDailyLimit(userId)) {
         this.turn = (this.turn + k + 1) % Math.max(1, users.length);
         return userId;
       }
@@ -151,11 +155,11 @@ export class MailPipeline {
   }
 
   /** Classifies one batch; false when there is nothing to do. */
-  async classifyOnce(): Promise<boolean> {
-    const userId = await this.nextUser('stored');
-    if (!userId) return false;
+  async classifyOnce(targetUserId?: string): Promise<boolean> {
+    const userId = targetUserId ?? await this.nextUser('stored');
+    if (!userId || (targetUserId && !(await this.underDailyLimit(userId)))) return false;
     const docs = await this.claim(userId, 'stored', CLASSIFY_BATCH);
-    if (!docs.length) return true;
+    if (!docs.length) return !targetUserId;
     const categories = await this.categories();
     const ids = new Set(categories.map((c) => c.id));
     const inputs: ClassifyInput[] = docs.map((d, i) => ({
@@ -206,11 +210,11 @@ export class MailPipeline {
   }
 
   /** Extracts one finance message; false when there is nothing to do. */
-  async extractOnce(): Promise<boolean> {
-    const userId = await this.nextUser('classified');
+  async extractOnce(targetUserId?: string): Promise<boolean> {
+    const userId = targetUserId ?? await this.nextUser('classified');
     if (!userId) return false;
     const [doc] = await this.claim(userId, 'classified', 1);
-    if (!doc) return true;
+    if (!doc) return !targetUserId;
     try {
       const { text, attachmentsRead, images, locked } = await this.sourceText(doc);
       const input = { from: doc.from, subject: doc.subject, date: istDate(doc.date), text };

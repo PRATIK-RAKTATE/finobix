@@ -27,6 +27,7 @@ export interface EmailModule {
   accounts: Collection<EmailAccount>;
   /** Mailboxes the finance-only sync skips for now (the full-mailbox store is downloading them). */
   pauseSync(paused: () => Promise<string[]>): void;
+  syncUser(userId: string): Promise<number>;
   startWorkers(): void;
   close(): Promise<void>;
 }
@@ -184,6 +185,7 @@ export async function createEmailModule(options: {
     pauseSync(paused) {
       sync.pauseWhile(paused);
     },
+    syncUser: (userId) => sync.tick(userId),
     startWorkers() {
       if (timer) return;
       const tick = () => void sync.tick().catch((error: unknown) => {

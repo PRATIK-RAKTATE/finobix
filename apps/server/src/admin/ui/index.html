@@ -123,6 +123,7 @@
                 <th scope="col">Retained mail dates</th>
                 <th scope="col" class="number">AI cost (30 days)</th>
                 <th scope="col">Storage</th>
+                <th scope="col">Account</th>
               </tr>
             </thead>
             <tbody id="user-rows"></tbody>
@@ -167,6 +168,32 @@
       </div>
       <p id="mailbox-unassigned-note" hidden>Unassigned records include mail retained after disconnecting a mailbox and older records without a saved mailbox ID.</p>
     </div>
+  </dialog>
+  <dialog id="account-dialog" aria-labelledby="account-title" aria-describedby="account-user">
+    <div class="dialog-heading">
+      <div>
+        <h2 id="account-title">Open account</h2>
+        <p id="account-user"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit">Close</button>
+      </form>
+    </div>
+    <form id="account-confirm">
+      <label for="account-reason">Reason</label>
+      <input id="account-reason" maxlength="300" required autofocus>
+      <label for="account-password">Your admin password</label>
+      <input id="account-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required>
+      <label for="account-code">Authenticator code</label>
+      <input id="account-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      <button type="submit" class="primary">Open read-only dashboard</button>
+    </form>
+    <div id="account-actions" hidden>
+      <button id="account-sync" type="button">Start Gmail sync</button>
+      <button id="account-ai" type="button">Resume mail AI</button>
+    </div>
+    <p id="account-status" role="status"></p>
+    <div id="account-frame"></div>
   </dialog>
 </body>
 </html>

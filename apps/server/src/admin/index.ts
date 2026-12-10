@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import express, { type RequestHandler } from 'express';
+import express from 'express';
 import type { Collection, Db, Document, Filter } from 'mongodb';
 import { z } from 'zod';
-import type { Session, User } from '../auth/index.js';
+import type { AuthModule, Session, User } from '../auth/index.js';
 import type { EmailAccount } from '../email/models.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
@@ -59,7 +60,18 @@ function mailBytes(collection: Collection, filter: Document) {
   ], dbOptions).next();
 }
 
-export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: RequestHandler, syncSources?: SyncSources) {
+type AccountWork = {
+  sync(userId: string): Promise<number>;
+  resumeAi?: (userId: string) => Promise<{ requeued: number; processing: boolean }>;
+};
+
+const workInput = z.object({
+  action: z.enum(['sync', 'resume-ai']),
+  accountToken: z.string().regex(/^fbx_[A-Za-z0-9_-]{43}$/),
+}).strict();
+
+export function createAdminModule(db: Db, blobs: BlobStore, auth: AuthModule, syncSources?: SyncSources, work?: AccountWork) {
+  const { requireAdmin } = auth;
   const users = db.collection<User>('users');
   const sessions = db.collection<Session>('sessions');
   const accounts = db.collection<EmailAccount>('email_accounts');
@@ -124,7 +136,8 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
     ]);
     const page = results.slice(0, limit);
     const nextCursor = results.length > limit ? page.at(-1)!._id : null;
-    if (!page.length) return ok(res, { summary: totals, users: [], nextCursor });
+    const accountAccess = auth.canOpenAccounts(res.locals.user!.id);
+    if (!page.length) return ok(res, { summary: totals, users: [], nextCursor, accountAccess });
 
     const userId = { $in: page.map((user) => user._id) };
     const [signedIn, counts, full, financial, aiCost] = await Promise.all([
@@ -147,6 +160,7 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
     const financialByUser = new Map(financial.map((row) => [row._id, row]));
     ok(res, {
       summary: totals,
+      accountAccess,
       users: page.map((user) => ({
         id: user._id,
         email: user.email,
@@ -244,12 +258,35 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
     ok(res, { objectBytes, mailDatabaseBytes: (full?.bytes ?? 0) + (financial?.bytes ?? 0) });
   });
 
+  const workLimit = rateLimit({ windowMs: 60_000, max: 8, key: (_req, res) => res.locals.user!.id });
+  api.post('/account-access/work', requireAdmin, workLimit, express.json({ limit: '2kb' }), async (req, res) => {
+    const { action, accountToken } = parse(workInput, req.body);
+    const adminUserId = res.locals.user!.id;
+    const userId = await auth.accountAccessTarget(accountToken, adminUserId, res.locals.sessionId!);
+    const user = await users.findOne({ _id: userId, ...availableUsers }, { projection: { _id: 1 } });
+    if (!user) throw new ApiError('RESOURCE_NOT_FOUND');
+    if (!work || (action === 'resume-ai' && !work.resumeAi)) {
+      throw new ApiError('SERVICE_UNAVAILABLE', 'Mail AI processing is disabled on this server.');
+    }
+    await db.collection<{
+      _id: string; adminUserId: string; targetUserId: string; action: typeof action; authorizedAt: Date;
+    }>('admin_account_work_audit').insertOne({
+      _id: randomUUID(), adminUserId, targetUserId: userId, action, authorizedAt: new Date(),
+    });
+    const result = action === 'sync' ? { started: await work.sync(userId) } : await work.resumeAi!(userId);
+    ok(res, result, undefined, 202);
+  });
+
   const ui = express.Router();
   ui.use((_req, res, next) => {
-    res.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    res.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     next();
   });
   ui.get('/', (_req, res) => res.sendFile('index.html', { root: assets }));
+  ui.get('/account-view', (_req, res) => {
+    res.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'");
+    res.sendFile('account-view.html', { root: assets });
+  });
   ui.use('/assets', express.static(assets, { index: false, redirect: false, cacheControl: false }));
   return { api, ui };
 }

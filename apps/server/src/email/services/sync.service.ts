@@ -82,10 +82,10 @@ export class EmailSyncService {
   }
 
   /** Starts a run for every mailbox that isn't already syncing, a few at a time. Doesn't wait for them. */
-  async tick(): Promise<void> {
-    if (this.stopping.signal.aborted) return;
+  async tick(userId?: string): Promise<number> {
+    if (this.stopping.signal.aborted) return 0;
     const free = MAX_PARALLEL_ACCOUNTS - this.runs.size;
-    if (free <= 0) return;
+    if (free <= 0) return 0;
     const now = Date.now();
     const paused = await this.paused().catch((): string[] => []);
     const due = await this.accounts
@@ -93,6 +93,7 @@ export class EmailSyncService {
         {
           status: { $in: ['connected', 'error'] },
           credentials: { $exists: true },
+        ...(userId ? { userId } : {}),
           _id: { $nin: [...this.runs.keys(), ...paused] },
           $or: [{ syncLease: { $exists: false } }, { 'syncLease.until': { $lt: now } }],
         },
@@ -100,9 +101,11 @@ export class EmailSyncService {
       )
       .toArray();
     for (const { _id } of due) void this.syncAccount(_id).catch(() => undefined); // error saved on the account
+    return due.length;
   }
 
   /** Resolves when the run ends; undefined if another server is syncing this mailbox. */
+
   syncAccount(accountId: string): Promise<SyncSummary | undefined> {
     if (this.runs.has(accountId)) return Promise.reject(new Error('Sync already in progress for this mailbox'));
     const run = this.run(accountId).finally(() => this.runs.delete(accountId));

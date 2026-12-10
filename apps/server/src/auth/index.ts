@@ -65,6 +65,7 @@ const loginBody = credentials
 const accountAccessBody = z.object({
   email: credentials.shape.email,
   code: z.string().regex(/^\d{6}$/),
+  password: NewPassword.optional(),
   reason: z.string().trim().min(1).max(300),
 }).strict();
 
@@ -83,6 +84,8 @@ export interface AuthModule {
   requireUser: RequestHandler;
   /** Like `requireUser`, then 403 unless the user's email is in ADMIN_EMAILS. */
   requireAdmin: RequestHandler;
+  canOpenAccounts(adminUserId: string): boolean;
+  accountAccessTarget(token: string, adminUserId: string, adminSessionId: string): Promise<string>;
   /**
    * Registers a module's per-user data for `GET /v1/me/export` and `DELETE /v1/me`.
    * Exports merge in registration order; deletion runs in reverse order.
@@ -219,13 +222,21 @@ export async function createAuthModule(options: {
     if (!accountAccess || actor.userId !== accountAccess.adminUserId) {
       throw new ApiError('ACCESS_DENIED', 'This admin account is not enrolled for account access.');
     }
-    const { email, code, reason } = parse(accountAccessBody, req.body);
+    const { email, code, reason, password } = parse(accountAccessBody, req.body);
     const now = new Date();
     const parent = await sessions.findOne({
       _id: actor.sessionId, userId: actor.userId, delegatedBy: { $exists: false },
-      createdAt: { $gt: new Date(now.getTime() - ADMIN_REAUTH_TTL_MS) }, expiresAt: { $gt: now },
+      expiresAt: { $gt: now },
     });
     if (!parent) throw new ApiError('AUTHENTICATION_REQUIRED', 'Sign in again before starting admin account access.');
+    if (password !== undefined) {
+      const admin = await users.findOne({ _id: actor.userId, deletingAt: { $exists: false } });
+      if (!admin || !(await verifyPassword(password, admin.passwordHash))) {
+        throw new ApiError('INVALID_CREDENTIALS', 'The admin password is incorrect.');
+      }
+    } else if (parent.createdAt.getTime() <= now.getTime() - ADMIN_REAUTH_TTL_MS) {
+      throw new ApiError('AUTHENTICATION_REQUIRED', 'Sign in again before starting admin account access.');
+    }
     const step = verifyAccountAccessCode(accountAccess.totpKey, code, now);
     if (step === undefined) throw new ApiError('ACCESS_DENIED', 'The authenticator code is invalid or has expired.');
     const target = await users.findOne({ email, deletingAt: { $exists: false } }, {
@@ -306,6 +317,18 @@ export async function createAuthModule(options: {
     router,
     requireUser,
     requireAdmin,
+    canOpenAccounts(adminUserId) {
+      return accountAccess?.adminUserId === adminUserId;
+    },
+    async accountAccessTarget(token, adminUserId, adminSessionId) {
+      if (accountAccess?.adminUserId !== adminUserId) throw new ApiError('ACCESS_DENIED');
+      const session = await sessions.findOne({
+        _id: hashToken(token), expiresAt: { $gt: new Date() },
+        'delegatedBy.userId': adminUserId, 'delegatedBy.sessionId': adminSessionId,
+      });
+      if (!session) throw new ApiError('ACCESS_DENIED', 'Open the Finobix account again to run this action.');
+      return session.userId;
+    },
     addUserDataProvider(provider) {
       providers.push(provider);
     },

@@ -37,6 +37,7 @@ export interface MailModule {
   /** For ITR statement matching: the stored mail that is the bill behind a statement row. */
   storedBills: StoredMailBills;
   collections: MailCollections;
+  resumeAi(userId: string): Promise<{ requeued: number; processing: boolean }>;
   startWorkers(): void;
   close(): Promise<void>;
 }
@@ -412,6 +413,7 @@ export async function createMailModule(options: {
   let timer: NodeJS.Timeout | undefined;
   const stopping = new AbortController();
   const loops: Promise<void>[] = [];
+  const manualAi = new Map<string, Promise<void>>();
   const loop = (name: string, once: () => Promise<boolean>) =>
     (async () => {
       while (!stopping.signal.aborted) {
@@ -434,6 +436,32 @@ export async function createMailModule(options: {
     poster,
     storedBills,
     collections: c,
+    async resumeAi(userId) {
+      if (stopping.signal.aborted) throw new ApiError('SERVICE_UNAVAILABLE');
+      const failed: Filter<MailMessage> = {
+        userId, stage: { $in: ['stored', 'classified'] }, attempts: { $gte: MAX_ATTEMPTS },
+        error: { $ne: null }, $or: [{ claimUntil: null }, { claimUntil: { $lte: new Date() } }],
+      };
+      const ids = await c.messages.find(failed, { projection: { _id: 1 }, limit: 100 }).map(doc => doc._id).toArray();
+      const requeued = ids.length ? (await c.messages.updateMany({ ...failed, _id: { $in: ids } }, {
+        $set: { attempts: 0, error: null, claimUntil: null, claimToken: null, updatedAt: new Date() },
+      })).modifiedCount : 0;
+
+      if (!timer && !manualAi.has(userId) && !stopping.signal.aborted) {
+        const run = (async () => {
+          const deadline = Date.now() + 60_000;
+          while (!stopping.signal.aborted && Date.now() < deadline) {
+            const classified = await pipeline.classifyOnce(userId);
+            const extracted = await pipeline.extractOnce(userId);
+            if (!classified && !extracted) break;
+          }
+        })().catch((error: unknown) => {
+          logger.warn({ event: 'mail_admin_ai_failed', userId, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+        }).finally(() => manualAi.delete(userId));
+        manualAi.set(userId, run);
+      }
+      return { requeued, processing: Boolean(timer || manualAi.has(userId)) };
+    },
     startWorkers() {
       if (timer) return;
       const tick = () => void fetch.tick().catch((error: unknown) => {
@@ -457,7 +485,7 @@ export async function createMailModule(options: {
     async close() {
       if (timer) clearInterval(timer);
       stopping.abort();
-      await Promise.all([fetch.stop(), ...loops]);
+      await Promise.all([fetch.stop(), ...loops, ...manualAi.values()]);
     },
   };
 }

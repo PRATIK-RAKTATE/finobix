@@ -31,6 +31,7 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
     ADMIN_EMAILS: `${adminEmail},${targetEmail}`,
     ADMIN_ACCOUNT_ACCESS: `${adminId}:GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`,
     WEB_APP_URL: 'https://dashboard.example.com',
+    MAIL_PIPELINE_ENABLED: 'true',
   };
   const config = loadConfig(env);
   const database = await connectDatabase(config.mongoUri, `finobix_account_access_${process.pid}_${Date.now()}`);
@@ -88,8 +89,8 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
   const parentId = createHash('sha256').update(adminToken).digest('base64url');
   await sessions.updateOne({ _id: parentId }, { $set: { createdAt: new Date(Date.now() - 360_000) } });
   assert.equal((await call(path, 'POST', adminToken, grant)).status, 401);
-  await sessions.updateOne({ _id: parentId }, { $set: { createdAt: new Date() } });
-  const attempts = await Promise.all([call(path, 'POST', adminToken, grant), call(path, 'POST', adminToken, grant)]);
+  const browserGrant = { ...grant, password };
+  const attempts = await Promise.all([call(path, 'POST', adminToken, browserGrant), call(path, 'POST', adminToken, browserGrant)]);
   assert.deepEqual(attempts.map(response => response.status).sort(), [201, 403]);
   const { user, accessToken, expiresAt, webAppUrl } = (await attempts.find(response => response.status === 201)!.json()).data;
   assert.equal(user.id, target.user.id);
@@ -112,6 +113,28 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
   assert.equal(audit[0]!.adminUserId, adminId);
   assert.equal(audit[0]!.targetUserId, target.user.id);
   assert.equal(audit[0]!.reason, grant.reason);
+
+  const overview = await call('/admin/overview', 'GET', adminToken);
+  assert.equal((await overview.json()).data.accountAccess, true);
+  const targetOverview = await call('/admin/overview', 'GET', target.accessToken);
+  assert.equal((await targetOverview.json()).data.accountAccess, false);
+
+  const workPath = path + '/work';
+  const sync = { action: 'sync', accountToken: accessToken };
+  assert.equal((await call(workPath, 'POST', accessToken, sync)).status, 403);
+  assert.equal((await call(workPath, 'POST', target.accessToken, sync)).status, 403);
+  const secondLogin = await call('/auth/login', 'POST', undefined, { email: adminEmail, password });
+  const secondToken = (await secondLogin.json()).data.accessToken;
+  assert.equal((await call(workPath, 'POST', secondToken, sync)).status, 403);
+  const startedSync = await call(workPath, 'POST', adminToken, sync);
+  assert.equal(startedSync.status, 202);
+  assert.deepEqual((await startedSync.json()).data, { started: 0 });
+  const resumedAi = await call(workPath, 'POST', adminToken, { ...sync, action: 'resume-ai' });
+  assert.equal(resumedAi.status, 202);
+  assert.deepEqual((await resumedAi.json()).data, { requeued: 0, processing: true });
+  const workAudit = await database.db.collection('admin_account_work_audit')
+    .find({ adminUserId: adminId, targetUserId: target.user.id }).toArray();
+  assert.deepEqual(workAudit.map(event => event.action).sort(), ['resume-ai', 'sync']);
 
   const delegatedId = createHash('sha256').update(accessToken).digest('base64url');
   await sessions.updateOne({ _id: delegatedId }, { $set: { lastUsedAt: new Date(0) } });

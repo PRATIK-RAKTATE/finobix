@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import express, { type Express, type RequestHandler } from 'express';
+import { createAccountViewRouter } from './admin/account-view.js';
 import { createAdminModule } from './admin/index.js';
 import { createAuthModule } from './auth/index.js';
 import type { Brainer } from './brainer/index.js';
@@ -148,7 +149,7 @@ export async function createApp(options: {
     else if (!config.production) app.use('/internal/brainer', options.brainerConsole);
   }
 
-  const admin = createAdminModule(database.db, options.blobs, auth.requireAdmin, {
+  const admin = createAdminModule(database.db, options.blobs, auth, {
     fetch: mail?.fetch,
     throttle: email.gmail.throttle,
     mailEnabled: config.mail.enabled,
@@ -160,6 +161,9 @@ export async function createApp(options: {
       fetchBackfills: config.mail.fetchBackfills,
       aiGlobalRpm: config.itr.aiRpm,
     },
+  }, {
+    sync: config.mail.enabled && mail ? userId => mail.fetch.tick(userId) : email.syncUser,
+    resumeAi: config.mail.enabled && mail ? userId => mail.resumeAi(userId) : undefined,
   });
   app.use('/admin', admin.ui);
 
@@ -173,6 +177,7 @@ export async function createApp(options: {
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);
   v1.use(finance.router);
   app.use('/v1', v1);
+  if (config.accountAccess) app.use(createAccountViewRouter(config.webAppUrl));
 
   app.use(notFoundHandler());
   app.use(errorHandler());

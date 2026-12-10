@@ -184,3 +184,20 @@ table.compact th:first-child, table.compact td:first-child { padding-left: 8px; 
   .metrics dd { font-size: 1.65rem; }
   .users-heading, .users-footer { padding-inline: 12px; }
 }
+
+#account-dialog {
+  width: min(510px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+#account-dialog::backdrop { background: #142b29a0; }
+#account-dialog.account-open { width: min(1440px, calc(100vw - 2rem)); }
+#account-confirm { display: grid; gap: .5rem; padding: 0 20px 12px; }
+#account-confirm button { justify-self: start; }
+#account-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0 20px; }
+#account-confirm[hidden], #account-actions[hidden] { display: none; }
+#account-status { margin: .6rem 20px; }
+#account-frame iframe { display: block; width: 100%; height: min(72dvh, 880px); border: 0; }
