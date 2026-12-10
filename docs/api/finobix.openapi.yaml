@@ -1179,6 +1179,110 @@ paths:
                 type: string
         default:
           $ref: "#/components/responses/Problem"
+  /statements:
+    get:
+      tags:
+        - Statements
+      operationId: listStatementUploads
+      summary: List the current user's saved PDF statements
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Saved statements, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StatementUpload"
+                  meta:
+                    type: object
+                    required: [pagination]
+                    properties:
+                      pagination:
+                        $ref: "#/components/schemas/Pagination"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags:
+        - Statements
+      operationId: saveStatementUpload
+      summary: Save one PDF statement
+      description: Stores the original PDF. A repeat upload of identical bytes by the same user returns the existing statement.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF, up to 26214400 bytes
+                filename:
+                  type: string
+                  description: Optional display name, including Unicode
+      responses:
+        "200":
+          description: Existing statement
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        "201":
+          description: PDF saved
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/file:
+    get:
+      tags:
+        - Statements
+      operationId: downloadStatementUpload
+      summary: Download the original PDF
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      responses:
+        "200":
+          description: Original statement
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Problem"
+
   /ai/calls:
     get:
       tags:
@@ -2395,6 +2499,28 @@ components:
           type:
             - string
             - "null"
+    StatementUpload:
+      type: object
+      required: [id, filename, sizeBytes, createdAt]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        filename:
+          type: string
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 26214400
+        createdAt:
+          type: string
+          format: date-time
+    StatementUploadResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/StatementUpload"
     SmsBatch:
       type: object
       required:
@@ -3540,6 +3666,7 @@ components:
         - categoryRules
         - aiCalls
         - emailAccounts
+        - statementUploads
       properties:
         user:
           $ref: "#/components/schemas/User"
@@ -3567,6 +3694,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/EmailAccount"
+        statementUploads:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatementUpload"
     MailCounts:
       type: object
       required:

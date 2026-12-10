@@ -13,6 +13,7 @@ import { MailsPage } from './pages/MailsPage';
 import { PrivacyPage, TermsPage } from './pages/legal/LegalPages';
 import { ReviewPage } from './pages/ReviewPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { StatementsPage } from './pages/StatementsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 
 const queryClient = new QueryClient({
@@ -66,6 +67,7 @@ export function App() {
                     <Route path="/review" element={<ReviewPage />} />
                     <Route path="/add" element={<AddPage />} />
                     <Route path="/mails" element={<MailsPage />} />
+                    <Route path="/statements" element={<StatementsPage />} />
                     <Route path="/ai" element={<AiActivityPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
                   </Route>

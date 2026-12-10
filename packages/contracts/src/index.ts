@@ -69,3 +69,5 @@ export const AccountBalance = z.object({
 export type AccountBalance = z.infer<typeof AccountBalance>;
 
 export * from './itr.js';
+
+export * from './statement-upload.js';

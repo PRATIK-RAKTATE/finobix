@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import {
   CheckSquare,
+  FileText,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { to: '/review', label: 'REVIEW', mobileLabel: 'Needs review', icon: CheckSquare, showReviewBadge: true },
   { to: '/add', label: 'ADD', mobileLabel: 'Add entry', icon: PlusCircle },
   { to: '/mails', label: 'MAILS', mobileLabel: 'Mails', icon: Mail },
+  { to: '/statements', label: 'STATEMENTS', mobileLabel: 'Upload statements', icon: FileText },
   { to: '/ai', label: 'AI ACTIVITY', mobileLabel: 'AI activity', icon: Sparkles },
   { to: '/settings', label: 'SETTINGS', mobileLabel: 'Settings', icon: Settings },
 ];
@@ -153,7 +155,7 @@ export function AppLayout() {
                     to={item.to}
                     end={item.end}
                     className={({ isActive }) =>
-                      `inline-flex h-[36px] shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[11px] font-semibold uppercase tracking-[0.04em] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] xl:px-3.5 xl:text-[12px] ${
+                      `inline-flex h-[36px] shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 text-[11px] font-semibold uppercase tracking-[0.04em] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] xl:px-3.5 xl:text-[12px] ${
                         isActive
                           ? 'bg-[#20294C] text-white shadow-control dark:bg-white dark:text-[#20294C]'
                           : 'bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle hover:shadow-control'

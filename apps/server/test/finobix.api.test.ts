@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
+import { MAX_STATEMENT_BYTES } from '@finobix/constants';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { parse as parseYaml } from 'yaml';
 import { createApp, type FinobixApp } from '../src/app.js';
@@ -18,6 +19,7 @@ import { RetentionService } from '../src/finance/retention.service.js';
 import { createBlobStore } from '../src/shared/blob-store.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase, type Database } from '../src/shared/db.js';
+import { buildPdf } from './itr/pdf.js';
 
 /**
  * End-to-end API tests against a real MongoDB.
@@ -144,7 +146,66 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     check('POST', '/category-rules', await call('POST', '/v1/category-rules', {
       token, body: { matchValue: '', categoryId: 'food' },
     }), 422);
+    check('GET', '/statements', await call('GET', '/v1/statements', { token }), 200);
     check('GET', '/me/export', await call('GET', '/v1/me/export', { token }), 200);
+  });
+
+  test('statement PDFs are saved privately, paginated and removed with the account', async () => {
+    const token = await register('statements@example.com');
+    const other = await register('another-statement-owner@example.com');
+    const userId = (await call('GET', '/v1/me', { token })).json.data.id as string;
+    const pdf = buildPdf('BT /F1 10 Tf 10 250 Td (Statement of account) Tj ET', 'test-password');
+    const form = (filename: string, bytes: Uint8Array<ArrayBuffer>) => {
+      const data = new FormData();
+      data.append('filename', filename);
+      data.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
+      return data;
+    };
+    const upload = (filename: string, bytes: Uint8Array<ArrayBuffer>) =>
+      call('POST', '/v1/statements', { token, form: form(filename, bytes) });
+    assert.equal((await call('GET', '/v1/statements')).status, 401);
+    assert.equal((await upload('fake.pdf', new Uint8Array([1, 2, 3]))).status, 415);
+
+    const accepted = await Promise.all([
+      upload('मार्च 2026.pdf', new Uint8Array(pdf)),
+      upload('मार्च 2026.pdf', new Uint8Array(pdf)),
+    ]);
+    assert.deepEqual(accepted.map((r) => r.status).sort(), [200, 201]);
+    const [{ json, headers }] = accepted;
+    const statement = json.data;
+    assert.deepEqual(accepted[1].json.data, statement);
+    assert.equal(statement.filename, 'मार्च 2026.pdf');
+    assert.equal(statement.sizeBytes, pdf.length);
+
+    const maximum = new Uint8Array(MAX_STATEMENT_BYTES);
+    maximum.set(pdf);
+    const atLimit = await upload('at-limit.pdf', maximum);
+    assert.equal(atLimit.status, 201);
+    const oversized = new Uint8Array(MAX_STATEMENT_BYTES + 1);
+    oversized.set(pdf);
+    assert.equal((await upload('too-big.pdf', oversized)).status, 413);
+
+    const page = (await call('GET', '/v1/statements?limit=1', { token })).json;
+    assert.equal(page.data.length, 1);
+    assert.equal(page.meta.pagination.hasMore, true);
+    const next = (await call('GET', `/v1/statements?limit=1&cursor=${page.meta.pagination.nextCursor}`, { token })).json;
+    assert.deepEqual([page.data[0].id, next.data[0].id].sort(), [statement.id, atLimit.json.data.id].sort());
+    assert.equal(next.meta.pagination.hasMore, false);
+    assert.deepEqual((await call('GET', '/v1/statements', { token: other })).json.data, []);
+
+    const file = headers.get('location')!;
+    const downloaded = await fetch(base + file, { headers: { Authorization: `Bearer ${token}` } });
+    assert.match(downloaded.headers.get('content-type') ?? '', /^application\/pdf/);
+    assert.match(downloaded.headers.get('content-disposition') ?? '', /^attachment/);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), pdf);
+    assert.equal((await call('GET', file, { token: other })).status, 404);
+
+    const account = await call('GET', '/v1/me/export', { token });
+    assert.equal(account.json.data.statementUploads.length, 2);
+    assert.equal(await database.db.collection('ai_calls').countDocuments({ userId }), 0);
+    assert.equal((await call('DELETE', '/v1/me', { token, body: { password: 'correct horse battery' } })).status, 204);
+    assert.equal(await database.db.collection('statement_uploads').countDocuments({ userId }), 0);
+    await assert.rejects(access(join(uploadDir, userId, 'statements', `${statement.id}.pdf`)), { code: 'ENOENT' });
   });
 
   test('register, login, me and errors use problem+json', async () => {
@@ -474,7 +535,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const res = await call('GET', '/v1/me/export', { token });
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts']);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads']);
     assert.equal(res.json.data.user.email, 'asha@example.com');
     assert.ok(res.json.data.transactions.length >= 4);
     assert.ok(res.json.data.balances.length >= 2);

@@ -17,6 +17,7 @@ import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
 import type { Database } from './shared/db.js';
 import { cors, errorHandler, notFoundHandler, requestId } from './shared/http.js';
+import { createStatementsModule } from './statements/index.js';
 
 export interface FinobixApp {
   app: Express;
@@ -111,6 +112,8 @@ export async function createApp(options: {
   if (mail) auth.addUserDataProvider(mail.userData);
   if (legacyItr) auth.addUserDataProvider(legacyItr.userData);
   auth.addUserDataProvider(email.userData);
+  const statements = await createStatementsModule(database.db, options.blobs, auth.requireUser);
+  auth.addUserDataProvider(statements.userData);
 
   const app = express();
   app.disable('x-powered-by');
@@ -159,6 +162,7 @@ export async function createApp(options: {
   v1.use(auth.router);
   v1.use('/admin', admin.api);
   v1.use('/email', email.router);
+  v1.use('/statements', statements.router);
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);
   v1.use(finance.router);
   app.use('/v1', v1);
