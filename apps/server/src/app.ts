@@ -64,7 +64,8 @@ export async function createApp(options: {
   await ensureCollections(database.db, ['ai_rate', 'ai_settings', 'ai_settings_history']);
   const auth = await createAuthModule({
     db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails,
-    accountAccess: config.accountAccess, webAppUrl: config.webAppUrl,
+    accountAccess: config.accountAccess, accountAccessPasswordOnly: config.accountAccessPasswordOnly,
+    webAppUrl: config.webAppUrl,
   });
   const rate = new AiRate(database.db.collection('ai_rate'), config.itr.aiRpm);
   let itr: FinobixApp['itr'];

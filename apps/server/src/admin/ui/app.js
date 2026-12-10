@@ -250,9 +250,13 @@ function resetAccountView() {
   accountStatus.textContent = '';
 }
 
-function openAccount(user) {
+function openAccount(user, passwordOnly) {
   resetAccountView();
   targetAccount = user;
+  for (const field of ['account-code', 'account-reason']) {
+    select(field + '-field').hidden = passwordOnly;
+    select(field).disabled = passwordOnly;
+  }
   select('account-user').textContent = user.email;
   accountDialog.showModal();
   if (!('credentialless' in HTMLIFrameElement.prototype)) {
@@ -271,9 +275,11 @@ accountConfirm.addEventListener('submit', async (event) => {
   const user = targetAccount;
   const body = {
     email: user.email,
-    reason: select('account-reason').value,
     password: select('account-password').value,
-    code: select('account-code').value,
+    ...(!select('account-code').disabled ? {
+      reason: select('account-reason').value,
+      code: select('account-code').value,
+    } : {}),
   };
   select('account-password').value = '';
   select('account-code').value = '';
@@ -345,7 +351,7 @@ async function runAccountWork(button, action) {
 accountSync.addEventListener('click', () => runAccountWork(accountSync, 'sync'));
 accountAi.addEventListener('click', () => runAccountWork(accountAi, 'resume-ai'));
 
-function renderUser(user, canOpenAccounts) {
+function renderUser(user, canOpenAccounts, passwordOnly) {
   const row = rows.insertRow();
   const identity = cell(row, '', 'identity');
   const name = document.createElement('strong');
@@ -385,7 +391,7 @@ function renderUser(user, canOpenAccounts) {
     open.type = 'button';
     open.textContent = 'Open account';
     open.setAttribute('aria-label', 'Open account for ' + user.email);
-    open.addEventListener('click', () => openAccount(user));
+    open.addEventListener('click', () => openAccount(user, passwordOnly));
     account.append(open);
   }
   button.addEventListener('click', async () => {
@@ -434,7 +440,7 @@ async function loadPage(trail) {
     select('snapshot').textContent = 'Totals as of ' + timestamp.format(new Date(summary.asOf)) + ' UTC';
     metrics.hidden = false;
     rows.replaceChildren();
-    users.forEach(user => renderUser(user, data.accountAccess));
+    users.forEach(user => renderUser(user, data.accountAccess, Boolean(data.accountAccessPasswordOnly)));
     cursorTrail = trail;
     nextCursor = data.nextCursor;
     pageStatus.textContent = users.length ? 'Page ' + trail.length + ' · ' + users.length + ' users' : 'No users on this page';

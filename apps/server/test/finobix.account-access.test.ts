@@ -30,6 +30,7 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
     MONGODB_URI: uri,
     ADMIN_EMAILS: `${adminEmail},${targetEmail}`,
     ADMIN_ACCOUNT_ACCESS: `${adminId}:GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`,
+    ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY: 'true',
     WEB_APP_URL: 'https://dashboard.example.com',
     MAIL_PIPELINE_ENABLED: 'true',
   };
@@ -84,7 +85,10 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
   assert.equal((await call(path, 'POST', undefined, grant)).status, 401);
   assert.equal((await call(path, 'POST', outsider.accessToken, grant)).status, 403);
   assert.equal((await call(path, 'POST', target.accessToken, grant)).status, 403);
-  assert.equal((await call(path, 'POST', adminToken, { ...grant, code: code.replace(/^./, c => String((Number(c) + 1) % 10)) })).status, 403);
+  const passwordGrant = { email: targetEmail, password };
+  assert.equal((await call(path, 'POST', undefined, passwordGrant)).status, 401);
+  assert.equal((await call(path, 'POST', target.accessToken, passwordGrant)).status, 403);
+  assert.equal((await call(path, 'POST', adminToken, { ...passwordGrant, password: 'wrong admin password' })).status, 401);
 
   const parentId = createHash('sha256').update(adminToken).digest('base64url');
   await sessions.updateOne({ _id: parentId }, { $set: { createdAt: new Date(Date.now() - 360_000) } });
@@ -113,9 +117,21 @@ test('only the enrolled admin can open an audited, expiring, read-only account s
   assert.equal(audit[0]!.adminUserId, adminId);
   assert.equal(audit[0]!.targetUserId, target.user.id);
   assert.equal(audit[0]!.reason, grant.reason);
+  assert.equal(audit[0]!.verification, 'authenticator');
+
+  const passwordSession = await call(path, 'POST', adminToken, passwordGrant);
+  assert.equal(passwordSession.status, 201);
+  const passwordToken = (await passwordSession.json()).data.accessToken;
+  assert.equal((await call('/me', 'GET', passwordToken)).status, 200);
+  assert.equal((await call('/transactions', 'POST', passwordToken, {})).status, 403);
+  const passwordAudit = await database.db.collection('admin_account_access_audit')
+    .findOne({ verification: 'admin-password' });
+  assert.equal(passwordAudit?.targetUserId, target.user.id);
 
   const overview = await call('/admin/overview', 'GET', adminToken);
-  assert.equal((await overview.json()).data.accountAccess, true);
+  const adminOverview = (await overview.json()).data;
+  assert.equal(adminOverview.accountAccess, true);
+  assert.equal(adminOverview.accountAccessPasswordOnly, true);
   const targetOverview = await call('/admin/overview', 'GET', target.accessToken);
   assert.equal((await targetOverview.json()).data.accountAccess, false);
 

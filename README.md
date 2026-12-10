@@ -73,7 +73,7 @@ The JSON endpoints are documented in [the Finobix OpenAPI contract](docs/api/fin
 
 To enroll an existing admin, keep their email in `ADMIN_EMAILS` and get their account ID from the admin overview API. Generate a unique 32-character Base32 secret and save `ADMIN_ACCOUNT_ACCESS` as `<account-id>:<secret>` in the API service's secret store. Add the secret to the admin's authenticator as a time-based entry with six digits and a 30-second period. Set `WEB_APP_URL` to the Finobix dashboard, with its origin in `WEB_APP_ORIGINS`.
 
-Open the API service's `/admin` page in Chrome or Edge. Select **Open account** beside the user, then enter your own admin password, an authenticator code, and a reason. The dashboard opens in an isolated frame. **Start Gmail sync** schedules that user's connected mailboxes when a worker slot is available. **Resume mail AI** requeues up to 100 failed messages and starts an on-demand pass if the scheduled worker isn't running. Both actions are recorded in `admin_account_work_audit`.
+Open the API service's `/admin` page in Chrome or Edge. Select **Open account** beside the user, then confirm with your own admin password. The default also asks for an authenticator code and a reason. Set `ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY=true` to ask only for the password in the admin panel. The dashboard opens in an isolated frame. **Start Gmail sync** schedules that user's connected mailboxes when a worker slot is available. **Resume mail AI** requeues up to 100 failed messages and starts an on-demand pass if the scheduled worker isn't running. Both actions are recorded in `admin_account_work_audit`.
 
 For terminal access, run this from a checkout with dependencies installed and Google Chrome available:
 

@@ -64,10 +64,13 @@ const loginBody = credentials
 
 const accountAccessBody = z.object({
   email: credentials.shape.email,
-  code: z.string().regex(/^\d{6}$/),
+  code: z.string().regex(/^\d{6}$/).optional(),
   password: NewPassword.optional(),
-  reason: z.string().trim().min(1).max(300),
-}).strict();
+  reason: z.string().trim().min(1).max(300).optional(),
+}).strict().refine(value => !value.code || Boolean(value.reason), {
+  path: ['reason'],
+  message: 'Enter a reason when confirming access with an authenticator code.',
+});
 
 const changePasswordBody = z.object({ currentPassword: z.string().min(1).max(128), newPassword: NewPassword }).strict();
 const deleteAccountBody = z.object({ password: z.string().min(1).max(128) }).strict();
@@ -85,6 +88,7 @@ export interface AuthModule {
   /** Like `requireUser`, then 403 unless the user's email is in ADMIN_EMAILS. */
   requireAdmin: RequestHandler;
   canOpenAccounts(adminUserId: string): boolean;
+  accountAccessPasswordOnly: boolean;
   accountAccessTarget(token: string, adminUserId: string, adminSessionId: string): Promise<string>;
   /**
    * Registers a module's per-user data for `GET /v1/me/export` and `DELETE /v1/me`.
@@ -98,10 +102,11 @@ export async function createAuthModule(options: {
   sessionTtlMs: number;
   adminEmails?: string[];
   accountAccess?: AccountAccessConfig;
+  accountAccessPasswordOnly?: boolean;
   webAppUrl?: string;
 }): Promise<AuthModule> {
   const adminEmails = options.adminEmails ?? [];
-  const { accountAccess } = options;
+  const { accountAccess, accountAccessPasswordOnly = false } = options;
   const users: Collection<User> = options.db.collection('users');
   const sessions: Collection<Session> = options.db.collection('sessions');
   const accessAudit = options.db.collection<{
@@ -110,6 +115,7 @@ export async function createAuthModule(options: {
     targetUserId: string;
     reason: string;
     authorizedAt: Date;
+    verification: 'admin-password' | 'authenticator';
   }>('admin_account_access_audit');
   await Promise.all([
     users.createIndex({ email: 1 }, { unique: true }),
@@ -223,6 +229,9 @@ export async function createAuthModule(options: {
       throw new ApiError('ACCESS_DENIED', 'This admin account is not enrolled for account access.');
     }
     const { email, code, reason, password } = parse(accountAccessBody, req.body);
+    if (!code && (!accountAccessPasswordOnly || !password)) {
+      throw new ApiError('ACCESS_DENIED', 'Confirm this account access with the configured admin credentials.');
+    }
     const now = new Date();
     const parent = await sessions.findOne({
       _id: actor.sessionId, userId: actor.userId, delegatedBy: { $exists: false },
@@ -237,20 +246,25 @@ export async function createAuthModule(options: {
     } else if (parent.createdAt.getTime() <= now.getTime() - ADMIN_REAUTH_TTL_MS) {
       throw new ApiError('AUTHENTICATION_REQUIRED', 'Sign in again before starting admin account access.');
     }
-    const step = verifyAccountAccessCode(accountAccess.totpKey, code, now);
-    if (step === undefined) throw new ApiError('ACCESS_DENIED', 'The authenticator code is invalid or has expired.');
+    const step = code ? verifyAccountAccessCode(accountAccess.totpKey, code, now) : undefined;
+    if (code && step === undefined) throw new ApiError('ACCESS_DENIED', 'The authenticator code is invalid or has expired.');
     const target = await users.findOne({ email, deletingAt: { $exists: false } }, {
       projection: { _id: 1, email: 1, name: 1, createdAt: 1 },
     });
     if (!target) throw new ApiError('RESOURCE_NOT_FOUND', 'Finobix user not found.');
 
     try {
-      // The audit record also claims this authenticator step across all API instances.
+      // A code's audit ID also claims its time step across all API instances.
       await accessAudit.insertOne({
-        _id: `${actor.userId}:${step}`, adminUserId: actor.userId, targetUserId: target._id, reason, authorizedAt: now,
+        _id: step === undefined ? randomUUID() : `${actor.userId}:${step}`,
+        adminUserId: actor.userId,
+        targetUserId: target._id,
+        reason: reason ?? 'Admin panel account access',
+        authorizedAt: now,
+        verification: code ? 'authenticator' : 'admin-password',
       });
     } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
+      if (step !== undefined && (error as { code?: number }).code === 11000) {
         throw new ApiError('ACCESS_DENIED', 'That authenticator code was already used.');
       }
       throw error;
@@ -317,6 +331,7 @@ export async function createAuthModule(options: {
     router,
     requireUser,
     requireAdmin,
+    accountAccessPasswordOnly,
     canOpenAccounts(adminUserId) {
       return accountAccess?.adminUserId === adminUserId;
     },

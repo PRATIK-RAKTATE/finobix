@@ -180,12 +180,16 @@
       </form>
     </div>
     <form id="account-confirm">
-      <label for="account-reason">Reason</label>
-      <input id="account-reason" maxlength="300" required autofocus>
+      <div id="account-reason-field" class="form-field">
+        <label for="account-reason">Reason</label>
+        <input id="account-reason" maxlength="300" required>
+      </div>
       <label for="account-password">Your admin password</label>
-      <input id="account-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required>
-      <label for="account-code">Authenticator code</label>
-      <input id="account-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      <input id="account-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required autofocus>
+      <div id="account-code-field" class="form-field">
+        <label for="account-code">Authenticator code</label>
+        <input id="account-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      </div>
       <button type="submit" class="primary">Open read-only dashboard</button>
     </form>
     <div id="account-actions" hidden>

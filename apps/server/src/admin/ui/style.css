@@ -196,6 +196,8 @@ table.compact th:first-child, table.compact td:first-child { padding-left: 8px; 
 #account-dialog::backdrop { background: #142b29a0; }
 #account-dialog.account-open { width: min(1440px, calc(100vw - 2rem)); }
 #account-confirm { display: grid; gap: .5rem; padding: 0 20px 12px; }
+#account-confirm .form-field { display: contents; }
+#account-confirm .form-field[hidden] { display: none; }
 #account-confirm button { justify-self: start; }
 #account-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0 20px; }
 #account-confirm[hidden], #account-actions[hidden] { display: none; }

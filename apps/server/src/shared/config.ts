@@ -28,6 +28,7 @@ const schema = z.object({
   /** Comma-separated emails of Finobix admins (can edit AI prompts and categories). */
   ADMIN_EMAILS: optional,
   ADMIN_ACCOUNT_ACCESS: optional,
+  ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY: optional,
   /** Local folder for uploads when R2 is not configured (development only). */
   LOCAL_STORAGE_DIR: optional,
   SESSION_TTL_DAYS: optional,
@@ -93,6 +94,7 @@ export interface Config {
   /** Lower-cased emails of Finobix admins. */
   adminEmails: string[];
   accountAccess?: AccountAccessConfig;
+  accountAccessPasswordOnly: boolean;
   localStorageDir: string;
   sessionTtlMs: number;
   workersEnabled: boolean;
@@ -147,6 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminPassword: e.ADMIN_PASSWORD,
     adminEmails: (e.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     accountAccess: loadAccountAccess(e.ADMIN_ACCOUNT_ACCESS),
+    accountAccessPasswordOnly: e.ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY === 'true',
     localStorageDir: e.LOCAL_STORAGE_DIR ?? '.data/uploads',
     sessionTtlMs: Number(e.SESSION_TTL_DAYS ?? 90) * 86_400_000,
     workersEnabled: e.WORKERS_ENABLED !== 'false',

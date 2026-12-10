@@ -137,7 +137,8 @@ export function createAdminModule(db: Db, blobs: BlobStore, auth: AuthModule, sy
     const page = results.slice(0, limit);
     const nextCursor = results.length > limit ? page.at(-1)!._id : null;
     const accountAccess = auth.canOpenAccounts(res.locals.user!.id);
-    if (!page.length) return ok(res, { summary: totals, users: [], nextCursor, accountAccess });
+    const accountAccessPasswordOnly = accountAccess && auth.accountAccessPasswordOnly;
+    if (!page.length) return ok(res, { summary: totals, users: [], nextCursor, accountAccess, accountAccessPasswordOnly });
 
     const userId = { $in: page.map((user) => user._id) };
     const [signedIn, counts, full, financial, aiCost] = await Promise.all([
@@ -161,6 +162,7 @@ export function createAdminModule(db: Db, blobs: BlobStore, auth: AuthModule, sy
     ok(res, {
       summary: totals,
       accountAccess,
+      accountAccessPasswordOnly,
       users: page.map((user) => ({
         id: user._id,
         email: user.email,

@@ -1340,7 +1340,7 @@ paths:
       tags: [Admin]
       operationId: openAdminAccountAccess
       summary: Start a read-only session for a Finobix account
-      description: Requires the enrolled ADMIN_EMAILS account, either a sign-in no older than five minutes or the current admin password, and a fresh authenticator code. The session expires within 15 minutes or when the admin signs out. The grant is audited.
+      description: Requires the enrolled ADMIN_EMAILS account. By default, provide an authenticator code and either a sign-in no older than five minutes or the current admin password. If ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY is enabled, the current admin password is sufficient. The session expires within 15 minutes or when the admin signs out. The grant is audited.
       requestBody:
         required: true
         content:
@@ -1348,7 +1348,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [email, code, reason]
+              required: [email]
+              anyOf:
+                - required: [code, reason]
+                - required: [password]
+                  not:
+                    required: [code]
               properties:
                 email: { type: string, format: email, maxLength: 254 }
                 code: { type: string, pattern: '^[0-9]{6}$' }
@@ -1446,7 +1451,7 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [summary, users, nextCursor, accountAccess]
+                    required: [summary, users, nextCursor, accountAccess, accountAccessPasswordOnly]
                     properties:
                       summary:
                         allOf:
@@ -1474,6 +1479,7 @@ paths:
                                 signedIn: { type: boolean }
                       nextCursor: { type: [string, "null"] }
                       accountAccess: { type: boolean }
+                      accountAccessPasswordOnly: { type: boolean }
         "401":
           $ref: "#/components/responses/Problem"
         "403":
