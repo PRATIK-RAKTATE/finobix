@@ -587,6 +587,18 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal(await pipeline.classifyOnce(), false);
     assert.equal(ai.classifyCalls.length, 0);
   });
+
+  test('a daily AI limit of 0 means no limit', async () => {
+    const acc = await account('unlimited');
+    const gmail = new FakeGmail([{ id: 'y1', date: Date.now() - DAY }, { id: 'y2', date: Date.now() - DAY }]);
+    await new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail)).syncAccount(acc._id);
+    await c.messages.updateOne({ userId: 'unlimited', gmailId: 'y1' }, { $set: { stage: 'done', classifiedAt: new Date() } });
+    await c.messages.updateMany({ userId: { $ne: 'unlimited' }, stage: 'stored' }, { $set: { stage: 'done' } });
+    const ai = new FakeAi();
+    const pipeline = new MailPipeline(c, new MailStore(c, blobs, gmail), ai, async () => [{ id: 'uncategorized', label: 'Other' }], 0);
+    assert.equal(await pipeline.classifyOnce(), true);
+    assert.equal(ai.classifyCalls.length, 1);
+  });
 });
 
 describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, () => {

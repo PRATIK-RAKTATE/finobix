@@ -17,7 +17,7 @@ Status **internal prototype**. The Stage 1 SOW change request is awaiting approv
 
 ## Prototype setup
 
-Set `ITR_ENABLED=true` on an internal server. Use `ITR_AI_MONTHLY_USD` to set the per-user monthly ceiling and `AI_GLOBAL_RPM` to set the shared rate. Reserve sizes for low, medium and high calls are $0.01, $0.05 and $0.25 respectively, with reported or estimated cost used on settlement when available.
+Set `ITR_ENABLED=true` on an internal server. Use `ITR_AI_MONTHLY_USD` to set the per-user monthly ceiling (default `0` = no limit since 10 Dec 2026: production has one user and the provider keys carry their own caps; spend is still counted per user on the admin AI cost page) and `AI_GLOBAL_RPM` to set the shared rate. Reserve sizes for low, medium and high calls are $0.01, $0.05 and $0.25 respectively, with reported or estimated cost used on settlement when available.
 
 Use the existing Brainer configuration to set a global monthly budget and disable request, response, media and tool payload capture for the prototype. Brainer's captured payloads live outside the user-scoped ITR collections. The route seeder checks that payload capture is disabled before writing its routes.
 

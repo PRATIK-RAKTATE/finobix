@@ -82,6 +82,7 @@ export class ItrAiService {
     private readonly budgets: Collection<Budget>,
     private readonly record: AiCallRecorder,
     private readonly rate: AiRate,
+    /** Per-user monthly ceiling in micro-USD; 0 = no limit (spend is still counted). */
     private readonly monthlyMicros: number,
   ) {}
 
@@ -122,7 +123,8 @@ export class ItrAiService {
       const budget = { userId: context.userId, month };
       await this.budgets.updateOne(budget, { $setOnInsert: { _id: `${context.userId}:${month}`, ...budget, reservedMicros: 0 } }, { upsert: true })
         .catch((error) => { if (error?.code !== 11000) throw error; });
-      if (!(await this.budgets.updateOne({ ...budget, reservedMicros: { $lte: this.monthlyMicros - reserve } }, { $inc: { reservedMicros: reserve } })).matchedCount) {
+      const ceiling = this.monthlyMicros > 0 ? { reservedMicros: { $lte: this.monthlyMicros - reserve } } : {};
+      if (!(await this.budgets.updateOne({ ...budget, ...ceiling }, { $inc: { reservedMicros: reserve } })).matchedCount) {
         throw new BrainerError('BUDGET');
       }
       reservation = budget;

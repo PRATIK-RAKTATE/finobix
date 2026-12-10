@@ -419,7 +419,7 @@ function renderSyncMailbox(box) {
     ['Last copy saved', ago(c.lastSavedAt)],
     ['New mail checked', ago(d?.newMailCheckedAt)],
     ['AI waiting', number.format(ai.waiting) + (ai.waitingLowPriority ? ' (' + number.format(ai.waitingLowPriority) + ' low priority)' : '')],
-    ['AI today (user)', number.format(ai.userClassifiedLast24h) + ' of ' + number.format(ai.dailyLimit) + (ai.dailyLimitReached ? ' — limit reached' : '')],
+    ['AI today (user)', number.format(ai.userClassifiedLast24h) + (ai.dailyLimit ? ' of ' + number.format(ai.dailyLimit) + (ai.dailyLimitReached ? ' — limit reached' : '') : ' (no limit)')],
     ['Finance-only sync', f.pausedForFullDownload ? 'Paused while the full download runs' : (f.status + (f.readThrough ? ', read through ' + date.format(new Date(f.readThrough)) : ''))],
   ]));
 

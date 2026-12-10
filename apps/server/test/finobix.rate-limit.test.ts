@@ -125,4 +125,13 @@ describe('Upload rate limits', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
   test('invalid limits are rejected at startup', () => {
     assert.throws(() => loadConfig({ MONGODB_URI: 'mongodb://x', RATE_LIMIT_MANUAL_PER_MIN: '0' }), /RATE_LIMIT_MANUAL_PER_MIN/);
   });
+
+  test('per-user AI quotas default to no limit (0) and reject negatives', () => {
+    const base = { MONGODB_URI: 'mongodb://x' };
+    assert.equal(loadConfig(base).itr.monthlyMicros, 0);
+    assert.equal(loadConfig(base).mail.dailyLimit, 0);
+    assert.equal(loadConfig({ ...base, ITR_AI_MONTHLY_USD: '5', MAIL_AI_DAILY_LIMIT: '3000' }).itr.monthlyMicros, 5_000_000);
+    assert.throws(() => loadConfig({ ...base, ITR_AI_MONTHLY_USD: '-1' }), /ITR_AI_MONTHLY_USD/);
+    assert.throws(() => loadConfig({ ...base, MAIL_AI_DAILY_LIMIT: '-1' }), /MAIL_AI_DAILY_LIMIT/);
+  });
 });

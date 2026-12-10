@@ -90,6 +90,7 @@ export class MailPipeline {
     private readonly store: MailStore,
     private readonly ai: MailAi,
     private readonly categories: () => Promise<{ id: string; label: string }[]>,
+    /** Emails AI-summarized per user per 24 h; 0 = no limit. */
     private readonly dailyLimit: number,
     /** Saved PDF passwords of the user (ITR Help settings), tried on locked attachments. */
     private readonly passwords: (userId: string) => Promise<string[]> = async () => [],
@@ -107,8 +108,8 @@ export class MailPipeline {
     for (let k = 0; k < users.length; k++) {
       const userId = users[(this.turn + k) % users.length];
       const since = new Date(Date.now() - 86_400_000);
-      const used = await this.c.messages.countDocuments({ userId, classifiedAt: { $gte: since } }, { limit: this.dailyLimit });
-      if (stage === 'classified' || used < this.dailyLimit) {
+      if (stage === 'classified' || !this.dailyLimit
+        || await this.c.messages.countDocuments({ userId, classifiedAt: { $gte: since } }, { limit: this.dailyLimit }) < this.dailyLimit) {
         this.turn = (this.turn + k + 1) % Math.max(1, users.length);
         return userId;
       }

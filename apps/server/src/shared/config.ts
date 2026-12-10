@@ -63,6 +63,14 @@ export interface RateLimits {
 
 export const DEFAULT_RATE_LIMITS: RateLimits = { smsBatchPerMin: 60, capturesPerMin: 30, manualPerMin: 120 };
 
+/** A whole number of 0 or more; used where 0 means "no limit". */
+function wholeNumber(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${name} must be 0 (no limit) or a positive integer`);
+  return n;
+}
+
 function positiveInt(value: string | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   const n = Number(value);
@@ -87,7 +95,9 @@ export interface Config {
   workersEnabled: boolean;
   rawMessageRetentionDays?: number;
   rateLimits: RateLimits;
+  /** monthlyMicros: per-user monthly ITR AI spend in micro-USD; 0 = no limit. */
   itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
+  /** dailyLimit: emails AI-summarized per user per 24 h; 0 = no limit. */
   mail: { enabled: boolean; dailyLimit: number; aiWorkers: number; fetchConcurrency: number; fetchBackfills: number };
 }
 
@@ -100,9 +110,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
   if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
 
-  const itrUsd = Number(e.ITR_AI_MONTHLY_USD ?? 5);
-  if (!Number.isFinite(itrUsd) || itrUsd <= 0 || !Number.isSafeInteger(Math.round(itrUsd * 1_000_000))) {
-    throw new Error('ITR_AI_MONTHLY_USD must be a positive USD amount');
+  // Per-user AI quotas default to no limit (0): the provider keys carry their own caps.
+  // Usage is still counted per user in ai_calls and shown on the admin AI cost page.
+  const itrUsd = Number(e.ITR_AI_MONTHLY_USD ?? 0);
+  if (!Number.isFinite(itrUsd) || itrUsd < 0 || !Number.isSafeInteger(Math.round(itrUsd * 1_000_000))) {
+    throw new Error('ITR_AI_MONTHLY_USD must be 0 (no limit) or a positive USD amount');
   }
   const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 60, 'AI_GLOBAL_RPM');
   if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
@@ -117,7 +129,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
     mail: {
       enabled: e.MAIL_PIPELINE_ENABLED === 'true',
-      dailyLimit: positiveInt(e.MAIL_AI_DAILY_LIMIT, 3000, 'MAIL_AI_DAILY_LIMIT'),
+      dailyLimit: wholeNumber(e.MAIL_AI_DAILY_LIMIT, 0, 'MAIL_AI_DAILY_LIMIT'),
       aiWorkers: Math.min(16, positiveInt(e.MAIL_AI_WORKERS, 4, 'MAIL_AI_WORKERS')),
       fetchConcurrency: Math.min(50, positiveInt(e.MAIL_FETCH_CONCURRENCY, 16, 'MAIL_FETCH_CONCURRENCY')),
       fetchBackfills: Math.min(32, positiveInt(e.MAIL_FETCH_BACKFILLS, 4, 'MAIL_FETCH_BACKFILLS')),
