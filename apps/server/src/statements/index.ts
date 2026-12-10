@@ -119,6 +119,10 @@ const searchQuery = z.object({
 const attachBody = z.object({ mailId: z.string().min(1).max(100), attachmentId: z.string().max(100).nullable().optional() }).strict();
 const decideBody = z.object({ decision: z.enum(['confirm', 'reject', 'undo']) }).strict();
 
+/** A bills report prepared for the user (zip: statements, bill files, CSVs); the bytes are in object storage. */
+export type StatementReport = { _id: string; userId: string; storageKey: string; filename: string; sizeBytes: number; createdAt: Date };
+export const REPORT_STORAGE_KEY = 'statements/report/bills-report.zip';
+
 const IDLE_MS = 5_000;
 const WORKERS = 2;
 const RESTARTABLE: Extraction['status'][] = ['verified', 'needs_review', 'failed', 'needs_password'];
@@ -139,6 +143,7 @@ export async function createStatementsModule(options: {
   const matcher = new BillMatcher(db, c, options.billVerifier);
   const documents = c.documents;
   const users = db.collection<User>('users');
+  const reports = db.collection<StatementReport>('statement_reports');
   await documents.createIndex({ userId: 1, saved: 1, createdAt: -1, _id: -1 });
 
   /** Passwords the user typed for their statements, decrypted. */
@@ -219,6 +224,19 @@ export async function createStatementsModule(options: {
 
     res.location(`/v1/statements/${id}/file`);
     ok(res, toApi(doc), undefined, created ? 201 : 200);
+  });
+
+  // The prepared bills report: one per user, offered as "Download all" on the statements page.
+  router.get('/report', async (_req, res) => {
+    const report = await reports.findOne({ userId: res.locals.user!.id });
+    ok(res, report ? { filename: report.filename, sizeBytes: report.sizeBytes, createdAt: report.createdAt.toISOString() } : null);
+  });
+
+  router.get('/report/file', async (_req, res) => {
+    const userId = res.locals.user!.id;
+    const report = await reports.findOne({ userId });
+    if (!report) throw new ApiError('RESOURCE_NOT_FOUND', 'No report is ready yet.');
+    res.attachment(report.filename).type('application/zip').send(await blobs.get(userId, report.storageKey));
   });
 
   router.get('/:id/file', async (req, res) => {
@@ -394,7 +412,8 @@ export async function createStatementsModule(options: {
       for await (const doc of documents.find({ userId })) {
         await blobs.delete(userId, storageKey(doc._id));
       }
-      await Promise.all([c.rows.deleteMany({ userId }), c.chunks.deleteMany({ userId }), c.bills.deleteMany({ userId })]);
+      for await (const report of reports.find({ userId })) await blobs.delete(userId, report.storageKey);
+      await Promise.all([c.rows.deleteMany({ userId }), c.chunks.deleteMany({ userId }), c.bills.deleteMany({ userId }), reports.deleteMany({ userId })]);
       await documents.deleteMany({ userId });
     },
   };
@@ -414,8 +433,8 @@ export async function createStatementsModule(options: {
           while (!stopping.signal.aborted) {
             let worked = false;
             try {
-              // Reading first; matching bills when no statement is waiting to be read.
-              worked = await extractor.runOnce() || await matcher.runOnce();
+              // Reading only: automatic bill matching is paused (bills come as a prepared report for now).
+              worked = await extractor.runOnce();
             } catch (error) {
               logger.warn({ event: 'statement_loop_failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
             }

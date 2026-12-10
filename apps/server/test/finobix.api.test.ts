@@ -59,6 +59,7 @@ class FakeExtractor implements Extractor {
 describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API tests' }, () => {
   let database: Database;
   let finobix: FinobixApp;
+  let blobs: ReturnType<typeof createBlobStore>;
   let base: string;
   let close: () => Promise<void>;
   const extractor = new FakeExtractor();
@@ -80,12 +81,13 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     const config = loadConfig(env);
     database = await connectDatabase(config.mongoUri, config.mongoDatabase);
     const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
+    blobs = createBlobStore(env, { production: false, localDir: uploadDir });
     finobix = await createApp({
       config,
       env,
       database,
       brainer,
-      blobs: createBlobStore(env, { production: false, localDir: uploadDir }),
+      blobs,
       extractor,
       billVerifier: null,
     });
@@ -218,6 +220,26 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(again.find((b: { mailId: string }) => b.mailId === 'mail-1').status, 'rejected');
     assert.equal((await call('GET', `/v1/statements/${sid}/rows`, { token })).json.data[0].bill.state, 'found');
     assert.equal((await call('POST', `/v1/statements/${sid}/match`, { token })).status, 202);
+  });
+
+  test('the prepared bills report downloads only for its owner', async () => {
+    const token = await register('report@example.com');
+    const other = await register('report-other@example.com');
+    const userId = (await call('GET', '/v1/me', { token })).json.data.id as string;
+    assert.equal((await call('GET', '/v1/statements/report', { token })).json.data, null);
+    assert.equal((await call('GET', '/v1/statements/report/file', { token })).status, 404);
+    const zip = Buffer.from('PK\u0003\u0004 test zip');
+    await blobs.put(userId, 'statements/report/bills-report.zip', zip, 'application/zip');
+    await database.db.collection('statement_reports').insertOne({ _id: userId, userId, storageKey: 'statements/report/bills-report.zip', filename: 'statements.zip', sizeBytes: zip.length, createdAt: new Date() } as never);
+    const meta = await call('GET', '/v1/statements/report', { token });
+    assert.equal(meta.json.data.filename, 'statements.zip');
+    assert.equal(meta.json.data.sizeBytes, zip.length);
+    const file = await fetch(`${base}/v1/statements/report/file`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(file.status, 200);
+    assert.match(file.headers.get('content-disposition') ?? '', /statements\.zip/);
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), zip);
+    assert.equal((await call('GET', '/v1/statements/report', { token: other })).json.data, null);
+    assert.equal((await call('GET', '/v1/statements/report/file', { token: other })).status, 404);
   });
 
   test('statement PDFs are saved privately, paginated and removed with the account', async () => {

@@ -1,10 +1,9 @@
 import { useRef, useState } from 'react';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { ChevronRight, Download, FileText, Upload } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Download, FileText, Upload } from 'lucide-react';
 import { MAX_STATEMENT_BYTES } from '@finobix/constants';
 import type { StatementUpload } from '@finobix/contracts';
-import { StatementStatus, statementSummary } from '../components/statements/StatementStatus';
 import { useToast } from '../components/Toast';
 import {
   EmptyState, ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton,
@@ -13,7 +12,7 @@ import { getToken, request, requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatIstDateTime } from '../lib/date';
 import { formatBytes } from '../lib/mail';
-import { isInProgress } from '../lib/statements';
+import { statementsApi } from '../lib/statements';
 
 export function StatementsPage() {
   const { user } = useAuth();
@@ -33,10 +32,27 @@ export function StatementsPage() {
       `/v1/statements${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ''}`, { signal },
     ),
     getNextPageParam: (last) => last.meta?.pagination?.nextCursor || undefined,
-    // Keep the reading progress live while any statement is still being read.
-    refetchInterval: (query) => (query.state.data?.pages.some((page) => page.data.some((s) => isInProgress(s.extraction.status))) ? 5_000 : false),
   });
   const statements = list.data?.pages.flatMap((page) => page.data) ?? [];
+  const report = useQuery({ queryKey: ['statement-report', user?.id], queryFn: () => statementsApi.report() });
+  const [downloadingAll, setDownloadingAll] = useState(false);
+
+  async function downloadAll() {
+    setDownloadingAll(true);
+    try {
+      const { blob } = await requestBlob('/v1/statements/report/file');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = report.data?.filename ?? 'statements.zip';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      toast({ title: 'Download failed', description: error instanceof Error ? error.message : undefined, variant: 'error' });
+    } finally {
+      setDownloadingAll(false);
+    }
+  }
 
   async function uploadFiles(files: File[]) {
     if (!files.length || uploading.current) return;
@@ -148,6 +164,21 @@ export function StatementsPage() {
         </div>
       ) : null}
 
+      {report.data ? (
+        <section aria-labelledby="report-title" className="finobix-card flex flex-wrap items-center gap-4 p-5">
+          <CheckCircle2 aria-hidden="true" className="h-6 w-6 shrink-0 text-[var(--color-positive-text)]" />
+          <div className="min-w-0 flex-1">
+            <h2 id="report-title" className="text-base font-semibold">Your statements are processed</h2>
+            <p className="mt-1 text-sm text-[var(--color-ink-secondary)]">
+              One folder per statement with its transactions, the bills found in your mail and a CSV of every match · {formatBytes(report.data.sizeBytes)}
+            </p>
+          </div>
+          <button type="button" className={FINOBIX_PRIMARY_BTN_CLASS} disabled={downloadingAll} onClick={() => void downloadAll()}>
+            <Download className="h-4 w-4" aria-hidden="true" /> {downloadingAll ? 'Downloading…' : 'Download all'}
+          </button>
+        </section>
+      ) : null}
+
       <section aria-labelledby="saved-statements-title" className="space-y-3">
         <h2 id="saved-statements-title" className="text-lg font-semibold">Saved statements</h2>
         {list.isPending ? (
@@ -160,13 +191,7 @@ export function StatementsPage() {
               <li key={statement.id} className="flex items-center gap-3 p-4">
                 <FileText aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--color-ink-secondary)]" />
                 <Link to={`/statements/${statement.id}`} className="group min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="break-words text-sm font-semibold group-hover:underline">{statement.filename}</p>
-                    <StatementStatus extraction={statement.extraction} />
-                  </div>
-                  {statementSummary(statement.extraction) ? (
-                    <p className="mt-1 text-xs text-[var(--color-ink-primary)]">{statementSummary(statement.extraction)}</p>
-                  ) : null}
+                  <p className="break-words text-sm font-semibold group-hover:underline">{statement.filename}</p>
                   <p className="mt-1 text-xs text-[var(--color-ink-secondary)]">
                     {formatBytes(statement.sizeBytes)} · uploaded {formatIstDateTime(statement.createdAt)}
                   </p>

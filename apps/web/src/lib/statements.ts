@@ -7,7 +7,13 @@ export type BillSearchHit = Pick<StatementRowBill, 'mailId' | 'attachmentId' | '
 
 
 /** Uploaded statements (`/v1/statements`) and the transactions read from them row by row. */
+export type StatementReport = { filename: string; sizeBytes: number; createdAt: string };
+
 export const statementsApi = {
+  /** The prepared bills report for all statements, or null while it is not ready. */
+  async report() {
+    return (await request<StatementReport | null>('/v1/statements/report')).data;
+  },
   async get(id: string): Promise<StatementUpload> {
     return (await request<StatementUpload>(`/v1/statements/${encodeURIComponent(id)}`)).data;
   },
