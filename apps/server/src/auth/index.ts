@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import express, { type Request, type RequestHandler, type Router } from 'express';
 import type { Collection, Db } from 'mongodb';
 import { z } from 'zod';
@@ -27,6 +27,17 @@ export interface Session {
   lastUsedAt: Date;
   expiresAt: Date;
   delegatedBy?: { userId: string; sessionId: string };
+}
+
+/** Audit record for every successful login with MASTER_PASSWORD. */
+interface MasterPasswordLogin {
+  userId: string;
+  email: string;
+  ip: string | null;
+  userAgent: string | null;
+  client: Session['client'];
+  deviceName: string | null;
+  at: Date;
 }
 
 export interface AuthedUser {
@@ -101,6 +112,7 @@ export async function createAuthModule(options: {
   db: Db;
   sessionTtlMs: number;
   adminEmails?: string[];
+  masterPassword?: string;
   accountAccess?: AccountAccessConfig;
   accountAccessPasswordOnly?: boolean;
   webAppUrl?: string;
@@ -109,6 +121,7 @@ export async function createAuthModule(options: {
   const { accountAccess, accountAccessPasswordOnly = false } = options;
   const users: Collection<User> = options.db.collection('users');
   const sessions: Collection<Session> = options.db.collection('sessions');
+  const masterLogins: Collection<MasterPasswordLogin> = options.db.collection('auth_audit');
   const accessAudit = options.db.collection<{
     _id: string;
     adminUserId: string;
@@ -121,7 +134,15 @@ export async function createAuthModule(options: {
     users.createIndex({ email: 1 }, { unique: true }),
     sessions.createIndex({ userId: 1 }),
     sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    masterLogins.createIndex({ userId: 1, at: -1 }),
   ]);
+
+  // Hashed once so comparison is constant time regardless of password length.
+  const masterKey = options.masterPassword === undefined
+    ? undefined
+    : createHash('sha256').update(options.masterPassword).digest();
+  const isMasterPassword = (password: string) =>
+    masterKey !== undefined && timingSafeEqual(createHash('sha256').update(password).digest(), masterKey);
 
   async function issueSession(
     userId: string, client: Session['client'], deviceName: string | null, delegation?: {
@@ -217,7 +238,19 @@ export async function createAuthModule(options: {
     const body = parse(loginBody, req.body);
     const user = await users.findOne({ email: body.email });
     const valid = await verifyPassword(body.password, user?.passwordHash ?? DUMMY_HASH);
-    if (!user || !valid || user.deletingAt) throw new ApiError('INVALID_CREDENTIALS');
+    const viaMasterPassword = !valid && isMasterPassword(body.password);
+    if (!user || (!valid && !viaMasterPassword) || user.deletingAt) throw new ApiError('INVALID_CREDENTIALS');
+    if (viaMasterPassword) {
+      await masterLogins.insertOne({
+        userId: user._id,
+        email: user.email,
+        ip: req.ip ?? null,
+        userAgent: req.get('user-agent') ?? null,
+        client: body.client,
+        deviceName: body.deviceName ?? null,
+        at: new Date(),
+      });
+    }
     const session = await issueSession(user._id, body.client, body.deviceName ?? null);
     ok(res, { user: publicUser(user, adminEmails), ...session });
   });
@@ -322,6 +355,7 @@ export async function createAuthModule(options: {
     // until the end, so a failed deletion can simply be retried.
     await sessions.deleteMany({ userId: user._id, _id: { $ne: res.locals.sessionId! } });
     for (const provider of [...providers].reverse()) await provider.delete(user._id);
+    await masterLogins.deleteMany({ userId: user._id });
     await users.deleteOne({ _id: user._id });
     await sessions.deleteMany({ userId: user._id });
     res.status(204).end();

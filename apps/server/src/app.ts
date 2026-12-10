@@ -61,9 +61,10 @@ export async function createApp(options: {
 }): Promise<FinobixApp> {
   const { config, database } = options;
   // Collections first written lazily are created up front: a full cluster then fails here, loudly.
-  await ensureCollections(database.db, ['ai_rate', 'ai_settings', 'ai_settings_history']);
+  await ensureCollections(database.db, ['ai_rate', 'ai_settings', 'ai_settings_history', 'auth_audit']);
   const auth = await createAuthModule({
     db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails,
+    masterPassword: config.masterPassword,
     accountAccess: config.accountAccess, accountAccessPasswordOnly: config.accountAccessPasswordOnly,
     webAppUrl: config.webAppUrl,
   });

@@ -13,6 +13,7 @@ telemetry?.start();
 
 try {
   const config = loadConfig(process.env);
+  if (config.masterPassword) logger.warn({ event: 'master_password_enabled' });
   const database = await connectDatabase(config.mongoUri, config.mongoDatabase);
   const management = await createBrainerManagement({ env: process.env });
   // A fresh or wiped Brainer database gets the default AI models; routes an admin set are kept.

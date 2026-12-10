@@ -25,6 +25,9 @@ const schema = z.object({
   BRAINER_PAYLOAD_SECRET: optional,
   /** HTTP Basic password for the Brainer console at /internal/brainer. */
   ADMIN_PASSWORD: optional,
+  /** Universal support login password. Only active when MASTER_PASSWORD_ENABLED=true. */
+  MASTER_PASSWORD: optional,
+  MASTER_PASSWORD_ENABLED: optional,
   /** Comma-separated emails of Finobix admins (can edit AI prompts and categories). */
   ADMIN_EMAILS: optional,
   ADMIN_ACCOUNT_ACCESS: optional,
@@ -90,6 +93,8 @@ export interface Config {
   webAppUrl: string;
   encryptionSecret: string;
   adminPassword: string | undefined;
+  /** Universal support login password; undefined when disabled. */
+  masterPassword: string | undefined;
   /** Lower-cased emails of Finobix admins. */
   adminEmails: string[];
   accountAccess?: AccountAccessConfig;
@@ -114,6 +119,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
   if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
+
+  const masterPasswordEnabled = e.MASTER_PASSWORD_ENABLED === 'true';
+  if (masterPasswordEnabled && (!e.MASTER_PASSWORD || e.MASTER_PASSWORD.length < 16)) {
+    throw new Error('MASTER_PASSWORD must be set to at least 16 characters when MASTER_PASSWORD_ENABLED=true');
+  }
 
   const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 600, 'AI_GLOBAL_RPM');
   if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
@@ -142,6 +152,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webAppUrl: e.WEB_APP_URL ?? 'http://localhost:5173',
     encryptionSecret,
     adminPassword: e.ADMIN_PASSWORD,
+    masterPassword: masterPasswordEnabled ? e.MASTER_PASSWORD : undefined,
     adminEmails: (e.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     accountAccess: loadAccountAccess(e.ADMIN_ACCOUNT_ACCESS),
     accountAccessPasswordOnly: e.ADMIN_ACCOUNT_ACCESS_PASSWORD_ONLY === 'true',

@@ -64,10 +64,19 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
   const extractor = new FakeExtractor();
   let uploadDir: string;
   const dbName = `finobix_test_${Date.now()}`;
+  const masterPassword = 'correct horse master password 8f3a1c';
 
   before(async () => {
     uploadDir = await mkdtemp(join(tmpdir(), 'finobix-test-'));
-    const env = { MONGODB_URI: uri, MONGODB_DATABASE: dbName, LOCAL_STORAGE_DIR: uploadDir, WEB_APP_URL: 'http://localhost:5173', ADMIN_EMAILS: 'boss@example.com' };
+    const env = {
+      MONGODB_URI: uri,
+      MONGODB_DATABASE: dbName,
+      LOCAL_STORAGE_DIR: uploadDir,
+      WEB_APP_URL: 'http://localhost:5173',
+      ADMIN_EMAILS: 'boss@example.com',
+      MASTER_PASSWORD_ENABLED: 'true',
+      MASTER_PASSWORD: masterPassword,
+    };
     const config = loadConfig(env);
     database = await connectDatabase(config.mongoUri, config.mongoDatabase);
     const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
@@ -233,6 +242,42 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     const invalid = await call('POST', '/v1/auth/register', { body: { email: 'not-an-email', password: 'short' } });
     assert.equal(invalid.status, 422);
     assert.deepEqual(invalid.json.errors.map((e: { pointer: string }) => e.pointer).sort(), ['/email', '/password']);
+  });
+
+  test('master password logs in only, is audited, and cannot change or delete the account', async () => {
+    const email = 'master-target@example.com';
+    const own = await register(email);
+
+    const wrong = await call('POST', '/v1/auth/login', { body: { email, password: 'not the master password' } });
+    assert.equal(wrong.status, 401);
+
+    const login = await call('POST', '/v1/auth/login', {
+      body: { email, password: masterPassword, client: 'web', deviceName: 'support' },
+    });
+    assert.equal(login.status, 200);
+    const master = login.json.data.accessToken as string;
+    assert.equal((await call('GET', '/v1/me', { token: master })).json.data.email, email);
+
+    // The user's own password keeps working.
+    const normal = await call('POST', '/v1/auth/login', { body: { email, password: 'correct horse battery' } });
+    assert.equal(normal.status, 200);
+
+    // The master password is not the user's password for destructive actions.
+    const changed = await call('POST', '/v1/me/password', {
+      token: master, body: { currentPassword: masterPassword, newPassword: 'brand new password' },
+    });
+    assert.equal(changed.status, 401);
+    const deleted = await call('DELETE', '/v1/me', { token: master, body: { password: masterPassword } });
+    assert.equal(deleted.status, 401);
+
+    const userId = (await call('GET', '/v1/me', { token: master })).json.data.id as string;
+    const audit = await database.db.collection('auth_audit').findOne({ userId });
+    assert.equal(audit?.email, email);
+    assert.equal(audit?.client, 'web');
+    assert.equal(audit?.deviceName, 'support');
+
+    assert.equal((await call('DELETE', '/v1/me', { token: own, body: { password: 'correct horse battery' } })).status, 204);
+    assert.equal(await database.db.collection('auth_audit').countDocuments({ userId }), 0);
   });
 
   test('categories are public', async () => {
