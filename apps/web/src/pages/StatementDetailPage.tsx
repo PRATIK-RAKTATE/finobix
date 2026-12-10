@@ -34,7 +34,7 @@ export function StatementDetailPage() {
   const extraction = statement.data?.extraction;
   // Rows are reloaded whenever the extraction changes (a re-read replaces them).
   const rows = useQuery({
-    queryKey: ['statement-rows', user?.id, id, extraction?.status, extraction?.rowCount, extraction?.updatedAt, statement.data?.bills?.status, statement.data?.bills?.finishedAt],
+    queryKey: ['statement-rows', user?.id, id, extraction?.status, extraction?.rowCount, extraction?.updatedAt, statement.data?.bills?.status, statement.data?.bills?.finishedAt, statement.data?.bills?.withBill, statement.data?.bills?.withCandidates],
     queryFn: ({ signal }) => statementsApi.rows(id, signal),
     enabled: !!extraction && extraction.rowCount > 0,
   });
@@ -158,7 +158,11 @@ export function StatementDetailPage() {
           <p className="text-sm text-[var(--color-ink-secondary)]">
             Bills in mail: <span className="font-semibold text-[var(--color-ink-primary)]">{withBill} of {debits.length} charges</span>
             {possible ? ` · ${possible} with possible bills to confirm` : ''}. Matched by date window, amount, reference, card and sender first; the AI gives the final check.
+            {matching && withBill + possible > 0 ? ' The AI is still checking the candidates.' : ''}
           </p>
+        ) : null}
+        {statement.data?.bills?.error ? (
+          <p role="alert" className="text-sm text-[var(--color-warning-text)]">Bill matching hit a problem and tries again within 15 minutes: {statement.data.bills.error}</p>
         ) : null}
         {e.rowCount === 0 ? (
           <EmptyState

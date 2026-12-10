@@ -147,3 +147,24 @@ test('research: a word search finds mail the automatic match could not, scored t
   assert.equal(found.scored.length, 1);
   assert.equal(found.scored[0].mail.subject, 'Domain renewal receipt');
 });
+
+test('rules results are saved for every charge before the AI runs, and a failing AI never leaves rows unchecked', { skip }, async () => {
+  const doc = await statement('u5', [
+    { date: '2026-10-05', narration: 'GOODSTORE', ref: null, direction: 'debit', amountPaise: 100000 },
+    { date: '2026-10-06', narration: 'NOTHING HERE', ref: null, direction: 'debit', amountPaise: 777700 },
+  ]);
+  await db.collection('mail_messages').insertOne(mail('u5', { date: at('2026-10-05', 1), from: 'shop@goodstore.in', subject: 'Order invoice', type: 'invoice', body: 'Total ₹1,000.00', pdfAmounts: [100000] }) as never);
+  let rowsSavedBeforeAi = -1;
+  const verifier: BillVerifier = {
+    async verify() {
+      rowsSavedBeforeAi = await c.rows.countDocuments({ statementId: doc._id, billMatch: { $exists: true } });
+      throw new Error('AI unavailable');
+    },
+  };
+  await new BillMatcher(db, c, verifier).matchStatement(doc);
+  assert.equal(rowsSavedBeforeAi, 2, 'both charges were saved by the rules pass before the first AI call');
+  const rows = await c.rows.find({ statementId: doc._id }).sort({ index: 1 }).toArray() as never as { billMatch?: { aiError: string | null } }[];
+  assert.ok(rows.every((r) => r.billMatch), 'no row is left unchecked');
+  assert.equal(rows[0].billMatch!.aiError, 'AI unavailable');
+  assert.equal((await billsOf(doc._id)).length, 1);
+});

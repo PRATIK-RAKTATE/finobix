@@ -18,6 +18,8 @@ export const SHOW_FROM = 30;
 const AI_MAX_CANDIDATES = 5;
 const RECHECK_AFTER_MS = 6 * 60 * 60_000;
 const LEASE_MS = 10 * 60_000;
+/** A statement whose matching failed is tried again after this, not after RECHECK_AFTER_MS. */
+const RETRY_FAILED_MS = 15 * 60_000;
 const AMOUNT_SLACK_PAISE = 100;
 
 export type BillStatus = 'candidate' | 'confirmed' | 'rejected';
@@ -254,7 +256,7 @@ export class BillMatcher {
   }
 
   /** Matches one row and saves the result. The user's own decisions are kept as they are. */
-  async matchRow(doc: StatementDoc, row: MatchRow, rows: StoredRow[], key: string, options: { forceAi?: boolean } = {}) {
+  async matchRow(doc: StatementDoc, row: MatchRow, rows: StoredRow[], key: string, options: { forceAi?: boolean; skipAi?: boolean } = {}) {
     const now = new Date();
     if (row.direction !== 'debit') return;
     const existing = await this.c.bills.find({ statementId: doc._id, rowKey: key }).toArray();
@@ -299,7 +301,7 @@ export class BillMatcher {
     const forAi = fresh.filter((s) => s.score >= SHOW_FROM).slice(0, AI_MAX_CANDIDATES);
     const hasUserConfirmed = [...userDecided.values()].some((b) => b.status === 'confirmed');
     const nextKey = forAi.map((s) => `${s.mailId}:${s.score}`).sort().join(',');
-    if (this.verifier && forAi.length && !hasUserConfirmed && (options.forceAi || nextKey !== aiKey)) {
+    if (!options.skipAi && this.verifier && forAi.length && !hasUserConfirmed && (options.forceAi || nextKey !== aiKey)) {
       try {
         await this.verifyRow(doc, row, key, forAi);
         aiKey = nextKey;
@@ -363,10 +365,29 @@ export class BillMatcher {
   async matchStatement(doc: StatementDoc, options: { forceAi?: boolean } = {}) {
     const rows = await this.c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray() as MatchRow[];
     const keys = rowKeys(rows);
-    for (const [i, row] of rows.entries()) {
-      await this.matchRow(doc, row, rows, keys[i], options);
-      await this.c.documents.updateOne({ _id: doc._id }, { $set: { 'billMatch.claimUntil': new Date(Date.now() + LEASE_MS) } as never });
+    const failures: string[] = [];
+    // Phase 1, no AI: every charge gets its candidates and scores saved at once, so nothing waits on the AI queue.
+    // Phase 2: the AI checks rows with candidates. One row failing never stops the others.
+    for (const skipAi of [true, false]) {
+      if (!skipAi && !this.verifier) break;
+      for (const [i, row] of rows.entries()) {
+        if (row.direction !== 'debit') continue;
+        try {
+          const fresh = skipAi ? row : (await this.c.rows.findOne({ _id: row._id }) as MatchRow | null) ?? row;
+          await this.matchRow(doc, fresh, rows, keys[i], { ...options, skipAi });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
+          logger.warn({ event: 'statement_bill_row_failed', statementId: doc._id, row: row.index, reason });
+          if (skipAi) failures.push(`Row ${row.index + 1}: ${reason}`);
+        }
+        await this.c.documents.updateOne({ _id: doc._id }, { $set: { 'billMatch.claimUntil': new Date(Date.now() + LEASE_MS) } as never });
+      }
+      if (skipAi) {
+        // Coverage after the rules pass, shown while the AI checks run.
+        await this.c.documents.updateOne({ _id: doc._id }, { $set: { ...Object.fromEntries(Object.entries(await this.coverage(doc._id, rows, keys)).map(([k, v]) => [`billMatch.${k}`, v])), 'billMatch.updatedAt': new Date() } as never });
+      }
     }
+    if (failures.length) throw new Error(`${failures.length} charge${failures.length === 1 ? '' : 's'} could not be matched (${failures[0]})`);
     return this.coverage(doc._id, rows, keys);
   }
 
@@ -394,7 +415,7 @@ export class BillMatcher {
         'extraction.status': { $in: ['verified', 'needs_review'] },
         $and: [
           { $or: [{ 'billMatch.claimUntil': null }, { 'billMatch.claimUntil': { $lte: now } }, { billMatch: { $exists: false } }] },
-          { $or: [{ billMatch: { $exists: false } }, { 'billMatch.status': 'queued' }, { 'billMatch.finishedAt': { $lt: new Date(now.getTime() - RECHECK_AFTER_MS) } }] },
+          { $or: [{ billMatch: { $exists: false } }, { 'billMatch.status': 'queued' }, { 'billMatch.finishedAt': { $lt: new Date(now.getTime() - RECHECK_AFTER_MS) } }, { 'billMatch.error': { $type: 'string' }, 'billMatch.finishedAt': { $lt: new Date(now.getTime() - RETRY_FAILED_MS) } }] },
         ],
       } as Filter<StatementDoc>,
       { $set: { 'billMatch.status': 'running', 'billMatch.claimUntil': new Date(now.getTime() + LEASE_MS), 'billMatch.updatedAt': now } as never },
