@@ -22,32 +22,36 @@ export type ClassifyInput = {
   text: string;
 };
 
+/** Free text from the model, trimmed and clipped. A long merchant or summary is not a reason to throw the answer away. */
+const text = (max: number) => z.string().transform((v) => v.trim().slice(0, max));
+
 export const Classified = z.object({
   i: z.number().int(),
   isFinance: z.boolean(),
   type: z.enum(MAIL_TYPES),
-  categoryId: z.string().max(40),
+  categoryId: text(40),
   confidence: z.number().min(0).max(1),
 });
 export type Classified = z.infer<typeof Classified>;
 
 export const Extracted = z.object({
-  title: z.string().max(200),
+  title: text(200),
   direction: z.enum(['debit', 'credit', 'none']),
   /** In `currency`'s main unit, as written. 0 when no amount is shown. */
   amount: z.number().nonnegative().max(1e10),
   currency: z.string().max(10).transform((v) => v.trim().toUpperCase()).transform((v) => (['₹', 'RS', 'RS.'].includes(v) ? 'INR' : v)),
   /** The amount exactly as written in the mail, e.g. "1,23,456.00". */
-  amountText: z.string().max(60),
+  amountText: text(60),
   txnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
-  merchant: z.string().max(120).nullable(),
-  invoiceNo: z.string().max(80).nullable(),
-  reference: z.string().max(80).nullable(),
-  accountLast4: z.string().regex(/^\d{3,4}$/).nullable(),
-  upiVpa: z.string().max(100).nullable(),
+  merchant: text(120).nullable(),
+  invoiceNo: text(80).nullable(),
+  reference: text(80).nullable(),
+  // Models sometimes write "XX1234" or "ending 1234": keep the last 3-4 digits, or null.
+  accountLast4: z.string().nullable().transform((v) => /(\d{3,4})\D*$/.exec(v ?? '')?.[1] ?? null),
+  upiVpa: text(100).nullable(),
   gstAmount: z.number().nonnegative().max(1e9).nullable(),
-  summary: z.string().max(600),
-  itrSectionHint: z.string().max(20).nullable(),
+  summary: text(600),
+  itrSectionHint: text(20).nullable(),
   moneyMoved: z.boolean(),
 });
 export type Extracted = z.infer<typeof Extracted>;
@@ -97,7 +101,7 @@ const extractSchema = {
     currency: { type: 'string', description: 'ISO 4217 code of `amount` (INR for ₹ or Rs, USD for $)' },
     amountText: { type: 'string', description: 'The total exactly as written in the email or attachment, digits and separators only, e.g. "2,550.19". Empty if none.' },
     txnDate: nullable('string', 'Payment / invoice date as YYYY-MM-DD, null if not shown'),
-    merchant: nullable('string', 'Merchant, biller or payer'),
+    merchant: nullable('string', 'One merchant, biller or payer name, under 120 characters'),
     invoiceNo: nullable('string', 'Invoice, bill or order number'),
     reference: nullable('string', 'Payment reference: UTR, RRN, transaction id'),
     accountLast4: nullable('string', 'Last 4 digits of the card or account used'),

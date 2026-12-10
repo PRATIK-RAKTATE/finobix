@@ -15,7 +15,7 @@ import { mailboxId } from '../src/email/index.js';
 import type { EmailAccount } from '../src/email/models.js';
 import { GmailApiError, type GmailHistoryPage, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR } from '../src/email/services/sync.service.js';
-import type { ClassifyInput, Extracted, MailAi } from '../src/mail/ai.service.js';
+import { Extracted, type ClassifyInput, type MailAi } from '../src/mail/ai.service.js';
 import { MailFetchService } from '../src/mail/fetch.service.js';
 import { INLINE_BODY_BYTES, mailCollections, type MailCollections } from '../src/mail/models.js';
 import { grounded, MailPipeline, toMailExtract } from '../src/mail/pipeline.service.js';
@@ -59,6 +59,19 @@ test('plain OTP, sign-in and social mail is sorted without AI; anything about mo
   assert.equal(ruleType(m('Verification code', 'Code 1234', ['INBOX'], [{}])), null, 'attachments go to the AI');
   assert.equal(ruleType(m('Rs 499 renewal', '', ['CATEGORY_SOCIAL'])), null, 'social mail with an amount goes to the AI');
   assert.equal(ruleType(m('Weekly news', 'Stories this week')), null);
+});
+
+test('over-long or oddly written fields from the model are clipped, not rejected', () => {
+  const e = Extracted.parse({
+    title: 'Vendor bills', direction: 'none', amount: 155396, currency: 'Rs', amountText: '155,396', txnDate: null,
+    merchant: 'Acron Plast (C5) - multiple vendors: Kiran Patil, Harsh Enterprises, Micro Moulds, Hi-Tech Pest Solutions, Mandagini Agencies, Arihant Steel Point Pvt. Ltd.',
+    invoiceNo: null, reference: null, accountLast4: 'XX4821', upiVpa: null, gstAmount: null, summary: 'x'.repeat(900), itrSectionHint: null, moneyMoved: false,
+  });
+  assert.equal(e.merchant?.length, 120);
+  assert.equal(e.summary.length, 600);
+  assert.equal(e.accountLast4, '4821');
+  assert.equal(e.currency, 'INR');
+  assert.equal(Extracted.parse({ ...e, accountLast4: 'not shown' }).accountLast4, null);
 });
 
 test('bank narrations become search words without UPI noise', () => {
