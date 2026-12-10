@@ -23,6 +23,7 @@ import { MailSearch } from './search.service.js';
 import { backfillAiPriority, MailStore } from './store.service.js';
 
 const FETCH_INTERVAL_MS = 60_000;
+const FAILED_RETRY_INTERVAL_MS = 5 * 60_000;
 const IDLE_MS = 10_000;
 const PURGE_BATCH = 200;
 const PURGE_MAX_PER_REQUEST = 2000;
@@ -406,6 +407,7 @@ export async function createMailModule(options: {
   };
 
   let timer: NodeJS.Timeout | undefined;
+  let retryTimer: NodeJS.Timeout | undefined;
   const stopping = new AbortController();
   const loops: Promise<void>[] = [];
   const manualAi = new Map<string, Promise<void>>();
@@ -464,6 +466,12 @@ export async function createMailModule(options: {
       tick();
       timer = setInterval(tick, FETCH_INTERVAL_MS);
       timer.unref();
+      const retryFailed = () => void pipeline.retryFailed()
+        .then((n) => { if (n) logger.info({ event: 'mail_failed_retried', count: n }); })
+        .catch((error: unknown) => logger.warn({ event: 'mail_failed_retry_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' }));
+      retryFailed();
+      retryTimer = setInterval(retryFailed, FAILED_RETRY_INTERVAL_MS);
+      retryTimer.unref();
       void backfillAiPriority(c)
         .then((n) => { if (n) logger.info({ event: 'mail_ai_priority_backfilled', count: n }); })
         .catch((error: unknown) => logger.warn({ event: 'mail_ai_priority_backfill_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' }));
@@ -480,6 +488,7 @@ export async function createMailModule(options: {
     },
     async close() {
       if (timer) clearInterval(timer);
+      if (retryTimer) clearInterval(retryTimer);
       stopping.abort();
       await Promise.all([fetch.stop(), ...loops, ...manualAi.values()]);
     },

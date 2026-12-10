@@ -18,7 +18,7 @@ import { EMAIL_SYNC_FLOOR } from '../src/email/services/sync.service.js';
 import { Extracted, type ClassifyInput, type MailAi } from '../src/mail/ai.service.js';
 import { MailFetchService } from '../src/mail/fetch.service.js';
 import { INLINE_BODY_BYTES, mailCollections, type MailCollections } from '../src/mail/models.js';
-import { grounded, MailPipeline, toMailExtract } from '../src/mail/pipeline.service.js';
+import { grounded, MAX_ATTEMPTS, MailPipeline, toMailExtract } from '../src/mail/pipeline.service.js';
 import { ruleType } from '../src/mail/rules.js';
 import { MailSearch, narrationTerms } from '../src/mail/search.service.js';
 import { MailStore } from '../src/mail/store.service.js';
@@ -560,6 +560,30 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     const pipeline = new MailPipeline(c, new MailStore(c, blobs, gmail), ai, async () => [{ id: 'uncategorized', label: 'Other' }], 0);
     assert.equal(await pipeline.classifyOnce(), true);
     assert.equal(ai.classifyCalls.length, 1);
+  });
+
+  test('failed mail gets three more rounds of attempts, at least 30 minutes after it failed', async () => {
+    const acc = await account('retry');
+    const gmail = new FakeGmail([{ id: 'old' }, { id: 'fresh' }, { id: 'spent' }].map((m, k) => ({ ...m, date: Date.now() - (k + 1) * DAY })));
+    await new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail)).syncAccount(acc._id);
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    const failed = { stage: 'classified' as const, attempts: MAX_ATTEMPTS, error: 'INVALID_OUTPUT' };
+    await c.messages.updateOne({ userId: 'retry', gmailId: 'old' }, { $set: { ...failed, updatedAt: hourAgo } });
+    await c.messages.updateOne({ userId: 'retry', gmailId: 'fresh' }, { $set: { ...failed, updatedAt: new Date() } });
+    await c.messages.updateOne({ userId: 'retry', gmailId: 'spent' }, { $set: { ...failed, updatedAt: hourAgo, failedRetries: 3 } });
+    const pipeline = new MailPipeline(c, new MailStore(c, blobs, gmail), new FakeAi(), async () => [], 0);
+
+    assert.equal(await pipeline.retryFailed(), 1);
+    const get = async (gmailId: string) => (await c.messages.findOne({ userId: 'retry', gmailId }))!;
+    const old = await get('old');
+    assert.deepEqual([old.attempts, old.error, old.failedRetries, old.stage], [0, null, 1, 'classified']);
+    assert.equal((await get('fresh')).attempts, MAX_ATTEMPTS, 'failed just now: waits');
+    assert.equal((await get('spent')).attempts, MAX_ATTEMPTS, 'after three rounds it stays failed');
+
+    // Fails again: the next round waits another 30 minutes, then the counter goes on.
+    await c.messages.updateOne({ _id: old._id }, { $set: { ...failed, updatedAt: hourAgo } });
+    assert.equal(await pipeline.retryFailed(), 1);
+    assert.equal((await get('old')).failedRetries, 2);
   });
 });
 

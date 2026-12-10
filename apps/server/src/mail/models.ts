@@ -20,6 +20,12 @@ export const NON_FINANCE_TYPES: readonly MailType[] = ['otp_security', 'personal
  * Where a message is in the pipeline:
  * stored (downloaded) → classified (summary + type) → extracted (finance fields) | done (not finance).
  */
+/** AI attempts per stage before a mail shows as failed. */
+export const MAX_ATTEMPTS = 5;
+/** Times a failed mail is automatically given a fresh set of attempts, at least FAILED_RETRY_AFTER_MS apart. */
+export const FAILED_RETRY_ROUNDS = 3;
+export const FAILED_RETRY_AFTER_MS = 30 * 60_000;
+
 export type MailStage = 'stored' | 'classified' | 'extracted' | 'done';
 
 export type MailAttachment = {
@@ -112,6 +118,8 @@ export type MailMessage = {
   claimToken: string | null;
   attempts: number;
   error: string | null;
+  /** Automatic retries of this mail after it failed (see FAILED_RETRY_ROUNDS). Missing = 0. */
+  failedRetries?: number;
 
   summary: string | null;
   isFinance: boolean | null;
@@ -204,6 +212,8 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     // AI order within a user: priority, then newest first.
     messages.createIndex({ stage: 1, userId: 1, aiPriority: 1, date: -1 }),
     messages.createIndex({ userId: 1, 'attachments.sha256': 1 }),
+    // Failed mail only, for the automatic retry.
+    messages.createIndex({ updatedAt: 1 }, { name: 'failed_ai_retry', partialFilterExpression: { attempts: { $gte: MAX_ATTEMPTS } } }),
     // Statement matching: by amount and date, in rupees or in the bill's own currency.
     messages.createIndex({ userId: 1, 'extract.amountPaise': 1, 'extract.txnDate': 1 }),
     messages.createIndex({ userId: 1, 'extract.foreignAmount.amountMinor': 1, 'extract.txnDate': 1 }),

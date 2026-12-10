@@ -3,7 +3,9 @@ import type { Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
 import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document.service.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
-import type { MailCollections, MailExtract, MailMessage } from './models.js';
+import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailCollections, type MailExtract, type MailMessage } from './models.js';
+
+export { MAX_ATTEMPTS };
 import { ruleType } from './rules.js';
 import type { MailStore } from './store.service.js';
 
@@ -15,7 +17,6 @@ const ATTACHMENT_TEXT_CHARS = 6000;
 const MAX_ATTACHMENTS_READ = 3;
 const MAX_ATTACHMENT_READ_BYTES = 8 * 1024 * 1024;
 const CLAIM_MS = 5 * 60_000;
-export const MAX_ATTEMPTS = 5;
 /** Below this confidence a mail the model called non-financial is still extracted, so money mail is not lost. */
 const LOW_CONFIDENCE = 0.5;
 const READABLE_ATTACHMENT = /pdf|word|officedocument|spreadsheet|excel|csv|text\/plain|text\/html|image\/(?:png|jpe?g|webp)|\.(?:png|jpe?g|webp)$/i;
@@ -154,6 +155,25 @@ export class MailPipeline {
         },
       );
     }
+  }
+
+  /**
+   * Gives mail that failed its AI step a fresh set of attempts, up to
+   * FAILED_RETRY_ROUNDS times and at least FAILED_RETRY_AFTER_MS after its last
+   * failure, so a fixed bug or a bad hour at the provider doesn't leave it failed.
+   */
+  async retryFailed(now = new Date()): Promise<number> {
+    const result = await this.c.messages.updateMany(
+      {
+        stage: { $in: ['stored', 'classified'] },
+        attempts: { $gte: MAX_ATTEMPTS },
+        error: { $ne: null },
+        updatedAt: { $lte: new Date(now.getTime() - FAILED_RETRY_AFTER_MS) },
+        $or: [{ failedRetries: { $exists: false } }, { failedRetries: { $lt: FAILED_RETRY_ROUNDS } }],
+      },
+      { $set: { attempts: 0, error: null, claimUntil: null, claimToken: null, updatedAt: now }, $inc: { failedRetries: 1 } },
+    );
+    return result.modifiedCount;
   }
 
   /** Classifies one batch; false when there is nothing to do. */
