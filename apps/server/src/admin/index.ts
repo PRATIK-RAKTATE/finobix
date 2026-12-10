@@ -72,7 +72,7 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
     const [registeredUsers, signedIn, accountsCount, full, financial] = await Promise.all([
       users.countDocuments(availableUsers, dbOptions),
       sessions.aggregate<{ count: number }>([
-        { $match: { expiresAt: { $gt: now } } },
+        { $match: { expiresAt: { $gt: now }, delegatedBy: { $exists: false } } },
         { $group: { _id: '$userId' } },
         {
           $lookup: {
@@ -128,7 +128,7 @@ export function createAdminModule(db: Db, blobs: BlobStore, requireAdmin: Reques
 
     const userId = { $in: page.map((user) => user._id) };
     const [signedIn, counts, full, financial, aiCost] = await Promise.all([
-      sessions.distinct('userId', { userId, expiresAt: { $gt: new Date() } }, dbOptions),
+      sessions.distinct('userId', { userId, expiresAt: { $gt: new Date() }, delegatedBy: { $exists: false } }, dbOptions),
       accounts.aggregate<CountByUser>([
         { $match: { userId, ...connectedAccounts } },
         { $group: { _id: '$userId', count: { $sum: 1 } } },

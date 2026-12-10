@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { loadAccountAccess, type AccountAccessConfig } from '../auth/account-access.js';
 
 const optional = z
   .string()
@@ -26,6 +27,7 @@ const schema = z.object({
   ADMIN_PASSWORD: optional,
   /** Comma-separated emails of Finobix admins (can edit AI prompts and categories). */
   ADMIN_EMAILS: optional,
+  ADMIN_ACCOUNT_ACCESS: optional,
   /** Local folder for uploads when R2 is not configured (development only). */
   LOCAL_STORAGE_DIR: optional,
   SESSION_TTL_DAYS: optional,
@@ -90,6 +92,7 @@ export interface Config {
   adminPassword: string | undefined;
   /** Lower-cased emails of Finobix admins. */
   adminEmails: string[];
+  accountAccess?: AccountAccessConfig;
   localStorageDir: string;
   sessionTtlMs: number;
   workersEnabled: boolean;
@@ -143,6 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     encryptionSecret,
     adminPassword: e.ADMIN_PASSWORD,
     adminEmails: (e.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    accountAccess: loadAccountAccess(e.ADMIN_ACCOUNT_ACCESS),
     localStorageDir: e.LOCAL_STORAGE_DIR ?? '.data/uploads',
     sessionTtlMs: Number(e.SESSION_TTL_DAYS ?? 90) * 86_400_000,
     workersEnabled: e.WORKERS_ENABLED !== 'false',

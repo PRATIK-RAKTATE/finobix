@@ -61,7 +61,10 @@ export async function createApp(options: {
   const { config, database } = options;
   // Collections first written lazily are created up front: a full cluster then fails here, loudly.
   await ensureCollections(database.db, ['ai_rate', 'ai_settings', 'ai_settings_history']);
-  const auth = await createAuthModule({ db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails });
+  const auth = await createAuthModule({
+    db: database.db, sessionTtlMs: config.sessionTtlMs, adminEmails: config.adminEmails,
+    accountAccess: config.accountAccess, webAppUrl: config.webAppUrl,
+  });
   const rate = new AiRate(database.db.collection('ai_rate'), config.itr.aiRpm);
   let itr: FinobixApp['itr'];
   const finance = await createFinanceModule({

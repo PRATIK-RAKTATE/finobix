@@ -275,7 +275,7 @@ export function createItrRouter(options: {
   router.get('/bills/:id/file', async (req, res) => {
     const userId = uid(res);
     const bill = await bills.get(userId, parse(id, req.params.id));
-    const bytes = bill.originalReady || !bill.attachmentId ? await bills.original(bill, false)
+    const bytes = res.locals.accountAccess || bill.originalReady || !bill.attachmentId ? await bills.original(bill, false)
       : await work.handle(userId, () => bills.original(bill), WAIT);
     const kind = bill.mimeType.toLowerCase().split(';')[0];
     const safe = ['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(kind);

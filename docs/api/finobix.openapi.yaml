@@ -1335,6 +1335,52 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/account-access:
+    post:
+      tags: [Admin]
+      operationId: openAdminAccountAccess
+      summary: Start a read-only session for a Finobix account
+      description: Requires the enrolled ADMIN_EMAILS account, a sign-in no older than five minutes, and a fresh authenticator code. The session expires within 15 minutes or when the admin signs out. The grant is audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code, reason]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                reason: { type: string, minLength: 1, maxLength: 300 }
+      responses:
+        "201":
+          description: Read-only session for the selected Finobix user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/AuthSession"
+                      - type: object
+                        required: [webAppUrl]
+                        properties:
+                          webAppUrl: { type: string, format: uri }
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/overview:
     get:
       tags: [Admin]
@@ -1372,7 +1418,7 @@ paths:
                               signedInUsers:
                                 type: integer
                                 minimum: 0
-                                description: Users with at least one unexpired session. A user with multiple sessions is counted once.
+                                description: Users with at least one unexpired sign-in session. Read-only admin sessions are excluded.
                               asOf: { type: string, format: date-time }
                       users:
                         type: array

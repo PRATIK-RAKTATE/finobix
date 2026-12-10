@@ -4,6 +4,7 @@ import type { Collection, Db } from 'mongodb';
 import { z } from 'zod';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import type { UserDataProvider } from '../shared/user-data.js';
+import { allowsAccountAccess, verifyAccountAccessCode, type AccountAccessConfig } from './account-access.js';
 import { DUMMY_HASH, hashPassword, verifyPassword } from './password.js';
 
 export interface User {
@@ -25,6 +26,7 @@ export interface Session {
   createdAt: Date;
   lastUsedAt: Date;
   expiresAt: Date;
+  delegatedBy?: { userId: string; sessionId: string };
 }
 
 export interface AuthedUser {
@@ -38,10 +40,13 @@ declare module 'express-serve-static-core' {
   interface Locals {
     user?: AuthedUser;
     sessionId?: string;
+    accountAccess?: boolean;
   }
 }
 
 const TOKEN_PREFIX = 'fbx_';
+const ACCOUNT_ACCESS_TTL_MS = 15 * 60_000;
+const ADMIN_REAUTH_TTL_MS = 5 * 60_000;
 
 const NewPassword = z.string().min(8, 'Password must be at least 8 characters').max(128);
 const credentials = z.object({
@@ -56,6 +61,12 @@ const loginBody = credentials
     deviceName: z.string().trim().max(80).optional(),
   })
   .strict();
+
+const accountAccessBody = z.object({
+  email: credentials.shape.email,
+  code: z.string().regex(/^\d{6}$/),
+  reason: z.string().trim().min(1).max(300),
+}).strict();
 
 const changePasswordBody = z.object({ currentPassword: z.string().min(1).max(128), newPassword: NewPassword }).strict();
 const deleteAccountBody = z.object({ password: z.string().min(1).max(128) }).strict();
@@ -79,21 +90,43 @@ export interface AuthModule {
   addUserDataProvider(provider: UserDataProvider): void;
 }
 
-export async function createAuthModule(options: { db: Db; sessionTtlMs: number; adminEmails?: string[] }): Promise<AuthModule> {
+export async function createAuthModule(options: {
+  db: Db;
+  sessionTtlMs: number;
+  adminEmails?: string[];
+  accountAccess?: AccountAccessConfig;
+  webAppUrl?: string;
+}): Promise<AuthModule> {
   const adminEmails = options.adminEmails ?? [];
+  const { accountAccess } = options;
   const users: Collection<User> = options.db.collection('users');
   const sessions: Collection<Session> = options.db.collection('sessions');
+  const accessAudit = options.db.collection<{
+    _id: string;
+    adminUserId: string;
+    targetUserId: string;
+    reason: string;
+    authorizedAt: Date;
+  }>('admin_account_access_audit');
   await Promise.all([
     users.createIndex({ email: 1 }, { unique: true }),
     sessions.createIndex({ userId: 1 }),
     sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
   ]);
 
-  async function issueSession(userId: string, client: Session['client'], deviceName: string | null) {
+  async function issueSession(
+    userId: string, client: Session['client'], deviceName: string | null, delegation?: {
+      actor: NonNullable<Session['delegatedBy']>;
+      expiresAt: Date;
+    },
+  ) {
     const token = TOKEN_PREFIX + randomBytes(32).toString('base64url');
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + options.sessionTtlMs);
-    await sessions.insertOne({ _id: hashToken(token), userId, client, deviceName, createdAt: now, lastUsedAt: now, expiresAt });
+    const expiresAt = delegation?.expiresAt ?? new Date(now.getTime() + options.sessionTtlMs);
+    await sessions.insertOne({
+      _id: hashToken(token), userId, client, deviceName, createdAt: now, lastUsedAt: now, expiresAt,
+      ...(delegation ? { delegatedBy: delegation.actor } : {}),
+    });
     return { accessToken: token, tokenType: 'Bearer', expiresAt: expiresAt.toISOString() };
   }
 
@@ -109,11 +142,25 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
     if (!user || (user.deletingAt && !(req.method === 'DELETE' && req.path === '/me'))) {
       return next(new ApiError('AUTHENTICATION_REQUIRED'));
     }
-    // Sliding expiry, written at most once an hour.
-    if (now.getTime() - session.lastUsedAt.getTime() > 3_600_000) {
+    if (session.delegatedBy) {
+      const actor = session.delegatedBy;
+      if (actor.userId !== accountAccess?.adminUserId) return next(new ApiError('AUTHENTICATION_REQUIRED'));
+      const [admin, parent] = await Promise.all([
+        users.findOne({ _id: actor.userId, deletingAt: { $exists: false } }, { projection: { email: 1 } }),
+        sessions.findOne({ _id: actor.sessionId, userId: actor.userId, expiresAt: { $gt: now }, delegatedBy: { $exists: false } }),
+      ]);
+      if (!admin || !parent || !adminEmails.includes(admin.email)) {
+        return next(new ApiError('AUTHENTICATION_REQUIRED'));
+      }
+      if (!allowsAccountAccess(req.method, req.baseUrl + req.path)) {
+        return next(new ApiError('ACCESS_DENIED', 'Admin account access is read-only and limited to dashboard data.'));
+      }
+      res.locals.accountAccess = true;
+    } else if (now.getTime() - session.lastUsedAt.getTime() > 3_600_000) {
+      // Normal sessions slide. Delegated sessions always expire at their original deadline.
       await sessions.updateOne({ _id: id }, { $set: { lastUsedAt: now, expiresAt: new Date(now.getTime() + options.sessionTtlMs) } });
     }
-    res.locals.user = { id: user._id, email: user.email, name: user.name, isAdmin: adminEmails.includes(user.email) };
+    res.locals.user = { id: user._id, email: user.email, name: user.name, isAdmin: !session.delegatedBy && adminEmails.includes(user.email) };
     res.locals.sessionId = id;
     next();
   };
@@ -166,6 +213,42 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
     ok(res, { user: publicUser(user, adminEmails), ...session });
   });
 
+  const accountAccessLimiter = rateLimit({ windowMs: 60_000, max: 5, key: (_req, res) => res.locals.user!.id });
+  router.post('/admin/account-access', requireAdmin, accountAccessLimiter, json, async (req, res) => {
+    const actor = { userId: res.locals.user!.id, sessionId: res.locals.sessionId! };
+    if (!accountAccess || actor.userId !== accountAccess.adminUserId) {
+      throw new ApiError('ACCESS_DENIED', 'This admin account is not enrolled for account access.');
+    }
+    const { email, code, reason } = parse(accountAccessBody, req.body);
+    const now = new Date();
+    const parent = await sessions.findOne({
+      _id: actor.sessionId, userId: actor.userId, delegatedBy: { $exists: false },
+      createdAt: { $gt: new Date(now.getTime() - ADMIN_REAUTH_TTL_MS) }, expiresAt: { $gt: now },
+    });
+    if (!parent) throw new ApiError('AUTHENTICATION_REQUIRED', 'Sign in again before starting admin account access.');
+    const step = verifyAccountAccessCode(accountAccess.totpKey, code, now);
+    if (step === undefined) throw new ApiError('ACCESS_DENIED', 'The authenticator code is invalid or has expired.');
+    const target = await users.findOne({ email, deletingAt: { $exists: false } }, {
+      projection: { _id: 1, email: 1, name: 1, createdAt: 1 },
+    });
+    if (!target) throw new ApiError('RESOURCE_NOT_FOUND', 'Finobix user not found.');
+
+    try {
+      // The audit record also claims this authenticator step across all API instances.
+      await accessAudit.insertOne({
+        _id: `${actor.userId}:${step}`, adminUserId: actor.userId, targetUserId: target._id, reason, authorizedAt: now,
+      });
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) {
+        throw new ApiError('ACCESS_DENIED', 'That authenticator code was already used.');
+      }
+      throw error;
+    }
+    const expiresAt = new Date(Math.min(parent.expiresAt.getTime(), now.getTime() + ACCOUNT_ACCESS_TTL_MS));
+    const session = await issueSession(target._id, 'web', 'Admin account access', { actor, expiresAt });
+    ok(res, { user: publicUser(target), ...session, webAppUrl: options.webAppUrl }, undefined, 201);
+  });
+
   router.post('/auth/logout', requireUser, async (_req, res) => {
     await sessions.deleteOne({ _id: res.locals.sessionId });
     res.status(204).end();
@@ -174,7 +257,7 @@ export async function createAuthModule(options: { db: Db; sessionTtlMs: number; 
   router.get('/me', requireUser, async (_req, res) => {
     const user = await users.findOne({ _id: res.locals.user!.id });
     if (!user) throw new ApiError('RESOURCE_NOT_FOUND');
-    ok(res, publicUser(user, adminEmails));
+    ok(res, publicUser(user, res.locals.accountAccess ? [] : adminEmails));
   });
 
   // ── Account management (web Settings) ──────────────────────────────────

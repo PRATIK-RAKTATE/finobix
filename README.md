@@ -69,4 +69,17 @@ Select **Measure** next to a user to see tenant file bytes and logical MongoDB d
 
 The JSON endpoints are documented in [the Finobix OpenAPI contract](docs/api/finobix.openapi.yaml).
 
+### Read-only access to a Finobix account
+
+To enroll an existing admin, keep their email in `ADMIN_EMAILS` and get their account ID from the admin overview API. Generate a unique 32-character Base32 secret and save `ADMIN_ACCOUNT_ACCESS` as `<account-id>:<secret>` in the API service's secret store. Add the secret to the admin's authenticator as a time-based entry with six digits and a 30-second period. Set `WEB_APP_URL` to the Finobix dashboard, with its origin in `WEB_APP_ORIGINS`.
+
+From a checkout with dependencies installed and Google Chrome available, run:
+
+```sh
+pnpm --filter @finobix/server admin:open-account https://<finobix-api-host> <target-finobix-email>
+```
+
+The command prompts for the admin's own Finobix credentials, reason, and authenticator code. It opens a separate Chrome window. The session can read the selected account's dashboard data for up to 15 minutes. Closing that window, signing out, or removing the enrollment ends access. Each grant records the admin user ID, target user ID, reason, and time in MongoDB's `admin_account_access_audit` collection.
+
+
 Run `pnpm --filter @finobix/android build:release` to put the signed Play bundle and universal APK in `dist/`. The `pnpm android:apk` command uses debug signing when owner credentials are absent.

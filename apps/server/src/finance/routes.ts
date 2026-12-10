@@ -220,7 +220,7 @@ export function createFinanceRouter(deps: {
 
   router.get('/captures/:id/image', async (req, res) => {
     const { body, contentType } = await captures.image(userId(res), req.params.id);
-    res.set({ 'Content-Type': contentType, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' }).send(body);
+    res.set({ 'Content-Type': contentType, 'Cache-Control': res.locals.accountAccess ? 'no-store, private' : 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' }).send(body);
   });
 
   // ── Transactions ───────────────────────────────────────────────────────
