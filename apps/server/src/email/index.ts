@@ -6,6 +6,7 @@ import { logger } from '../brainer/observe.js';
 import { ApiError, ok, parse } from '../shared/http.js';
 import type { UserDataProvider } from '../shared/user-data.js';
 import { emailAccounts, type EmailAccount } from './models.js';
+import { repairImpossibleMailDates } from './repair-mail-dates.js';
 import { CryptoService } from './services/crypto.service.js';
 import { GmailAuthError, GmailService, isReadOnlyGmailGrant, type OAuthCredentials } from './services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR, EmailSyncService, type EmailSink } from './services/sync.service.js';
@@ -75,6 +76,11 @@ export async function createEmailModule(options: {
   sink: EmailSink;
 }): Promise<EmailModule> {
   const accounts = await emailAccounts(options.db);
+  // In the background: a slow repair must not hold up the server start.
+  void repairImpossibleMailDates(options.db).then(
+    (fixed) => { if (fixed.mailCopies || fixed.financialEmails) logger.info({ event: 'mail_dates_repaired', ...fixed }); },
+    (error) => logger.warn({ event: 'mail_dates_repair_failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }),
+  );
   const crypto = new CryptoService(options.encryptionSecret);
   const gmail = new GmailService(accounts, crypto, options.env);
   const sync = new EmailSyncService(accounts, gmail, options.sink);

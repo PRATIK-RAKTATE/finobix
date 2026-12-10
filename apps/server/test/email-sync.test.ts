@@ -3,6 +3,7 @@ import { after, before, describe, test } from 'node:test';
 import type { EmailInput } from '@finobix/parsers';
 import { MongoClient, type Collection } from 'mongodb';
 import type { EmailAccount } from '../src/email/models.js';
+import { repairImpossibleMailDates } from '../src/email/repair-mail-dates.js';
 import { GmailApiError, isReadOnlyGmailGrant, parseGmailMessage, type GmailService, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR, EmailSyncService } from '../src/email/services/sync.service.js';
 
@@ -24,6 +25,15 @@ test('a message Gmail dates 0 takes its date from the Date header, not 1 January
   const m = parseGmailMessage({ id: 'x', threadId: 'x', internalDate: '0', payload: { mimeType: 'text/plain', headers } });
   assert.equal(new Date(m.date).toISOString(), '2026-12-08T04:30:00.000Z');
   assert.equal(parseGmailMessage({ id: 'y', threadId: 'y', internalDate: '1765000000000' }).date, 1765000000000);
+});
+
+test('impossible Gmail dates (1970, year 2626) fall back to the Date header, then to the fetch time', () => {
+  const header = (value: string) => ({ mimeType: 'text/plain', headers: [{ name: 'Date', value }] });
+  const tinyInternal = parseGmailMessage({ id: 'a', threadId: 'a', internalDate: '1000', payload: header('Tue, 08 Dec 2026 10:00:00 +0530') });
+  assert.equal(new Date(tinyInternal.date).toISOString(), '2026-12-08T04:30:00.000Z');
+  const before = Date.now();
+  const future = parseGmailMessage({ id: 'b', threadId: 'b', internalDate: String(Date.UTC(2626, 9, 5)), payload: header('Mon, 05 Oct 2626 10:00:00 +0000') });
+  assert.ok(future.date >= before && future.date <= Date.now());
 });
 
 /** A mailbox of bank alerts that answers Gmail search the way the API does: newest first, 500 per page. */
@@ -165,4 +175,31 @@ describe('Gmail sync', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, 
     assert.deepEqual(seen, ['x']);
     await sync.stop();
   });
+});
+
+test('stored email copies with impossible dates get the time they were stored', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, async () => {
+  const client = await MongoClient.connect(uri!);
+  const db = client.db(`finobix_mail_dates_${Date.now()}`);
+  try {
+    const stored = new Date('2026-12-09T05:00:00.000Z');
+    const good = new Date('2026-11-01T00:00:00.000Z');
+    await db.collection('mail_messages').insertMany([
+      { _id: 'epoch' as never, date: new Date(0), createdAt: stored },
+      { _id: 'future' as never, date: new Date(Date.UTC(2626, 9, 5)), createdAt: stored },
+      { _id: 'good' as never, date: good, createdAt: stored },
+    ]);
+    await db.collection('raw_messages').insertMany([
+      { _id: 'email' as never, source: 'email', receivedAt: new Date(Date.UTC(2626, 9, 5)), createdAt: stored },
+      { _id: 'sms' as never, source: 'sms', receivedAt: new Date(0), createdAt: stored },
+    ]);
+    assert.deepEqual(await repairImpossibleMailDates(db), { mailCopies: 2, financialEmails: 1 });
+    const dates = Object.fromEntries((await db.collection('mail_messages').find().toArray()).map((d) => [d._id, d.date.toISOString()]));
+    assert.deepEqual(dates, { epoch: stored.toISOString(), future: stored.toISOString(), good: good.toISOString() });
+    assert.equal((await db.collection('raw_messages').findOne({ _id: 'email' as never }))?.receivedAt.toISOString(), stored.toISOString());
+    assert.equal((await db.collection('raw_messages').findOne({ _id: 'sms' as never }))?.receivedAt.getTime(), 0);
+    assert.deepEqual(await repairImpossibleMailDates(db), { mailCopies: 0, financialEmails: 0 });
+  } finally {
+    await db.dropDatabase();
+    await client.close();
+  }
 });

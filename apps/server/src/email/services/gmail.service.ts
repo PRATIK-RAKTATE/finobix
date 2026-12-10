@@ -169,6 +169,12 @@ function collectParts(part: GmailPart | undefined, state: { text: string[]; html
   }
 }
 
+/** Mail dates before this are impossible for a Gmail message (Gmail launched in 2004). */
+export const EARLIEST_MAIL_TIME = Date.UTC(2000, 0, 1);
+/** A mail time Finobix can trust: after 2000 and not more than a day in the future (clock skew). */
+export const isPlausibleMailTime = (time: number, now = Date.now()) =>
+  Number.isFinite(time) && time >= EARLIEST_MAIL_TIME && time <= now + 86_400_000;
+
 export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
   const headers = new Map<string, string>();
   for (const header of raw.payload?.headers ?? []) {
@@ -190,10 +196,11 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
   const folderInfo = computeFolders(labelIds);
   const from = headers.get('from') ?? '';
   const dateHeader = headers.get('date');
-  // Gmail can send internalDate "0" (some imported mail): fall back to the Date header, then to now.
+  // Gmail can send an impossible internalDate ("0", or a year like 2626 copied from a broken Date
+  // header on imported mail): fall back to the Date header, then to the time it was fetched.
   const internalDate = Number(raw.internalDate);
   const headerDate = dateHeader ? Date.parse(dateHeader) : NaN;
-  const parsedDate = internalDate > 0 ? internalDate : headerDate > 0 ? headerDate : Date.now();
+  const parsedDate = isPlausibleMailTime(internalDate) ? internalDate : isPlausibleMailTime(headerDate) ? headerDate : Date.now();
 
   return {
     gmailMessageId: raw.id,
@@ -212,7 +219,7 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
     htmlBody: sanitizedHtml,
     messageIdHeader: headers.get('message-id'),
     referencesHeader: headers.get('references'),
-    date: Number.isFinite(parsedDate) ? parsedDate : Date.now(),
+    date: parsedDate,
     sizeEstimate: raw.sizeEstimate,
     attachments: state.attachments,
   };
