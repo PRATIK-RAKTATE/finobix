@@ -20,7 +20,7 @@ export function StatementStatus({ extraction }: { extraction: StatementExtractio
   );
 }
 
-/** "HDFC · card ··5270 · 1 Oct – 31 Oct 2026 · 32 rows" */
+/** "HDFC · card ··1234 · 1 Oct – 31 Oct 2026 · 32 rows" */
 export function statementSummary(e: StatementExtraction): string {
   const parts: string[] = [];
   if (e.institution) parts.push(e.institution);
