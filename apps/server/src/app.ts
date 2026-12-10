@@ -18,6 +18,7 @@ import type { Config } from './shared/config.js';
 import type { Database } from './shared/db.js';
 import { cors, errorHandler, notFoundHandler, requestId } from './shared/http.js';
 import { createStatementsModule } from './statements/index.js';
+import { BrainerStatementAi, type StatementAi } from './statements/ai.js';
 
 export interface FinobixApp {
   app: Express;
@@ -55,6 +56,7 @@ export async function createApp(options: {
   mailBlobs?: BlobStore;
   /** Override the mail AI (tests). */
   mailAi?: Parameters<typeof createMailModule>[0]['ai'];
+  statementAi?: StatementAi;
   /** Brainer's management Express app, mounted at /internal/brainer when an admin password is set. */
   brainerConsole?: Express;
   extractor?: Extractor;
@@ -94,6 +96,11 @@ export async function createApp(options: {
     requireUser: auth.requireUser,
     sink: finance.ingestEmails,
   });
+  const statements = await createStatementsModule({
+    db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
+    ai: options.statementAi ?? new BrainerStatementAi(options.brainer, finance.recordAiCall, rate),
+    otherPasswords: legacyItr?.pdfPasswords,
+  });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled
     || await database.db.listCollections({ name: 'mail_messages' }, { nameOnly: true }).hasNext();
@@ -103,7 +110,7 @@ export async function createApp(options: {
     aiWorkers: config.mail.aiWorkers,
     fetchOptions: { concurrency: config.mail.fetchConcurrency, backfills: config.mail.fetchBackfills },
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
-    passwords: legacyItr?.pdfPasswords,
+    passwords: async (userId) => [...await statements.passwords(userId), ...(await legacyItr?.pdfPasswords(userId) ?? [])],
   }) : undefined;
   if (config.mail.enabled && mail) {
     // The full download already reads every message: the finance-only sync waits until it is done.
@@ -113,7 +120,6 @@ export async function createApp(options: {
   if (mail) auth.addUserDataProvider(mail.userData);
   if (legacyItr) auth.addUserDataProvider(legacyItr.userData);
   auth.addUserDataProvider(email.userData);
-  const statements = await createStatementsModule(database.db, options.blobs, auth.requireUser);
   auth.addUserDataProvider(statements.userData);
 
   const app = express();
@@ -181,9 +187,10 @@ export async function createApp(options: {
       finance.startWorkers();
       email.startWorkers();
       if (config.mail.enabled) mail?.startWorkers();
+      statements.startWorkers();
     },
     async close() {
-      await Promise.all([finance.close(), email.close(), mail?.close()]);
+      await Promise.all([finance.close(), email.close(), mail?.close(), statements.close()]);
     },
   };
 }

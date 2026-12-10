@@ -1283,6 +1283,137 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /statements/{id}:
+    get:
+      tags:
+        - Statements
+      operationId: getStatementUpload
+      summary: One statement with its reading status, period, totals and problems
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      responses:
+        "200":
+          description: Statement
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/rows:
+    get:
+      tags:
+        - Statements
+      operationId: listStatementRows
+      summary: Transactions read from the statement, in statement order
+      description: Rows exist once reading finished (verified or needs_review). Each row lists the checks it did not pass in `flags`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1000
+        - name: cursor
+          in: query
+          description: Row index to continue after (`meta.pagination.nextCursor`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StatementRow"
+                  meta:
+                    type: object
+                    properties:
+                      pagination:
+                        $ref: "#/components/schemas/Pagination"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/extract:
+    post:
+      tags:
+        - Statements
+      operationId: rereadStatementUpload
+      summary: Read the statement again from the start
+      description: Allowed once reading has finished (verified, needs_review, needs_password or failed); 409 while it is being read.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/password:
+    post:
+      tags:
+        - Statements
+      operationId: unlockStatementUpload
+      summary: Give the password of a locked statement PDF
+      description: The password is checked against the PDF (422 when wrong), saved encrypted, and also tried on locked bank PDFs in mail.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        "202":
+          description: Unlocked and queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /ai/calls:
     get:
       tags:
@@ -2501,7 +2632,7 @@ components:
             - "null"
     StatementUpload:
       type: object
-      required: [id, filename, sizeBytes, createdAt]
+      required: [id, filename, sizeBytes, createdAt, extraction]
       properties:
         id:
           type: string
@@ -2515,6 +2646,49 @@ components:
         createdAt:
           type: string
           format: date-time
+        extraction:
+          $ref: "#/components/schemas/StatementExtraction"
+    StatementExtraction:
+      type: object
+      description: Row-by-row reading of the statement. Money in integer paise.
+      required: [status, pagesTotal, pagesRead, rowCount, flaggedRows, institution, accountLast4, kind, periodFrom, periodTo, openingPaise, closingPaise, debitPaise, creditPaise, reconciled, differencePaise, problems, error, updatedAt, finishedAt]
+      properties:
+        status:
+          type: string
+          enum: [queued, reading, verified, needs_review, needs_password, failed]
+          description: verified = every check passed (totals reconcile, every amount is printed, independent readings agree).
+        pagesTotal: { type: [integer, "null"] }
+        pagesRead: { type: integer }
+        rowCount: { type: integer }
+        flaggedRows: { type: integer, description: Rows the checks could not confirm }
+        institution: { type: [string, "null"] }
+        accountLast4: { type: [string, "null"] }
+        kind: { type: [string, "null"], enum: [bank, credit_card, other, null] }
+        periodFrom: { type: [string, "null"], format: date }
+        periodTo: { type: [string, "null"], format: date }
+        openingPaise: { type: [integer, "null"], description: Bank opening balance or card previous balance, as printed }
+        closingPaise: { type: [integer, "null"], description: Bank closing balance or card total due, as printed }
+        debitPaise: { type: [integer, "null"] }
+        creditPaise: { type: [integer, "null"] }
+        reconciled: { type: [boolean, "null"], description: "opening ± rows = closing; null when a balance was not printed" }
+        differencePaise: { type: [integer, "null"] }
+        problems: { type: array, items: { type: string } }
+        error: { type: [string, "null"] }
+        updatedAt: { type: [string, "null"], format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+    StatementRow:
+      type: object
+      required: [index, page, date, narration, ref, direction, amountPaise, balancePaise, flags]
+      properties:
+        index: { type: integer, minimum: 0 }
+        page: { type: integer, minimum: 1 }
+        date: { type: string, format: date }
+        narration: { type: string }
+        ref: { type: [string, "null"], description: UPI ref, RRN, cheque or reference number from the narration }
+        direction: { type: string, enum: [debit, credit] }
+        amountPaise: { type: integer, minimum: 1 }
+        balancePaise: { type: [integer, "null"] }
+        flags: { type: array, items: { type: string }, description: Checks this row did not pass; empty when confirmed }
     StatementUploadResponse:
       type: object
       required: [data]

@@ -12,6 +12,13 @@ Last updated: 8 Dec 2026
 
 ---
 
+## Statement reading · 10 Dec 2026
+- Every uploaded statement PDF is read row by row in the background (`apps/server/src/statements/`): 2–3 pages per AI call, two independent readings per chunk, up to 3 re-reads told exactly which check failed, single-page fallback, scanned pages via vision, password-locked PDFs ask for the password (saved encrypted, also tried on mail PDFs). Progress is saved per chunk, so restarts resume.
+- Checks without AI: every amount must be printed on its page, rows ≥ date-and-amount lines per page, bank running balance, and opening ± rows = closing (card: previous balance + charges − credits = total due; HDFC's rupee-rounded total due accepted within ₹1).
+- Statuses: verified / needs review (with the reasons and flagged rows) / needs password / failed (Retry). Existing uploads are queued on start.
+- Web: status on the Statements tab; `/statements/:id` shows the summary, reconciliation and every row with its flags (owner's exception for the statement pages).
+- Real run on four card statements (Axis Magnus, HDFC Infinia ×2, AMEX): all verified, 10 / 17 / 54 / 17 rows, totals reconcile.
+
 ## Full-mailbox store · 8 Dec 2026
 
 Plan and owner decisions: [`docs/plans/full-mailbox-pipeline.md`](docs/plans/full-mailbox-pipeline.md). Behind `MAIL_PIPELINE_ENABLED` (default `false`). The old bank/receipt sync keeps running and still creates the transactions.

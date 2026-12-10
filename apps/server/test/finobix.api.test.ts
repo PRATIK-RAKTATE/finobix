@@ -580,7 +580,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const res = await call('GET', '/v1/me/export', { token });
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads']);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads', 'statementRows']);
     assert.equal(res.json.data.user.email, 'asha@example.com');
     assert.ok(res.json.data.transactions.length >= 4);
     assert.ok(res.json.data.balances.length >= 2);

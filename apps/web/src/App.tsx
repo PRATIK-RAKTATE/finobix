@@ -13,6 +13,7 @@ import { MailsPage } from './pages/MailsPage';
 import { PrivacyPage, TermsPage } from './pages/legal/LegalPages';
 import { ReviewPage } from './pages/ReviewPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { StatementDetailPage } from './pages/StatementDetailPage';
 import { StatementsPage } from './pages/StatementsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 
@@ -68,6 +69,7 @@ export function App() {
                     <Route path="/add" element={<AddPage />} />
                     <Route path="/mails" element={<MailsPage />} />
                     <Route path="/statements" element={<StatementsPage />} />
+                    <Route path="/statements/:id" element={<StatementDetailPage />} />
                     <Route path="/ai" element={<AiActivityPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
                   </Route>
