@@ -1,8 +1,21 @@
 import { read, utils } from 'xlsx';
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy, renderPageAsImage } from 'unpdf';
-import type { DocumentTextResult } from '../extraction.types.js';
-import { htmlToPlainText } from '../../email/services/sanitize.service.js';
+import { htmlToPlainText } from './sanitize.service.js';
+
+export type TextExtractionMethod = 'pdf_text' | 'pdf_vision' | 'image_vision' | 'docx' | 'html' | 'plain';
+
+export type DocumentTextResult =
+  | {
+      ok: true;
+      method: TextExtractionMethod;
+      text: string;                  // full extracted text ('' when only images)
+      pages: number;
+      pageTexts?: string[];
+      /** data:image/png;base64,... page images for vision when the PDF/image has no text layer (max 3) */
+      images: string[];
+    }
+  | { ok: false; reason: 'needs_password' | 'unsupported' | 'empty' | 'error'; message: string };
 
 export const MAX_EXTRACTED_CHARS = 200_000;
 export const MIN_IMAGE_BYTES = 15 * 1024;

@@ -51,11 +51,6 @@ const accountReads = [
   '/v1/email/accounts',
   '/v1/mail/(?:stats|search|messages)',
   `/v1/mail/messages/${item}(?:/html|/attachments/${item})?`,
-  '/v1/itr/(?:consent|scan/status|mailboxes/primary|settings|reconcile/summary|transactions)',
-  '/v1/itr/(?:documents|bills|statements)',
-  `/v1/itr/(?:documents|bills|statements)/${item}(?:/file)?`,
-  `/v1/itr/statements/${item}/(?:rows|review)`,
-  `/v1/itr/transactions/${item}/${item}`,
 ].map(path => new RegExp(`^${path}$`));
 
 export function allowsAccountAccess(method: string, path: string): boolean {

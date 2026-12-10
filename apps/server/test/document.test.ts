@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ZipArchive } from 'archiver';
-import { buildPdf } from './pdf.js';
-import { detectDocumentKind, extractDocumentText, joinPdfPages, openWithPasswords } from '../../src/itr/services/document.service.js';
+import { buildPdf } from './itr/pdf.js';
+import { detectDocumentKind, extractDocumentText, joinPdfPages, openWithPasswords } from '../src/email/services/document.service.js';
 
 async function buildDocx(paragraphs: string[]): Promise<Buffer> {
   const zip = new ZipArchive({ zlib: { level: 1 } });

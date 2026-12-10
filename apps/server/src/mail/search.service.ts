@@ -1,4 +1,3 @@
-import type { ItrSourceAmount } from '@finobix/contracts';
 import type { Filter } from 'mongodb';
 import type { MailCollections, MailMessage } from './models.js';
 
@@ -17,7 +16,6 @@ export type BillQuery = {
   limit?: number;
 };
 
-export type StatementPayment = { amountPaise: number; date: string; text: string };
 
 export type BillCandidate = {
   message: MailMessage;
@@ -55,69 +53,6 @@ export function narrationTerms(text: string): string[] {
  */
 export class MailSearch {
   constructor(private readonly c: MailCollections) {}
-
-  async bodyAmounts(userId: string, mailIds: string[]) {
-    const amounts = new Map<string, ItrSourceAmount>();
-    if (!mailIds.length) return amounts;
-    const messages = await this.c.messages.find({
-      userId, _id: { $in: mailIds }, 'extract.amountGrounded': true,
-      'extract.attachmentsRead': { $size: 0 }, 'extract.fromImages': false,
-    }, { projection: { 'extract.amountPaise': 1, 'extract.foreignAmount': 1 } }).toArray();
-    for (const { _id, extract } of messages) {
-      if (extract && (extract.amountPaise != null || extract.foreignAmount)) {
-        amounts.set(_id, { amountPaise: extract.amountPaise ?? null, foreignAmount: extract.foreignAmount ?? null });
-      }
-    }
-    return amounts;
-  }
-
-  extractedMessage(userId: string, accountId: string, gmailId: string) {
-    return this.c.messages.findOne({ userId, accountId, gmailId, 'extract.amountGrounded': true, 'extract.fromImages': { $ne: true } });
-  }
-
-  /** Finds the best grounded candidate per payment with one indexed query for the whole batch. */
-  async statementPayments(userId: string, payments: StatementPayment[], eligible: (message: MailMessage, sameDay: boolean) => boolean, shouldYield?: () => Promise<boolean>) {
-    if (!payments.length) return [];
-    const rowsByDay = new Map<string, number[]>();
-    const searches = payments.map((payment, i) => {
-      const date = dayMs(payment.date);
-      for (let offset = -7; offset <= 3; offset++) {
-        const day = ymd(date + offset * DAY);
-        const rows = rowsByDay.get(day) ?? [];
-        rows.push(i);
-        rowsByDay.set(day, rows);
-      }
-      const tolerance = Math.max(100, Math.round(payment.amountPaise * 0.005));
-      return {
-        'extract.amountPaise': { $gte: payment.amountPaise - tolerance, $lte: payment.amountPaise + tolerance },
-        'extract.txnDate': { $gte: ymd(date - 7 * DAY), $lte: ymd(date + 3 * DAY) },
-      };
-    });
-    const terms = payments.map(payment => narrationTerms(payment.text));
-    const best = new Map<number, { message: MailMessage; score: number }>();
-    const found = this.c.messages.find({
-      userId, 'extract.amountGrounded': true, 'extract.fromImages': { $ne: true }, 'extract.direction': { $ne: 'credit' }, $or: searches,
-    }).batchSize(100);
-    for await (const message of found) {
-      if (await shouldYield?.()) break;
-      const extract = message.extract!;
-      if (extract.amountPaise === null) continue;
-      const content = new Set([message.subject, message.fromEmail, extract.title, extract.merchant, extract.reference, extract.summary]
-        .filter(Boolean).join(' ').toLowerCase().split(/[^a-z0-9]+/));
-      for (const i of rowsByDay.get(extract.txnDate) ?? []) {
-        const row = payments[i];
-        const days = Math.abs(dayMs(row.date) - dayMs(extract.txnDate)) / DAY;
-        const diff = Math.abs(row.amountPaise - extract.amountPaise);
-        if (!eligible(message, days === 0 && diff === 0)) continue;
-        const merchant = terms[i].some(term => content.has(term));
-        if (diff === 0 ? !merchant && days > 3 : !merchant || diff > Math.max(100, row.amountPaise * 0.005)) continue;
-        const score = (diff === 0 ? 50 : 40) + (merchant ? 20 : 0) + 3 * (10 - days);
-        const previous = best.get(i);
-        if (!previous || score > previous.score || (score === previous.score && message._id < previous.message._id)) best.set(i, { message, score });
-      }
-    }
-    return [...new Map([...best.values()].map(({ message }) => [message._id, message])).values()];
-  }
 
   async findBills(userId: string, q: BillQuery): Promise<BillCandidate[]> {
     const limit = Math.min(q.limit ?? 10, 50);

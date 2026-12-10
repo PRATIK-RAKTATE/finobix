@@ -4,10 +4,8 @@ import type { Collection, Db } from 'mongodb';
 import { z } from 'zod';
 import { logger } from '../brainer/observe.js';
 import { ApiError, ok, parse } from '../shared/http.js';
-import type { BlobStore } from '../shared/blob-store.js';
 import type { UserDataProvider } from '../shared/user-data.js';
 import { emailAccounts, type EmailAccount } from './models.js';
-import { createEmailSource, type EmailSource } from './services/attachment.service.js';
 import { CryptoService } from './services/crypto.service.js';
 import { GmailAuthError, GmailService, isReadOnlyGmailGrant, type OAuthCredentials } from './services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR, EmailSyncService, type EmailSink } from './services/sync.service.js';
@@ -21,7 +19,6 @@ export interface EmailModule {
   callbackRouter: Router;
   /** Export / deletion of the user's connected mailboxes (tokens are revoked on delete). */
   userData: UserDataProvider;
-  source?: EmailSource;
   /** Read-only Gmail client and the mailbox rows, for the full-mailbox store (`mail` module). */
   gmail: GmailService;
   accounts: Collection<EmailAccount>;
@@ -76,12 +73,10 @@ export async function createEmailModule(options: {
   webAppUrl: string;
   requireUser: RequestHandler;
   sink: EmailSink;
-  itrBlobs?: BlobStore;
 }): Promise<EmailModule> {
   const accounts = await emailAccounts(options.db);
   const crypto = new CryptoService(options.encryptionSecret);
   const gmail = new GmailService(accounts, crypto, options.env);
-  const source = options.itrBlobs && await createEmailSource(options.db, accounts, gmail, options.itrBlobs);
   const sync = new EmailSyncService(accounts, gmail, options.sink);
 
   const returnUrl = (path: string, params: Record<string, string>) => {
@@ -178,7 +173,6 @@ export async function createEmailModule(options: {
   return {
     router,
     callbackRouter,
-    source,
     userData,
     gmail,
     accounts,

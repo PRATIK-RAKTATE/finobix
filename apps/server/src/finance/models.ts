@@ -86,10 +86,6 @@ export interface CaptureDoc {
   attempts: number;
   claimUntil: Date | null;
   error: string | null;
-  /** A completed receipt is copied to ITR under the user's ITR work lease. */
-  itrForward?: boolean;
-  itrDocumentId?: string;
-  itrForwardAfter?: Date;
   transactionId: string | null;
   createdAt: Date;
   updatedAt: Date;

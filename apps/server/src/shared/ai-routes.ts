@@ -6,7 +6,7 @@ import { activeVersion, type Repository } from '../brainer/repository.js';
 import { buildRuntime } from '../brainer/runtime.js';
 
 /**
- * Default Brainer routes for every AI call Finobix makes (Finance and ITR).
+ * Default Brainer routes for every AI call Finobix makes (finance and mail).
  * The server fills in any of these that are missing when it starts; a route an
  * admin has set (Brainer console, /internal/brainer) is never touched.
  * `scripts/seed-ai-routes.mjs` resets them to these defaults on purpose.

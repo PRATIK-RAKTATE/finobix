@@ -1,17 +1,5 @@
-/**
- * Statement reconciliation — shared contract.
- *
- * Bank / card / UPI statements are uploaded (or imported from an ITR email item), parsed into
- * transactions, and matched against `email_expenses` bills. Both the backend and the client code
- * against this file; the client mirrors the DTOs in client/src/modules/email/api/emailApi.ts.
- * Change only by agreement. Design: statement_reconciliation_plan.md.
- */
-import { z } from 'zod';
+import type { ItrColumnMapping as ColumnMapping } from '@finobix/contracts';
 import type { ModelUsage } from './extraction.types.js';
-
-// ---------------------------------------------------------------------------
-// Enumerations
-// ---------------------------------------------------------------------------
 
 export const STATEMENT_KINDS = ['bank', 'credit_card', 'upi', 'wallet', 'unknown'] as const;
 export type StatementKind = typeof STATEMENT_KINDS[number];
@@ -27,9 +15,6 @@ export type TxnKind = typeof TXN_KINDS[number];
 export const MATCH_STATUSES = ['unmatched', 'suggested', 'auto_matched', 'confirmed', 'rejected', 'ignored'] as const;
 export type MatchStatus = typeof MATCH_STATUSES[number];
 
-/** Statuses a re-run of the matcher must never overwrite. */
-export const LOCKED_MATCH_STATUSES: MatchStatus[] = ['confirmed', 'rejected', 'ignored'];
-
 export type MatchReasonCode =
   | 'ref_in_narration'      // invoice/order/UPI ref of the bill appears in the narration (or vice versa)
   | 'amount_exact' | 'amount_close' | 'amount_fx' | 'amount_sum'   // amount_sum = one txn covers several bills
@@ -44,60 +29,6 @@ export type MatchReasonCode =
 
 export type MatchReason = { code: MatchReasonCode; detail: string; positive: boolean };
 
-/** Thresholds (see plan §5.3). */
-export const AUTO_MATCH_SCORE = 0.92;
-export const AUTO_MATCH_LEAD = 0.15;
-export const SUGGEST_SCORE = 0.55;
-export const HIGH_CONFIDENCE = 0.85;
-export const MEDIUM_CONFIDENCE = 0.60;
-export const TIE_MARGIN = 0.05;
-
-// ---------------------------------------------------------------------------
-// Column mapping (spreadsheets)
-// ---------------------------------------------------------------------------
-
-/** Zero-based column indexes into the sheet; headerRow is the zero-based row index of the header. */
-export { ItrColumnMapping as columnMappingSchema, type ItrColumnMapping as ColumnMapping } from '@finobix/contracts';
-import type { ItrColumnMapping as ColumnMapping } from '@finobix/contracts';
-
-// ---------------------------------------------------------------------------
-// AI schemas (strict JSON-schema compatible: every key required, optional values nullable)
-// ---------------------------------------------------------------------------
-
-/** One chunk of PDF pages → transactions. Amounts are positive numbers. */
-export const statementChunkSchema = z.object({
-  institution: z.string().nullable(),
-  accountMask: z.string().nullable(),          // last 4 only, e.g. "XX1234"
-  kind: z.enum(STATEMENT_KINDS),
-  periodFrom: z.string().nullable(),           // ISO yyyy-mm-dd
-  periodTo: z.string().nullable(),
-  openingBalance: z.number().nullable(),
-  closingBalance: z.number().nullable(),
-  transactions: z.array(z.object({
-    page: z.number().int(),                    // 1-based page in the whole PDF
-    date: z.string(),                          // ISO yyyy-mm-dd
-    narration: z.string(),
-    ref: z.string().nullable(),
-    debit: z.number().nullable(),
-    credit: z.number().nullable(),
-    balance: z.number().nullable(),
-    originalAmount: z.number().nullable(),     // foreign currency rows on card statements
-    originalCurrency: z.string().nullable(),
-  }).strict()),
-}).strict();
-export type StatementChunkExtraction = z.infer<typeof statementChunkSchema>;
-
-/** AI tie-break between near-equal candidates. */
-export const matchTiebreakSchema = z.object({
-  expenseId: z.string().nullable(),
-  reason: z.string(),
-}).strict();
-
-// ---------------------------------------------------------------------------
-// Mongo documents
-// ---------------------------------------------------------------------------
-
-/** Collection `email_statements` */
 export type BankStatement = {
   _id: string;
   fy: string;                         // FY the user filed it under (rows carry their own fy)
@@ -177,12 +108,3 @@ export type StatementTxn = {
   createdAt: number;
   updatedAt: number;
 };
-
-/** Added to EmailExpense (kept in sync by the matcher). */
-export type ExpensePayment = {
-  status: 'found' | 'suggested' | 'none';
-  txnIds: string[];
-  paidOn?: string;                    // ISO date of the (first) matched txn
-  via?: string;                       // "HDFC Bank XX1234"
-};
-

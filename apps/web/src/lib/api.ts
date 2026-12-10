@@ -414,36 +414,6 @@ export async function requestBlob(path: string): Promise<{ blob: Blob; filename:
   return { blob: await res.blob(), filename };
 }
 
-/** Multipart POST with upload progress (fetch can't report it). */
-export function requestUpload<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<Envelope<T>> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_BASE_URL}${path}`);
-    xhr.setRequestHeader('Accept', 'application/json, application/problem+json');
-    const token = getToken();
-    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) onProgress(Math.round((event.loaded / event.total) * 100));
-    };
-    xhr.onerror = () => reject(new ApiClientError(0, { code: 'NETWORK_ERROR', title: 'Upload failed', detail: `Could not connect to ${API_BASE_URL}.` }));
-    xhr.onload = () => {
-      if (xhr.status === 401) {
-        setToken(null);
-        onUnauthorizedHandler?.();
-      }
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(parsed as unknown as Envelope<T>);
-      else reject(new ApiClientError(xhr.status, parsed as ProblemDetails));
-    };
-    xhr.send(form);
-  });
-}
-
 // ─── Endpoint Methods ───────────────────────────────────────────────────────
 
 export const api = {

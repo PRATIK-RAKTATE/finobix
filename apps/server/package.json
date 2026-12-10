@@ -13,7 +13,7 @@
     "dev": "node --env-file-if-exists=../../.env --import ./register-tsx.mjs --watch src/index.ts",
     "start": "node --env-file-if-exists=../../.env --import ./register-tsx.mjs src/index.ts",
     "typecheck": "tsc -p tsconfig.json && node scripts/check-storage-imports.js",
-    "test": "node scripts/check-storage-imports.js && node --env-file-if-exists=../../.env.test --import ./register-tsx.mjs --test test/*.test.ts test/itr/*.test.ts test/r2store/*.test.js",
+    "test": "node scripts/check-storage-imports.js && node --env-file-if-exists=../../.env.test --import ./register-tsx.mjs --test test/*.test.ts test/r2store/*.test.js",
     "admin:open-account": "node scripts/open-account.mjs",
     "reparse:sms": "node --env-file-if-exists=../../.env --import ./register-tsx.mjs scripts/reparse-sms.ts"
   },

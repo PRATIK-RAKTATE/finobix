@@ -48,8 +48,6 @@ export async function createFinanceModule(options: {
   rawMessageRetentionDays?: number;
   aiRate?: AiRate;
   mailboxSourceRefs?: boolean;
-  forwardReceipts?: boolean;
-  transactionBill?: (userId: string, id: string) => Promise<unknown>;
 }): Promise<FinanceModule> {
   const collections = await financeCollections(options.db);
   const migrated = await hasMailboxSourceRefs(options.db);
@@ -63,9 +61,9 @@ export async function createFinanceModule(options: {
   const aiSettings = new AiSettingsService(options.db);
   await aiSettings.init();
   const ingest = new IngestService(collections, transactions);
-  const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate), options.forwardReceipts,
+  const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate),
     async () => (await aiSettings.get()).aiCategorization);
-  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits, transactionBill: options.transactionBill });
+  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
   const retention = new RetentionService(collections, options.blobs, options.rawMessageRetentionDays);
   const userData = new FinanceUserData(collections, options.blobs);
   let stop: (() => Promise<void>) | undefined;

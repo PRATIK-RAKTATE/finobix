@@ -1,4 +1,4 @@
-import type { Collection, Db } from 'mongodb';
+import type { Db } from 'mongodb';
 import type { z } from 'zod';
 import type { ItrBillDto, ItrBillEdits, ItrBillFields, ItrColumnMapping, ItrDocumentDto, ItrMailboxSearch, ItrMissingStatementSms, ItrRunDto, ItrRowVerification, ItrSettingsInput, ItrStatementVerification, ItrStatementStatus } from '@finobix/contracts';
 import type { EncryptedSecret } from '../email/models.js';
@@ -190,7 +190,7 @@ export type UserWork = {
   reconcileRevision?: number;
 };
 
-export async function itrCollections(db: Db) {
+export function itrCollections(db: Db) {
   const c = {
     documents: db.collection<ItrDocument>('itr_documents'),
     bills: db.collection<Bill>('itr_bills'),
@@ -204,41 +204,5 @@ export async function itrCollections(db: Db) {
     budgets: db.collection<{ _id: string; userId: string; month: string; reservedMicros: number }>('itr_ai_budgets'),
     originals: db.collection<{ _id: string; userId: string; key: string }>('itr_blobs'),
   };
-  await c.bills.createIndex({ userId: 1, fy: 1, messageId: 1, attachmentId: 1 }, {
-    name: 'gmail_bill_identity', unique: true, partialFilterExpression: { messageId: { $type: 'string' } },
-  });
-  // The prototype's full unique index treated every uploaded bill as the same null message.
-  await c.bills.dropIndex('userId_1_fy_1_messageId_1_attachmentId_1').catch(error => {
-    if (error?.code !== 27 && error?.code !== 26) throw error;
-  });
-  await Promise.all([
-    c.documents.createIndex({ userId: 1, fy: 1, sha256: 1, captureId: 1 }, { unique: true }),
-    c.documents.createIndex({ status: 1, userId: 1, createdAt: 1 }),
-    c.documents.createIndex({ userId: 1, createdAt: -1, _id: -1 }),
-    c.bills.createIndex({ userId: 1, uploadId: 1 }),
-    c.bills.createIndex({ userId: 1, uploadId: 1, 'pages.from': 1 }, {
-      unique: true, partialFilterExpression: { uploadId: { $type: 'string' }, 'pages.from': { $type: 'number' } },
-    }),
-    c.bills.createIndex({ userId: 1, fy: 1, status: 1, createdAt: -1, _id: -1 }),
-    c.bills.createIndex({ userId: 1, runId: 1, status: 1 }),
-    c.bills.createIndex({ userId: 1, statementSearchIds: 1, status: 1 }, { sparse: true }),
-    c.runs.createIndex({ userId: 1, active: 1 }, { unique: true, partialFilterExpression: { active: true } }),
-    c.runs.createIndex({ userId: 1, fy: 1, startedAt: -1 }),
-    c.statements.createIndex({ userId: 1, sha256: 1 }, { unique: true }),
-    c.statements.createIndex({ userId: 1, fy: 1, createdAt: -1, _id: -1 }),
-    c.rows.createIndex({ userId: 1, statementId: 1, dedupeKey: 1 }, { unique: true }),
-    c.rows.createIndex({ userId: 1, fy: 1, date: -1, _id: -1 }),
-    c.rows.createIndex({ userId: 1, statementId: 1, rowIndex: 1 }),
-    c.settings.createIndex({ userId: 1 }, { unique: true }),
-    c.matches.createIndex({ userId: 1, source: 1, transactionId: 1 }, { unique: true }),
-    c.matches.createIndex({ userId: 1, billIds: 1, status: 1 }),
-    c.work.createIndex({ userId: 1 }, { unique: true }),
-    c.mappings.createIndex({ userId: 1, fingerprint: 1 }, { unique: true }),
-    c.budgets.createIndex({ userId: 1, month: 1 }, { unique: true }),
-    c.originals.createIndex({ userId: 1, key: 1 }, { unique: true }),
-  ]);
   return c;
 }
-
-export type ItrCollections = Awaited<ReturnType<typeof itrCollections>>;
-export type TransactionCollection = Collection<import('../finance/models.js').TransactionDoc>;

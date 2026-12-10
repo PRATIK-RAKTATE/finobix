@@ -18,7 +18,7 @@ import { BrainerMailAi, type MailAi } from './ai.service.js';
 import { MailFetchService, type FetchOptions } from './fetch.service.js';
 import { MAIL_TYPES, NON_FINANCE_TYPES, mailCollections, type MailCollections, type MailMessage } from './models.js';
 import { MAX_ATTEMPTS, MailPipeline } from './pipeline.service.js';
-import { MailPoster, storedMailBills, type MailBillSink, type StoredMailBills } from './post.service.js';
+import { MailPoster } from './post.service.js';
 import { MailSearch } from './search.service.js';
 import { backfillAiPriority, MailStore } from './store.service.js';
 
@@ -34,8 +34,6 @@ export interface MailModule {
   pipeline: MailPipeline;
   search: MailSearch;
   poster: MailPoster;
-  /** For ITR statement matching: the stored mail that is the bill behind a statement row. */
-  storedBills: StoredMailBills;
   collections: MailCollections;
   resumeAi(userId: string): Promise<{ requeued: number; processing: boolean }>;
   startWorkers(): void;
@@ -131,9 +129,7 @@ export async function createMailModule(options: {
   /** Where extracted payments go. Without them the mail is only summarized and searchable. */
   transactions?: TransactionsService;
   transactionDocs?: Collection<TransactionDoc>;
-  /** ITR Help, when on: bills, receipts and tax documents become bill candidates. */
-  bills?: MailBillSink;
-  /** Saved PDF passwords (ITR Help settings) for locked attachments. */
+  /** Previously saved PDF passwords for locked attachments. */
   passwords?: (userId: string) => Promise<string[]>;
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
@@ -142,13 +138,12 @@ export async function createMailModule(options: {
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
   const ai = options.ai ?? new BrainerMailAi(options.brainer, options.recordAiCall, options.rate);
-  const poster = new MailPoster(c, store, options.accounts, {
-    transactions: options.transactions, transactionDocs: options.transactionDocs, bills: () => options.bills,
+  const poster = new MailPoster(c, {
+    transactions: options.transactions, transactionDocs: options.transactionDocs,
   });
   const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, options.passwords,
     async (doc) => { await poster.post(doc); });
   const search = new MailSearch(c);
-  const storedBills = storedMailBills(search, poster);
 
   const router = express.Router();
   router.use(options.requireUser);
@@ -434,7 +429,6 @@ export async function createMailModule(options: {
     pipeline,
     search,
     poster,
-    storedBills,
     collections: c,
     async resumeAi(userId) {
       if (stopping.signal.aborted) throw new ApiError('SERVICE_UNAVAILABLE');

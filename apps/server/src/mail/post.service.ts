@@ -1,13 +1,9 @@
 import type { Collection, Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
-import type { EmailAccount } from '../email/models.js';
 import type { TransactionDoc } from '../finance/models.js';
 import type { NewTransaction, TransactionsService } from '../finance/transactions.service.js';
-import { MIN_IMAGE_BYTES } from '../itr/services/document.service.js';
 import { istDate } from './pipeline.service.js';
-import type { MailCollections, MailExtract, MailMessage, MailPosting, MailType } from './models.js';
-import type { MailSearch, StatementPayment } from './search.service.js';
-import type { MailStore } from './store.service.js';
+import type { MailCollections, MailMessage, MailPosting, MailType } from './models.js';
 
 const DAY = 86_400_000;
 const CLAIM_MS = 5 * 60_000;
@@ -20,49 +16,11 @@ const MAX_BILL_FILES = 5;
 const PAYMENT_TYPES = new Set<MailType>(['bank_alert', 'card_alert', 'bill', 'receipt', 'invoice', 'insurance', 'investment', 'salary', 'refund', 'subscription', 'other']);
 /** Alerts carry the exact time; the 10-minute duplicate check against SMS is enough for them. */
 const ALERT_TYPES = new Set<MailType>(['bank_alert', 'card_alert']);
-/** Mail of these types becomes an ITR bill (the document behind a payment or a deduction). */
-const BILL_TYPES = new Set<MailType>(['bill', 'receipt', 'invoice', 'insurance', 'investment', 'subscription', 'tax_doc', 'statement']);
-const BILL_FILE = /pdf|word|officedocument\.wordprocessing|image\/(?:png|jpe?g|webp)|\.(?:pdf|docx|png|jpe?g|webp)$/i;
-const STATEMENT_FILE = /spreadsheet|excel|csv|\.(?:xlsx?|csv)$/i;
-const DECORATIVE_IMAGE = /^(?:image\d*|logo|icon|banner|spacer|signature|footer|header|facebook|twitter|linkedin|instagram|youtube)[\w -]*\./i;
-
-/** One finance mail handed to ITR Help to become bill candidates. */
-export type MailBillInput = {
-  mailId: string;
-  accountId: string;
-  mailbox?: string;
-  subject: string;
-  fromEmail: string;
-  date: number;
-  transactionId: string | null;
-  bodyText: string;
-  attachments: { id: string; filename: string; mimeType: string; sha256: string; read: () => Promise<Buffer> }[];
-  /** What the mail pipeline's AI read from this mail, so ITR can fill the bill in without reading it again. */
-  extract?: MailExtract | null;
-  mailType?: MailType | null;
-};
-
-/** Implemented by the ITR module: turns a mail into bill candidates that ITR's own extractor then reads. */
-export interface MailBillSink {
-  /** `prefill`: fill the bill in from `input.extract` (ready to match now) instead of queueing an AI read. */
-  fromMail(userId: string, input: MailBillInput, options?: { prefill?: boolean }): Promise<string[]>;
-  /** Rejects the not-yet-approved bills of a mail the user marked as not financial. */
-  forget(userId: string, mailId: string): Promise<void>;
-}
-
-/** Statement rows look up their bill in stored mail through this. */
-export interface StoredMailBills {
-  forStatementRow(userId: string, row: StatementPayment): Promise<MailBillInput[]>;
-  forStatementRows(userId: string, rows: StatementPayment[], shouldYield?: () => Promise<boolean>): AsyncIterable<MailBillInput>;
-  forMessage(userId: string, accountId: string, gmailId: string): Promise<MailBillInput | undefined>;
-  bodyAmounts: MailSearch['bodyAmounts'];
-}
-
 /** Why an extracted mail is not added as a transaction, or null when it is. */
 export function transactionSkipReason(doc: Pick<MailMessage, 'extract' | 'mailType'>, now = Date.now()): string | null {
   const e = doc.extract;
   if (!e) return 'Not read yet.';
-  if (doc.mailType === 'statement') return 'A statement lists many payments. Import it from ITR Help → Statements.';
+  if (doc.mailType === 'statement') return 'A statement lists multiple payments.';
   if (doc.mailType === 'tax_doc') return 'A tax document, not a payment.';
   if (doc.mailType && !PAYMENT_TYPES.has(doc.mailType)) return 'Not a payment email.';
   // moneyMoved is missing on mail read before it existed; the direction still says whether money moved.
@@ -71,13 +29,6 @@ export function transactionSkipReason(doc: Pick<MailMessage, 'extract' | 'mailTy
   if (!e.amountGrounded && !e.fromImages) return 'The amount the AI read is not written in the email, so it was not added.';
   if (Date.parse(`${e.txnDate}T00:00:00+05:30`) > now + DAY) return 'The payment date is in the future.';
   return null;
-}
-
-export function isBillWorthy(doc: Pick<MailMessage, 'extract' | 'mailType'>): boolean {
-  const e = doc.extract;
-  if (!e) return false;
-  if (doc.mailType && BILL_TYPES.has(doc.mailType)) return true;
-  return !!e.itrSectionHint;
 }
 
 /** When the payment happened: the mail's own time when it is about the same day, else noon IST on the stated date. */
@@ -115,55 +66,13 @@ export function toNewTransaction(doc: MailMessage): NewTransaction {
   };
 }
 
-/**
- * The bill behind a statement row, from stored mail. Only confident hits count:
- * the same amount with the merchant text or within 3 days, or a close amount with the text.
- */
-export function storedMailBills(search: MailSearch, poster: MailPoster): StoredMailBills {
-  const eligible = (message: MailMessage, sameDay: boolean) => {
-    if (message.mailType === 'statement' || message.mailType === 'tax_doc') return false;
-    if (isBillWorthy(message)) return true;
-    const extracted = message.extract!;
-    return sameDay && extracted.direction === 'debit' && extracted.moneyMoved !== false
-      && (message.mailType === 'other' || !message.mailType)
-      && (extracted.moneyMoved === true || /payment (?:successful|received|confirmed)|paid successfully/i.test(message.subject + ' ' + extracted.summary));
-  };
-  const find = (userId: string, rows: StatementPayment[], shouldYield?: () => Promise<boolean>) =>
-    search.statementPayments(userId, rows, eligible, shouldYield);
-
-  return {
-    async forMessage(userId, accountId, gmailId) {
-      const message = await search.extractedMessage(userId, accountId, gmailId);
-      if (message && isBillWorthy(message) && eligible(message, false)) return poster.billInput(message);
-    },
-    bodyAmounts: (userId, ids) => search.bodyAmounts(userId, ids),
-    async forStatementRow(userId, row) {
-      return Promise.all((await find(userId, [row])).map(message => poster.billInput(message)));
-    },
-    async *forStatementRows(userId, rows, shouldYield) {
-      for (const message of await find(userId, rows, shouldYield)) {
-        if (await shouldYield?.()) return;
-        yield await poster.billInput(message);
-      }
-    },
-  };
-}
-
-/**
- * Turns extracted finance mail into the user's records: a transaction (or a
- * link to the SMS / email / manual one already there) and, for bills,
- * receipts, invoices and tax documents, ITR bill candidates.
- */
+/** Posts extracted finance mail as a transaction or links to an existing one. */
 export class MailPoster {
   constructor(
     private readonly c: MailCollections,
-    private readonly store: MailStore,
-    private readonly accounts: Collection<EmailAccount>,
     private readonly links: {
       transactions?: TransactionsService;
       transactionDocs?: Collection<TransactionDoc>;
-      /** Present only while ITR Help is on. */
-      bills?: () => MailBillSink | undefined;
     },
   ) {}
 
@@ -211,9 +120,7 @@ export class MailPoster {
         transactionId = stored.doc._id;
       }
     }
-    const sink = this.links.bills?.();
-    const billIds = sink && isBillWorthy(doc) ? await sink.fromMail(doc.userId, await this.billInput(doc, transactionId), { prefill: true }) : [];
-    return { transaction, transactionId, billIds, note, postedAt: new Date() };
+    return { transaction, transactionId, billIds: [], note, postedAt: new Date() };
   }
 
   /**
@@ -250,33 +157,7 @@ export class MailPoster {
     return free[0]?._id ?? null;
   }
 
-  /** The mail's documents for ITR: its bill-like attachments, else the body. */
-  async billInput(doc: MailMessage, transactionId: string | null = doc.posting?.transactionId ?? null): Promise<MailBillInput> {
-    const files = doc.attachments
-      .filter((a) => a.status === 'stored' && a.storageKey && a.sha256)
-      .filter((a) => BILL_FILE.test(`${a.mimeType} ${a.filename}`) || (doc.mailType === 'statement' && STATEMENT_FILE.test(`${a.mimeType} ${a.filename}`)))
-      .filter((a) => !/^image\//i.test(a.mimeType) || (a.size >= MIN_IMAGE_BYTES && !DECORATIVE_IMAGE.test(a.filename)))
-      .slice(0, MAX_BILL_FILES);
-    const account = await this.accounts.findOne({ _id: doc.accountId, userId: doc.userId }, { projection: { email: 1 } });
-    return {
-      mailId: doc._id,
-      accountId: doc.accountId,
-      mailbox: account?.email,
-      subject: doc.subject,
-      fromEmail: doc.fromEmail,
-      date: doc.date.getTime(),
-      transactionId,
-      extract: doc.extract,
-      mailType: doc.mailType,
-      bodyText: files.length ? '' : `From: ${doc.from}\nSubject: ${doc.subject}\nDate: ${doc.date.toISOString()}\n\n${await this.store.text(doc)}`,
-      attachments: files.map((a) => ({
-        id: a.id, filename: a.filename, mimeType: a.mimeType, sha256: a.sha256!,
-        read: () => this.store.attachmentBytes(doc.userId, a.storageKey!),
-      })),
-    };
-  }
-
-  /** The user said this mail is not financial: undo what it added, unless the user already confirmed or edited it. */
+  /** Remove the unconfirmed transaction when the user marks the mail as nonfinancial. */
   async undo(doc: MailMessage): Promise<void> {
     if (doc.posting?.transaction === 'created' && doc.posting.transactionId && this.links.transactionDocs) {
       await this.links.transactionDocs.updateOne(
@@ -284,6 +165,5 @@ export class MailPoster {
         { $set: { deletedAt: new Date(), updatedAt: new Date() } },
       );
     }
-    if (doc.posting?.billIds.length) await this.links.bills?.()?.forget(doc.userId, doc._id);
   }
 }

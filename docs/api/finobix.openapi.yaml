@@ -2,7 +2,7 @@ openapi: 3.1.2
 info:
   title: Finobix API
   version: 1.0.0
-  description: Finobix account, ingestion and finance operations. The optional ITR module has a separate OpenAPI contract.
+  description: Finobix account, ingestion and finance operations.
 servers:
   - url: /v1
 security:
@@ -3830,7 +3830,7 @@ components:
           type: array
           items:
             type: string
-          description: ITR bills made from it
+          description: Historical ITR bill IDs
         note:
           type:
           - string

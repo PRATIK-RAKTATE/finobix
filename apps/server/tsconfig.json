@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "test/finobix*.test.ts", "test/mail.test.ts", "test/itr.api.test.ts", "test/itr/**/*.ts"]
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "test/finobix*.test.ts", "test/mail.test.ts", "test/document.test.ts", "test/itr/**/*.ts"]
 }

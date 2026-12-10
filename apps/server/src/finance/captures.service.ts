@@ -63,7 +63,6 @@ export class CapturesService {
     private readonly transactions: TransactionsService,
     private readonly blobs: BlobStore,
     private readonly extractor: Extractor,
-    private readonly forwardReceipts = false,
     /** Admin switch for the extra AI categorization pass; off unless turned on. */
     private readonly categorizationEnabled: () => Promise<boolean> = async () => false,
   ) {}
@@ -125,7 +124,6 @@ export class CapturesService {
       throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'Upload a JPEG, PNG, WebP or HEIC image.');
     }
     const doc = this.base(userId, 'image', idempotencyKey);
-    if (this.forwardReceipts) doc.itrForward = true;
     doc.contentType = file.contentType;
     doc.sizeBytes = file.buffer.length;
     doc.note = note ?? null;

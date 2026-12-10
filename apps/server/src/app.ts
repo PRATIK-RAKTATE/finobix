@@ -7,10 +7,10 @@ import type { Brainer } from './brainer/index.js';
 import { createEmailModule, type EmailModule } from './email/index.js';
 import { createFinanceModule, type FinanceModule } from './finance/index.js';
 import type { Extractor } from './finance/extraction.service.js';
-import { createItrModule } from './itr/index.js';
+import { CryptoService } from './email/services/crypto.service.js';
+import { legacyItrData } from './itr/legacy-data.js';
 import { createMailModule, type MailModule } from './mail/index.js';
 import { ensureCollections } from './mail/models.js';
-import type { StoredMailBills } from './mail/post.service.js';
 import type { TransactionDoc } from './finance/models.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
@@ -22,7 +22,6 @@ export interface FinobixApp {
   app: Express;
   finance: FinanceModule;
   email: EmailModule;
-  itr?: Awaited<ReturnType<typeof createItrModule>>;
   mail?: MailModule;
   startWorkers(): void;
   close(): Promise<void>;
@@ -67,8 +66,7 @@ export async function createApp(options: {
     accountAccess: config.accountAccess, accountAccessPasswordOnly: config.accountAccessPasswordOnly,
     webAppUrl: config.webAppUrl,
   });
-  const rate = new AiRate(database.db.collection('ai_rate'), config.itr.aiRpm);
-  let itr: FinobixApp['itr'];
+  const rate = new AiRate(database.db.collection('ai_rate'), config.aiGlobalRpm);
   const finance = await createFinanceModule({
     db: database.db,
     brainer: options.brainer,
@@ -78,17 +76,15 @@ export async function createApp(options: {
     extractor: options.extractor,
     rateLimits: config.rateLimits,
     rawMessageRetentionDays: config.rawMessageRetentionDays,
-    aiRate: config.itr.enabled ? rate : undefined,
-    mailboxSourceRefs: config.itr.enabled,
-    ...(config.itr.enabled ? {
-      transactionBill: (userId: string, id: string) => itr!.transactionBill(userId, id),
-      forwardReceipts: true,
-    } : {}),
+    aiRate: config.legacyItrFinance ? rate : undefined,
+    mailboxSourceRefs: config.legacyItrFinance,
   });
-  // Existing prototype records remain eligible for account export/deletion while the API is disabled.
-  const itrDataExists = config.itr.enabled
-    || await database.db.listCollections({ name: 'itr_bills' }, { nameOnly: true }).hasNext();
-  const itrBlobs = options.itrBlobs ?? options.blobs;
+  const hasItrData = await database.db.listCollections({
+    name: { $in: ['itr_bills', 'itr_documents', 'itr_settings', 'email_attachments'] },
+  }, { nameOnly: true }).hasNext();
+  const legacyItr = hasItrData
+    ? legacyItrData(database.db, options.itrBlobs ?? options.blobs, new CryptoService(config.encryptionSecret))
+    : undefined;
   const email = await createEmailModule({
     db: database.db,
     env: options.env,
@@ -96,14 +92,6 @@ export async function createApp(options: {
     webAppUrl: config.webAppUrl,
     requireUser: auth.requireUser,
     sink: finance.ingestEmails,
-    itrBlobs: itrDataExists ? itrBlobs : undefined,
-  });
-  // ITR is created before the mail store, which fills this in so statement rows can find their bills in stored mail.
-  const storedMail: { current?: StoredMailBills } = {};
-  if (email.source) itr = await createItrModule({
-    db: database.db, email: email.source, blobs: itrBlobs, receiptBlobs: options.blobs, brainer: options.brainer, rate,
-    monthlyMicros: config.itr.monthlyMicros, encryptionSecret: config.encryptionSecret,
-    requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, transactions: finance.transactions, storedMail,
   });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled
@@ -114,17 +102,15 @@ export async function createApp(options: {
     aiWorkers: config.mail.aiWorkers,
     fetchOptions: { concurrency: config.mail.fetchConcurrency, backfills: config.mail.fetchBackfills },
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
-    bills: config.itr.enabled ? itr?.mailBills : undefined,
-    passwords: itr ? (userId) => itr!.pdfPasswords(userId) : undefined,
+    passwords: legacyItr?.pdfPasswords,
   }) : undefined;
   if (config.mail.enabled && mail) {
-    storedMail.current = mail.storedBills;
     // The full download already reads every message: the finance-only sync waits until it is done.
     email.pauseSync(() => mail.fetch.backfilling());
   }
   auth.addUserDataProvider(finance.userData);
   if (mail) auth.addUserDataProvider(mail.userData);
-  if (itr) auth.addUserDataProvider(itr.userData);
+  if (legacyItr) auth.addUserDataProvider(legacyItr.userData);
   auth.addUserDataProvider(email.userData);
 
   const app = express();
@@ -160,7 +146,7 @@ export async function createApp(options: {
       mailAiWorkers: config.mail.aiWorkers,
       fetchConcurrency: config.mail.fetchConcurrency,
       fetchBackfills: config.mail.fetchBackfills,
-      aiGlobalRpm: config.itr.aiRpm,
+      aiGlobalRpm: config.aiGlobalRpm,
     },
   }, {
     sync: config.mail.enabled && mail ? userId => mail.fetch.tick(userId) : email.syncUser,
@@ -174,7 +160,6 @@ export async function createApp(options: {
   v1.use(auth.router);
   v1.use('/admin', admin.api);
   v1.use('/email', email.router);
-  if (config.itr.enabled && itr) v1.use('/itr', itr.router);
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);
   v1.use(finance.router);
   app.use('/v1', v1);
@@ -187,16 +172,14 @@ export async function createApp(options: {
     app,
     finance,
     email,
-    itr,
     mail,
     startWorkers() {
       finance.startWorkers();
       email.startWorkers();
-      if (config.itr.enabled) itr?.work.start();
       if (config.mail.enabled) mail?.startWorkers();
     },
     async close() {
-      await Promise.all([finance.close(), email.close(), itr?.work.close(), mail?.close()]);
+      await Promise.all([finance.close(), email.close(), mail?.close()]);
     },
   };
 }

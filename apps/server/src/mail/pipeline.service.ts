@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
-import { extractDocumentText, MIN_IMAGE_BYTES } from '../itr/services/document.service.js';
+import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document.service.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
 import type { MailCollections, MailExtract, MailMessage } from './models.js';
 import type { MailStore } from './store.service.js';
@@ -92,7 +92,7 @@ export class MailPipeline {
     private readonly categories: () => Promise<{ id: string; label: string }[]>,
     /** Emails AI-summarized per user per 24 h; 0 = no limit. */
     private readonly dailyLimit: number,
-    /** Saved PDF passwords of the user (ITR Help settings), tried on locked attachments. */
+    /** Previously saved PDF passwords, tried on locked attachments. */
     private readonly passwords: (userId: string) => Promise<string[]> = async () => [],
     /** Runs after an extraction: adds the payment to transactions and ITR bills. */
     private readonly afterExtract?: (doc: MailMessage) => Promise<void>,

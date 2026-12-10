@@ -139,7 +139,6 @@ export function createFinanceRouter(deps: {
   categoryRules: CategoryRulesService;
   requireAdmin: RequestHandler;
   rateLimits?: RateLimits;
-  transactionBill?: (userId: string, id: string) => Promise<unknown>;
 }) {
   const { transactions, ingest, captures, aiLog, emailLog, aiSettings } = deps;
   const assertCategory = async (id: string | undefined) => {
@@ -267,8 +266,7 @@ export function createFinanceRouter(deps: {
 
   router.get('/transactions/:id', async (req, res) => {
     const transaction = toApi(await transactions.get(userId(res), req.params.id));
-    if (!deps.transactionBill) { ok(res, transaction); return; }
-    ok(res, { ...transaction, bill: await deps.transactionBill(userId(res), req.params.id) });
+    ok(res, transaction);
   });
 
   router.patch('/transactions/:id', json('16kb'), async (req, res) => {

@@ -24,10 +24,7 @@ import { MailStore } from '../src/mail/store.service.js';
 import { createBlobStore, type BlobStore } from '../src/shared/blob-store.js';
 import { financeCollections, type TransactionDoc } from '../src/finance/models.js';
 import { TransactionsService, type NewTransaction } from '../src/finance/transactions.service.js';
-import { itrCollections, type Statement, type StatementRow } from '../src/itr/models.js';
-import { InvoiceSearchService } from '../src/itr/services/invoice-search.service.js';
-import { MailBills, mailMessageId } from '../src/itr/services/mail-bills.js';
-import { MailPoster, storedMailBills, transactionSkipReason } from '../src/mail/post.service.js';
+import { MailPoster, transactionSkipReason } from '../src/mail/post.service.js';
 import { buildPdf } from './itr/pdf.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase, type Database } from '../src/shared/db.js';
@@ -425,13 +422,10 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal((await search.findBills('u1', { amountPaise: 255019, date: '2026-12-05' })).length, 0, "another user's bills are never found");
   });
 
-  test('finance mail becomes a transaction or links to the one already there; bills, locked PDFs and scans go to ITR Help', async () => {
+  test('finance mail becomes a transaction or links to the one already there, including locked PDFs and scans', async () => {
     const acc = await account('u5');
     const transactions = new TransactionsService(await financeCollections(db));
     const txns = db.collection<TransactionDoc>('transactions');
-    const itr = await itrCollections(db);
-    const woke: string[] = [];
-    const mailBills = new MailBills(itr, blobs, async (u) => { woke.push(u); });
     const at = Date.parse('2026-12-04T10:00:00+05:30');
     const tx = (over: Partial<NewTransaction>): NewTransaction => ({
       source: 'sms', sourceRef: 'dev:1', direction: 'debit', amountPaise: 200000, currency: 'INR', occurredAt: new Date(at - DAY), institution: 'HDFC',
@@ -455,7 +449,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     const store = new MailStore(c, blobs, gmail);
     await new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id);
     await c.messages.updateMany({ userId: { $ne: 'u5' }, stage: { $in: ['stored', 'classified'] } }, { $set: { stage: 'done' } });
-    const poster = new MailPoster(c, store, accounts(), { transactions, transactionDocs: txns, bills: () => mailBills });
+    const poster = new MailPoster(c, { transactions, transactionDocs: txns });
     const ai = new FakeAi();
     const categories = async () => [{ id: 'shopping', label: 'Shopping' }, { id: 'uncategorized', label: 'Other' }];
     const pipeline = new MailPipeline(c, store, ai, categories, 1000, async () => ['secret1'], async (doc) => { await poster.post(doc); });
@@ -493,75 +487,11 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal(scan.posting?.transaction, 'created');
     assert.equal(await txns.countDocuments({ userId: 'u5', deletedAt: null }), 5, 'sms + old alert + invoice + locked policy + scan');
 
-    // ITR bills: one per bill-like attachment, else the body; never for the bank alert.
-    assert.equal((await get('alert')).posting?.billIds.length, 0);
-    const rcptBill = (await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) }))!;
-    assert.equal(rcptBill.status, 'needs_review');
-    assert.equal(rcptBill.extraction?.totalPaise, 200000);
-    assert.equal(rcptBill.standalone, true);
-    assert.equal(rcptBill.documentSource, 'attachment');
-    assert.equal(rcptBill.transactionId, sms.doc._id);
-    assert.deepEqual(await blobs.get('u5', rcptBill.storageKey!), receiptPdf, 'copied into ITR storage');
-    const bodyBill = (await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(created._id) }))!;
-    assert.equal(bodyBill.documentSource, 'email_body');
-    assert.match((await blobs.get('u5', bodyBill.storageKey!)).toString(), /Total ₹1,180.00/);
-    assert.equal((await get('scan')).posting?.billIds.length, 1);
-    const bills = await itr.bills.countDocuments({ userId: 'u5' });
-    assert.equal(bills, 5);
-    assert.ok(woke.includes('u5'));
+    assert.deepEqual(rcpt.posting?.billIds, []);
     await poster.post(await get('rcpt'));
-    assert.equal(await itr.bills.countDocuments({ userId: 'u5' }), bills, 'posting again changes nothing');
     assert.equal(await txns.countDocuments({ userId: 'u5', deletedAt: null }), 5);
-
-    // "Not financial": the unconfirmed transaction and bills it added go away.
     await poster.undo(await get('new'));
     assert.ok((await txns.findOne({ _id: newTxn._id }))?.deletedAt);
-    assert.equal((await itr.bills.findOne({ _id: bodyBill._id }))?.status, 'rejected');
-
-    // A statement row finds its bill in stored mail and becomes a bill candidate for the matcher.
-    await itr.bills.deleteMany({ userId: 'u5', messageId: mailMessageId(rcpt._id) });
-    const holder = { current: storedMailBills(new MailSearch(c), poster) };
-    const mailIds = [created._id, locked._id, scan._id];
-    assert.deepEqual(await holder.current.bodyAmounts('u5', mailIds), new Map([
-      [created._id, { amountPaise: 118000, foreignAmount: null }],
-    ]));
-    assert.equal((await holder.current.bodyAmounts('u4', mailIds)).size, 0);
-    assert.deepEqual(await holder.current.forStatementRow('u5', { amountPaise: 999_999, date: '2026-12-05', text: 'SHOP' }), []);
-    const statement = { _id: 'st-1', userId: 'u5', fy: '2026-27', verification: { status: 'verified' } } as Statement;
-    await itr.statements.insertOne({ ...statement, savedSearchPending: true, emailSearchStatus: 'queued' } as Statement);
-    const row = {
-      _id: 'row-1', userId: 'u5', statementId: 'st-1', fy: '2026-27', rowIndex: 0, date: '2026-12-05', narration: 'UPI/SHOP/shop@okaxis',
-      direction: 'debit', amountPaise: 200000, kind: 'upi', grounded: true, dedupeKey: 'k1',
-    } as unknown as StatementRow;
-    await itr.rows.insertOne(row);
-    const settings = { settings: async () => ({ senderDomains: [], sectionRules: [], merchantAliases: {}, pdfPasswordCount: 0 }) };
-    const invoices = new InvoiceSearchService(itr, {} as never, settings as never, txns as never,
-      db.collection('raw_messages'), blobs, holder, mailBills);
-    assert.deepEqual(await invoices.stored({ ...statement, verification: undefined }, new AbortController().signal), { done: true, changed: false },
-      'an unverified statement is not searched');
-    await itr.statements.updateOne({ _id: 'st-1' }, { $set: { savedSearchPending: true, emailSearchStatus: 'queued' } });
-    assert.deepEqual(await invoices.stored(statement, new AbortController().signal), { done: true, changed: true });
-    const found = await itr.bills.findOne({ userId: 'u5', messageId: mailMessageId(rcpt._id) });
-    assert.ok(found, 'the statement row found the receipt in stored mail');
-    // Filled in from the mail pipeline's own AI read: ready to match now, with no second AI read queued.
-    assert.equal(found.status, 'needs_review');
-    assert.equal(found.extraction?.totalPaise, 200000);
-    assert.equal(found.validation?.issues[0]?.code, 'low_confidence');
-    const after = await itr.statements.findOne({ _id: 'st-1' });
-    assert.equal(after?.savedSearchPending, undefined, 'the stored-mail step is done');
-    assert.equal(after?.emailSearchStatus, 'reading', 'the automatic search stays in Finobix');
-    // Again: the row already has its bill, so nothing new is added.
-    await itr.statements.updateOne({ _id: 'st-1' }, { $set: { savedSearchPending: true } });
-    assert.deepEqual(await invoices.stored(statement, new AbortController().signal), { done: true, changed: false });
-
-    await c.messages.insertOne({
-      ...rcpt, _id: randomUUID(), gmailId: 'plain-payment', subject: 'Payment successful', mailType: 'other',
-      extract: { ...rcpt.extract!, txnDate: '2026-12-05', direction: 'debit', moneyMoved: true, amountPaise: 49900, attachmentsRead: [] },
-      attachments: [], posting: null,
-    });
-    const [plain] = await holder.current.forStatementRow('u5', { amountPaise: 49900, date: '2026-12-05', text: 'UPI PAYTM' });
-    assert.equal(plain.subject, 'Payment successful', 'a grounded same-day payment confirmation can be used as a receipt');
-
   });
 
   test('why a mail is not added as a transaction', () => {
@@ -570,7 +500,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
       reference: null, accountLast4: null, upiVpa: null, gstAmount: null, summary: '', itrSectionHint: null, moneyMoved: true,
     }, new Date(), 'Total 10.00', []);
     assert.equal(transactionSkipReason({ extract: e, mailType: 'receipt' }), null);
-    assert.match(transactionSkipReason({ extract: e, mailType: 'statement' })!, /Statements/);
+    assert.match(transactionSkipReason({ extract: e, mailType: 'statement' })!, /statement lists multiple payments/);
     assert.match(transactionSkipReason({ extract: { ...e, amountGrounded: false }, mailType: 'receipt' })!, /not written/);
     assert.equal(transactionSkipReason({ extract: { ...e, amountGrounded: false, fromImages: true }, mailType: 'receipt' }), null);
     assert.match(transactionSkipReason({ extract: e, mailType: 'newsletter' })!, /Not a payment/);
@@ -610,9 +540,10 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
 
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'finobix-mail-api-'));
-    const env = { MONGODB_URI: uri, MONGODB_DATABASE: `finobix_mail_api_${Date.now()}`, LOCAL_STORAGE_DIR: dir, MAIL_PIPELINE_ENABLED: 'true' };
+    const env = { MONGODB_URI: uri, MONGODB_DATABASE: `finobix_mail_api_${Date.now()}`, LOCAL_STORAGE_DIR: dir, MAIL_PIPELINE_ENABLED: 'true', ITR_ENABLED: 'true' };
     const config = loadConfig(env);
     database = await connectDatabase(config.mongoUri, config.mongoDatabase);
+    await database.db.createCollection('itr_documents');
     const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
     finobix = await createApp({ config, env, database, brainer, blobs: createBlobStore(env, { production: false, localDir: dir }), mailAi: new FakeAi() });
     const server = finobix.app.listen(0, '127.0.0.1');
@@ -643,6 +574,20 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     assert.equal(res.status, 201, JSON.stringify(res.json));
     return { token: res.json.data.accessToken as string, userId: res.json.data.user.id as string };
   }
+
+  test('retired ITR routes stay closed with the old deployment flag set', async () => {
+    const { token, userId } = await register('retired-itr@example.com');
+    const queued = { _id: 'old-upload', userId, status: 'queued', createdAt: 0, updatedAt: 0 };
+    const documents = database.db.collection<typeof queued>('itr_documents');
+    await documents.insertOne(queued);
+
+    assert.equal((await call('POST', '/v1/itr/documents', token)).status, 404);
+    assert.equal((await call('GET', '/v1/itr/scan/status', token)).status, 404);
+    const exported = await call('GET', '/v1/me/export', token);
+    assert.equal(exported.json.data.itrDocuments[0].id, queued._id);
+    assert.equal((await call('DELETE', '/v1/me', token, { password: 'correct horse battery' })).status, 204);
+    assert.equal(await documents.countDocuments({ userId }), 0);
+  });
 
   test('collections the app writes lazily exist from the start', async () => {
     const names = (await database.db.listCollections({}, { nameOnly: true }).toArray()).map((x) => x.name);

@@ -2,7 +2,7 @@
 
 Status: **implemented as an internal prototype** behind `ITR_ENABLED` (see [`docs/decisions/itr-module.md`](../decisions/itr-module.md) and `progress.md`). The open questions in §7 and the SOW change request are still pending · Written 6 Dec 2026 · Owner: Claude Code (server, packages, docs) · UI: Antigravity (`apps/web`)
 
-Implementation is available as the internal, default-off prototype. The decision record and web handoff describe the implemented contract and release dependencies. [Decisions](../decisions/itr-module.md) · [OpenAPI](../api/itr.openapi.yaml) · [Web handoff](../../web_ui_work.md#6e-itr-documents-and-statement-reconciliation)
+The ITR Help prototype has been retired. This plan and the [decision record](../decisions/itr-module.md) document its original scope.
 
 Source being merged: `mail-itr/server/src/email/**` (about 13k lines including tests), plus its two design docs:
 `mail-itr/itr_statements_plan.md` (bills → ITR bundle) and `mail-itr/statement_reconciliation_plan.md` (statements ↔ bills).

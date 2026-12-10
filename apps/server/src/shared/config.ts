@@ -49,7 +49,6 @@ const schema = z.object({
   GMAIL_UNITS_PER_SECOND: optional,
   /** Most Gmail requests in flight per mailbox. */
   GMAIL_MAX_IN_FLIGHT: optional,
-  ITR_AI_MONTHLY_USD: optional,
   AI_GLOBAL_RPM: optional,
   /** Per-user upload quotas (requests per minute). */
   RATE_LIMIT_SMS_BATCH_PER_MIN: optional,
@@ -100,8 +99,9 @@ export interface Config {
   workersEnabled: boolean;
   rawMessageRetentionDays?: number;
   rateLimits: RateLimits;
-  /** monthlyMicros: per-user monthly ITR AI spend in micro-USD; 0 = no limit. */
-  itr: { enabled: boolean; monthlyMicros: number; aiRpm: number };
+  aiGlobalRpm: number;
+  /** Preserve finance throttling and mailbox-scoped IDs for existing deployments. */
+  legacyItrFinance: boolean;
   /** dailyLimit: emails AI-summarized per user per 24 h; 0 = no limit. */
   mail: { enabled: boolean; dailyLimit: number; aiWorkers: number; fetchConcurrency: number; fetchBackfills: number };
 }
@@ -115,12 +115,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
   if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
 
-  // Per-user AI quotas default to no limit (0): the provider keys carry their own caps.
-  // Usage is still counted per user in ai_calls and shown on the admin AI cost page.
-  const itrUsd = Number(e.ITR_AI_MONTHLY_USD ?? 0);
-  if (!Number.isFinite(itrUsd) || itrUsd < 0 || !Number.isSafeInteger(Math.round(itrUsd * 1_000_000))) {
-    throw new Error('ITR_AI_MONTHLY_USD must be 0 (no limit) or a positive USD amount');
-  }
   const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 60, 'AI_GLOBAL_RPM');
   if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
 
@@ -131,7 +125,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     production,
-    itr: { enabled: e.ITR_ENABLED === 'true', monthlyMicros: Math.round(itrUsd * 1_000_000), aiRpm },
+    aiGlobalRpm: aiRpm,
+    legacyItrFinance: e.ITR_ENABLED === 'true',
     mail: {
       enabled: e.MAIL_PIPELINE_ENABLED === 'true',
       dailyLimit: wholeNumber(e.MAIL_AI_DAILY_LIMIT, 0, 'MAIL_AI_DAILY_LIMIT'),

@@ -313,8 +313,7 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                     {d.extract.lockedAttachments?.length ? (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-2.5 text-xs text-[var(--color-ink-primary)]">
                         <span>
-                          Locked PDF: {d.extract.lockedAttachments.join(', ')}. Add its password in{' '}
-                          <Link to="/itr" className="font-semibold underline">ITR Help → Settings</Link>, then read it again.
+                          Password-protected PDF: {d.extract.lockedAttachments.join(', ')}.
                         </span>
                         <button type="button" className={FINOBIX_SECONDARY_BTN_CLASS} disabled={readAgain.isPending} onClick={() => readAgain.mutate()}>
                           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Read again
@@ -332,23 +331,15 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                     {!d.posting ? (
                       <p className="text-[var(--color-ink-secondary)]">Adding it now…</p>
                     ) : (
-                      <>
-                        <p>
-                          {d.posting.transaction === 'created' ? (
-                            <>New transaction, waiting for you to confirm it in <Link to="/review" className="font-semibold underline">Review</Link>.</>
-                          ) : d.posting.transaction === 'linked' ? (
-                            <>Matched to a transaction already in Finobix (from SMS, email or a manual entry). See <Link to="/transactions" className="font-semibold underline">Transactions</Link>.</>
-                          ) : (
-                            <span className="text-[var(--color-ink-secondary)]">No transaction added. {d.posting.note}</span>
-                          )}
-                        </p>
-                        {d.posting.billIds.length ? (
-                          <p>
-                            {d.posting.billIds.length === 1 ? 'Its bill was' : `${d.posting.billIds.length} bills were`} sent to{' '}
-                            <Link to="/itr" className="font-semibold underline">ITR Help</Link> to be read and matched to your payments.
-                          </p>
-                        ) : null}
-                      </>
+                      <p>
+                        {d.posting.transaction === 'created' ? (
+                          <>New transaction, waiting for you to confirm it in <Link to="/review" className="font-semibold underline">Review</Link>.</>
+                        ) : d.posting.transaction === 'linked' ? (
+                          <>Matched to a transaction already in Finobix (from SMS, email or a manual entry). See <Link to="/transactions" className="font-semibold underline">Transactions</Link>.</>
+                        ) : (
+                          <span className="text-[var(--color-ink-secondary)]">No transaction added. {d.posting.note}</span>
+                        )}
+                      </p>
                     )}
                   </div>
                 </section>
@@ -673,7 +664,7 @@ export function FullMailbox({ stats }: { stats: MailStats }) {
           icon={CheckCircle2}
           label="Finance"
           value={nf.format(t.finance)}
-          hint={`${nf.format(t.extracted)} read · ${nf.format(t.transactionsCreated)} new txns · ${nf.format(t.transactionsLinked)} matched · ${nf.format(t.bills)} bills`}
+          hint={`${nf.format(t.extracted)} read · ${nf.format(t.transactionsCreated)} new txns · ${nf.format(t.transactionsLinked)} matched`}
           tone="positive"
         />
         <Tile icon={Bot} label="Failed" value={nf.format(t.aiFailed + t.failedDownloads)} hint={`${nf.format(t.failedDownloads)} download · ${nf.format(t.aiFailed)} AI`} tone={t.aiFailed + t.failedDownloads ? 'danger' : undefined} />

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import {
-  BadgeIndianRupee,
   CheckSquare,
   Landmark,
   LayoutDashboard,
@@ -24,7 +23,6 @@ import { useTheme } from '../lib/theme';
 
 const NAV_ITEMS = [
   { to: '/', label: 'HOME', mobileLabel: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/itr', label: 'ITR HELP', mobileLabel: 'ITR help', icon: BadgeIndianRupee },
   { to: '/transactions', label: 'TRANSACTIONS', mobileLabel: 'Transactions', icon: ReceiptText },
   { to: '/review', label: 'REVIEW', mobileLabel: 'Needs review', icon: CheckSquare, showReviewBadge: true },
   { to: '/add', label: 'ADD', mobileLabel: 'Add entry', icon: PlusCircle },

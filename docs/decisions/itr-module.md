@@ -1,6 +1,8 @@
 # ITR documents and statement reconciliation
 
-Status **internal prototype**. The Stage 1 SOW change request is awaiting approval. `ITR_ENABLED` defaults to `false`. The prototype does not set a default financial year or assume a tax regime. The user chooses the FY for every scan and confirms suggested sections with their CA.
+ITR Help has been retired. The account export and deletion flows still cover previously stored records.
+
+Original status **internal prototype**. The Stage 1 SOW change request is awaiting approval. `ITR_ENABLED` defaults to `false`. The prototype does not set a default financial year or assume a tax regime. The user chooses the FY for every scan and confirms suggested sections with their CA.
 
 | Decision | Implementation |
 | --- | --- |
