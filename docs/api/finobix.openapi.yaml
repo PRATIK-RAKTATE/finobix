@@ -1414,6 +1414,179 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /statements/{id}/rows/{index}/bills:
+    get:
+      tags: [Statements]
+      operationId: listStatementRowBills
+      summary: Bill candidates for one charge, with scores, reasons and the AI verdict
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Every candidate for this charge, best first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags: [Statements]
+      operationId: chooseStatementRowBill
+      summary: Choose any of the user's mails (from candidates or a search) as this charge's bill
+      description: The choice is kept through rechecks and re-reads. Another confirmed bill of the row goes back to a candidate.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mailId]
+              properties:
+                mailId: { type: string }
+                attachmentId: { type: [string, "null"] }
+      responses:
+        "201":
+          description: Every candidate for this charge, best first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/rows/{index}/bills/{billId}:
+    post:
+      tags: [Statements]
+      operationId: decideStatementRowBill
+      summary: Confirm, reject or undo (back to automatic) one candidate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - name: billId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [confirm, reject, undo] }
+      responses:
+        "200":
+          description: Every candidate for this charge, best first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/rows/{index}/recheck:
+    post:
+      tags: [Statements]
+      operationId: recheckStatementRow
+      summary: Match one charge again now (rules, then the AI); 422 for credits
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Every candidate for this charge, best first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/rows/{index}/search:
+    get:
+      tags: [Statements]
+      operationId: searchMailForStatementRow
+      summary: Search the user's mail for this charge; results are scored like candidates but not saved
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - { name: q, in: query, description: Words (text search over subject, sender, body start), schema: { type: string, minLength: 2, maxLength: 200 } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: amountPaise, in: query, description: Leave out to search any amount (then q is needed), schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Up to 30 mails, best first
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /statements/{id}/match:
+    post:
+      tags: [Statements]
+      operationId: rematchStatement
+      summary: Recheck every charge of the statement against mail, in the background
+      description: Rows keep the user's decisions. 409 until the statement has been read.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatementUploadResponse"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /ai/calls:
     get:
       tags:
@@ -2676,9 +2849,27 @@ components:
         error: { type: [string, "null"] }
         updatedAt: { type: [string, "null"], format: date-time }
         finishedAt: { type: [string, "null"], format: date-time }
+    StatementRowBill:
+      type: object
+      description: A mail that may be the bill for a charge. score is 0-100 from checks without AI (band high >= 80, medium 50-79, low 30-49).
+      properties:
+        id: { type: string }
+        mailId: { type: string }
+        attachmentId: { type: [string, "null"], description: 'Download via GET /mail/messages/{mailId}/attachments/{attachmentId}' }
+        attachmentName: { type: [string, "null"] }
+        link: { type: [string, "null"], description: '"Download invoice" link found in the mail' }
+        proof: { type: string, enum: [invoice_pdf, receipt_mail, payment_alert, link_only, mail] }
+        score: { type: integer }
+        band: { type: string, enum: [high, medium, low] }
+        reasons: { type: array, items: { type: string } }
+        mail: { type: object }
+        status: { type: string, enum: [candidate, confirmed, rejected] }
+        decidedBy: { type: string, enum: [rules, ai, user] }
+        source: { type: string, enum: [match, search] }
+        ai: { type: [object, "null"], description: "AI verdict (same_payment / related / different), proof kind, invoice details, and the checks its answer failed" }
     StatementRow:
       type: object
-      required: [index, page, date, narration, ref, direction, amountPaise, balancePaise, flags]
+      required: [index, page, date, narration, ref, direction, amountPaise, balancePaise, flags, bill]
       properties:
         index: { type: integer, minimum: 0 }
         page: { type: integer, minimum: 1 }
@@ -2689,6 +2880,10 @@ components:
         amountPaise: { type: integer, minimum: 1 }
         balancePaise: { type: [integer, "null"] }
         flags: { type: array, items: { type: string }, description: Checks this row did not pass; empty when confirmed }
+        bill:
+          type: [object, "null"]
+          description: "Debits only: state found / possible / none / not_checked, the best bill, candidate count, the Pass A funnel and any pending AI error"
+
     StatementUploadResponse:
       type: object
       required: [data]

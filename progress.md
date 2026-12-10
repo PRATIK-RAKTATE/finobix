@@ -12,6 +12,13 @@ Last updated: 8 Dec 2026
 
 ---
 
+## Bills for statement charges · 10 Dec 2026
+- Every mail gets bill-matching keys without AI (`mail/match-index.ts`, background, newest first): amounts in body and PDF/text attachments, reference numbers, card last 4, sender domain, invoice links.
+- `statements/bill-matcher.ts`: Pass A narrows by user, date window from the charge date (receipts −1/+10 days, bills that come first −35/+2), amount (±₹1, foreign ±5%, base+GST rows summed) or reference; Pass B scores 0–100 with reasons; Pass C asks the AI (`bill-verify.ts`) once per charge about all candidates ≥ 30, and its answer is checked against the mail before it can confirm (score ≥ 80 or same reference). User choices always win.
+- Recheckable: per row ("Recheck now") and per statement ("Recheck all bills"); every statement is rechecked by itself every 6 hours, so mail indexed or read by the AI later is picked up (the AI is only asked again when a charge's candidates changed). Researchable: search the user's mail for a charge by words, dates and amount, then pick any mail as the bill.
+- Web: Bill column (download / link / "n possible" / Find), side panel with all candidates, scores, reasons and AI verdict; coverage "x of y charges"; filters. Plan: `docs/plans/check_bills_in_mails_plan.md`.
+- Fixed: statement POST routes had no JSON parser, so the statement password form could not work.
+
 ## Statement reading · 10 Dec 2026
 - Every uploaded statement PDF is read row by row in the background (`apps/server/src/statements/`): 2–3 pages per AI call, two independent readings per chunk, up to 3 re-reads told exactly which check failed, single-page fallback, scanned pages via vision, password-locked PDFs ask for the password (saved encrypted, also tried on mail PDFs). Progress is saved per chunk, so restarts resume.
 - Checks without AI: every amount must be printed on its page, rows ≥ date-and-amount lines per page, bank running balance, and opening ± rows = closing (card: previous balance + charges − credits = total due; HDFC's rupee-rounded total due accepted within ₹1).

@@ -94,7 +94,7 @@ export function StatementsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Upload statements"
-        subtitle="Upload all your statements here. Once processing is available, our agent will review them overnight using free AI models."
+        subtitle="Upload all your statements here. Each statement is read row by row, and every charge is matched to its bill in your mail."
       />
 
       <section

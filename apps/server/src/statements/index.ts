@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MAX_STATEMENT_BYTES } from '@finobix/constants';
-import type { StatementExtraction, StatementRow, StatementUpload } from '@finobix/contracts';
+import type { StatementBillCoverage, StatementExtraction, StatementRow, StatementRowBill, StatementRowBillSummary, StatementUpload } from '@finobix/contracts';
 import express, { type RequestHandler } from 'express';
 import type { Db, Filter } from 'mongodb';
 import multer from 'multer';
@@ -13,6 +13,8 @@ import { putImmutable, type BlobStore } from '../shared/blob-store.js';
 import { ApiError, decodeCursor, encodeCursor, ok, parse } from '../shared/http.js';
 import type { UserDataProvider } from '../shared/user-data.js';
 import type { StatementAi } from './ai.js';
+import { BillMatcher, SHOW_FROM, billCollections, rowKeys, rowRefs, scoreCandidate, type RowBill, type RowMatchState, type StatementBillMatch } from './bill-matcher.js';
+import type { BillVerifier } from './bill-verify.js';
 import {
   StatementExtractor, freshExtraction, statementCollections, storageKey,
   type Extraction, type StatementDoc as StatementDocument, type StoredRow,
@@ -49,16 +51,71 @@ function extractionToApi(e: Extraction | undefined): StatementExtraction {
   };
 }
 
-function toApi(doc: StatementDocument): StatementUpload {
-  return { id: doc._id, filename: doc.filename, sizeBytes: doc.sizeBytes, createdAt: doc.createdAt.toISOString(), extraction: extractionToApi(doc.extraction) };
-}
+type WithBillMatch = StatementDocument & { billMatch?: StatementBillMatch };
 
-function rowToApi(r: StoredRow): StatementRow {
+function coverageToApi(b: StatementBillMatch | undefined): StatementBillCoverage | null {
+  if (!b) return null;
   return {
-    index: r.index, page: r.page, date: r.date, narration: r.narration, ref: r.ref, direction: r.direction,
-    amountPaise: r.amountPaise, balancePaise: r.balancePaise, flags: r.flags,
+    status: b.status, debitRows: b.debitRows ?? 0, withBill: b.withBill ?? 0, withCandidates: b.withCandidates ?? 0,
+    finishedAt: b.finishedAt?.toISOString() ?? null, error: b.error ?? null,
   };
 }
+
+function toApi(doc: WithBillMatch): StatementUpload {
+  return {
+    id: doc._id, filename: doc.filename, sizeBytes: doc.sizeBytes, createdAt: doc.createdAt.toISOString(),
+    extraction: extractionToApi(doc.extraction), bills: coverageToApi(doc.billMatch),
+  };
+}
+
+function billToApi(b: RowBill): StatementRowBill {
+  return {
+    id: b._id, mailId: b.mailId, attachmentId: b.attachmentId, attachmentName: b.attachmentName, link: b.link, proof: b.proof,
+    score: b.score, band: b.band, reasons: b.reasons,
+    mail: { from: b.mail.from, fromEmail: b.mail.fromEmail, subject: b.mail.subject, date: b.mail.date.toISOString(), type: b.mail.type },
+    status: b.status, decidedBy: b.decidedBy, source: b.source,
+    ai: b.ai ? {
+      verdict: b.ai.verdict, proofKind: b.ai.proofKind, reason: b.ai.reason, invoiceNo: b.ai.invoiceNo, invoiceDate: b.ai.invoiceDate,
+      gstin: b.ai.gstin, seller: b.ai.seller, itrSection: b.ai.itrSection, checks: b.ai.checks, checkedAt: b.ai.checkedAt.toISOString(),
+    } : null,
+  };
+}
+
+/** Visible candidates first by decision, then score; rejected and AI-"different" ones last. */
+const billRank = (b: RowBill) => (b.status === 'confirmed' ? 3 : b.status === 'rejected' ? -2 : b.ai?.verdict === 'different' ? -1 : 1) * 1000 + b.score;
+
+function rowToApi(r: StoredRow & { billMatch?: RowMatchState }, bills: RowBill[] | null): StatementRow {
+  let bill: StatementRowBillSummary | null = null;
+  if (r.direction === 'debit' && bills) {
+    const sorted = [...bills].sort((a, b) => billRank(b) - billRank(a));
+    const confirmed = sorted.find((b) => b.status === 'confirmed');
+    const open = sorted.filter((b) => b.status === 'candidate' && b.ai?.verdict !== 'different' && (b.score >= SHOW_FROM || b.decidedBy === 'user'));
+    const best = confirmed ?? open[0] ?? null;
+    bill = {
+      state: confirmed ? 'found' : open.length ? 'possible' : r.billMatch ? 'none' : 'not_checked',
+      best: best ? billToApi(best) : null,
+      candidates: open.length,
+      checkedAt: r.billMatch?.checkedAt.toISOString() ?? null,
+      funnel: r.billMatch?.funnel ?? null,
+      aiError: r.billMatch?.aiError ?? null,
+    };
+  }
+  return {
+    index: r.index, page: r.page, date: r.date, narration: r.narration, ref: r.ref, direction: r.direction,
+    amountPaise: r.amountPaise, balancePaise: r.balancePaise, flags: r.flags, bill,
+  };
+}
+
+const rowIndex = z.coerce.number().int().min(0).max(100_000);
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const searchQuery = z.object({
+  q: z.string().trim().min(2).max(200).optional(),
+  from: isoDay.optional(),
+  to: isoDay.optional(),
+  amountPaise: z.coerce.number().int().min(1).max(1e13).optional(),
+}).strict();
+const attachBody = z.object({ mailId: z.string().min(1).max(100), attachmentId: z.string().max(100).nullable().optional() }).strict();
+const decideBody = z.object({ decision: z.enum(['confirm', 'reject', 'undo']) }).strict();
 
 const IDLE_MS = 5_000;
 const WORKERS = 2;
@@ -72,9 +129,12 @@ export async function createStatementsModule(options: {
   crypto: CryptoService;
   /** Passwords the user saved elsewhere (bank PDFs from mail). */
   otherPasswords?: (userId: string) => Promise<string[]>;
+  /** AI final check of bill candidates; null turns it off (rules only). */
+  billVerifier: BillVerifier | null;
 }) {
   const { db, blobs, requireUser, crypto } = options;
-  const c = await statementCollections(db);
+  const c = { ...await statementCollections(db), ...await billCollections(db) };
+  const matcher = new BillMatcher(db, c, options.billVerifier);
   const documents = c.documents;
   const users = db.collection<User>('users');
   await documents.createIndex({ userId: 1, saved: 1, createdAt: -1, _id: -1 });
@@ -93,6 +153,7 @@ export async function createStatementsModule(options: {
 
   const router = express.Router();
   router.use(requireUser);
+  const json = express.json({ limit: '2kb' });
 
   router.get('/', async (req, res) => {
     const userId = res.locals.user!.id;
@@ -185,14 +246,118 @@ export async function createStatementsModule(options: {
       .sort({ index: 1 }).limit(limit + 1).toArray();
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
-    ok(res, page.map(rowToApi), { pagination: { limit, hasMore, nextCursor: hasMore ? String(page.at(-1)!.index) : null } });
+    // Bills are keyed by a row key that survives a re-read, computed over the whole statement.
+    const all = await c.rows.find({ statementId: doc._id, userId: doc.userId }, { projection: { index: 1, date: 1, amountPaise: 1, direction: 1 } }).sort({ index: 1 }).toArray();
+    const keyOf = new Map(rowKeys(all).map((k, i) => [all[i].index, k]));
+    const bills = await c.bills.find({ statementId: doc._id, userId: doc.userId }).toArray();
+    const byKey = new Map<string, RowBill[]>();
+    for (const b of bills) byKey.set(b.rowKey, [...(byKey.get(b.rowKey) ?? []), b]);
+    ok(res, page.map((r) => rowToApi(r, byKey.get(keyOf.get(r.index)!) ?? [])), { pagination: { limit, hasMore, nextCursor: hasMore ? String(page.at(-1)!.index) : null } });
+  });
+
+  /** The row, all rows of its statement, and its stable key. */
+  const ownedRow = async (userId: string, rawId: string, rawIndex: string) => {
+    const doc = await owned(userId, rawId);
+    const index = parse(rowIndex, rawIndex);
+    const rows = await c.rows.find({ statementId: doc._id, userId }).sort({ index: 1 }).toArray();
+    const at = rows.findIndex((r) => r.index === index);
+    if (at < 0) throw new ApiError('RESOURCE_NOT_FOUND', 'Row not found.');
+    return { doc, rows, row: rows[at], key: rowKeys(rows)[at] };
+  };
+  const rowBills = async (statementId: string, key: string) =>
+    (await c.bills.find({ statementId, rowKey: key }).toArray()).sort((a, b) => billRank(b) - billRank(a)).map(billToApi);
+
+  /** Every candidate for one row (including rejected and AI-"different" ones), best first. */
+  router.get('/:id/rows/:index/bills', async (req, res) => {
+    const { doc, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
+    ok(res, await rowBills(doc._id, key));
+  });
+
+  /** Recheck one row now: candidates again, AI asked again. */
+  router.post('/:id/rows/:index/recheck', async (req, res) => {
+    const { doc, rows, row, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
+    if (row.direction !== 'debit') throw new ApiError('VALIDATION_ERROR', 'Only charges (debits) are matched to bills.');
+    await matcher.matchRow(doc, row, rows, key, { forceAi: true });
+    ok(res, await rowBills(doc._id, key));
+  });
+
+  /** Research: search the user's mail for this row (words, dates, amount); results are scored, not saved. */
+  router.get('/:id/rows/:index/search', async (req, res) => {
+    const { doc, rows, row } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
+    const q = parse(searchQuery, req.query);
+    const { scored } = await matcher.candidates(doc, row, rows, q);
+    ok(res, scored.slice(0, 30).map((s) => ({
+      mailId: s.mailId, attachmentId: s.attachmentId, attachmentName: s.attachmentName, link: s.link, proof: s.proof,
+      score: s.score, band: s.band, reasons: s.reasons,
+      mail: { from: s.mail.from, fromEmail: s.mail.fromEmail, subject: s.mail.subject, date: s.mail.date.toISOString(), type: s.mail.type },
+    })));
+  });
+
+  /** The user picks a mail (from the candidates or a search) as this row's bill. */
+  router.post('/:id/rows/:index/bills', json, async (req, res) => {
+    const { doc, rows, row, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
+    const body = parse(attachBody, req.body ?? {});
+    const { scored } = await matcher.candidates(doc, row, rows, { from: '2000-01-01', to: '2999-12-31', amountPaise: row.amountPaise });
+    let s = scored.find((x) => x.mailId === body.mailId);
+    if (!s) {
+      // Any mail of the user may be chosen; score it on its own.
+      const mail = await db.collection('mail_messages').findOne({ _id: body.mailId as never, userId: doc.userId });
+      if (!mail) throw new ApiError('RESOURCE_NOT_FOUND', 'Mail not found.');
+      s = scoreCandidate(row, [row.amountPaise], rowRefs(row), doc.extraction?.meta?.accountLast4 ?? null, mail as never);
+    }
+    const { refMatch: _r, daysAfter: _d, ...fields } = s;
+    void _r; void _d;
+    const mailDoc = await db.collection('mail_messages').findOne({ _id: body.mailId as never, userId: doc.userId }, { projection: { attachments: 1 } });
+    const chosen = body.attachmentId ? (mailDoc?.attachments as { id: string; filename: string }[] | undefined)?.find((a) => a.id === body.attachmentId) : null;
+    if (body.attachmentId && !chosen) throw new ApiError('VALIDATION_ERROR', 'That attachment is not in the mail.');
+    const now = new Date();
+    // One confirmed bill per row: the previous one goes back to being a candidate.
+    await c.bills.updateMany({ statementId: doc._id, rowKey: key, status: 'confirmed' }, { $set: { status: 'candidate', decidedBy: 'user', updatedAt: now } });
+    await c.bills.updateOne({ _id: `${doc._id}:${key}:${body.mailId}` }, {
+      $set: {
+        ...fields, ...(chosen ? { attachmentId: chosen.id, attachmentName: chosen.filename, proof: 'invoice_pdf' as const } : {}),
+        userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, status: 'confirmed', decidedBy: 'user', updatedAt: now,
+      },
+      $setOnInsert: { source: 'search', ai: null },
+    }, { upsert: true });
+    ok(res, await rowBills(doc._id, key), undefined, 201);
+  });
+
+  /** Confirm, reject, or undo (back to automatic) one candidate. */
+  router.post('/:id/rows/:index/bills/:billId', json, async (req, res) => {
+    const { doc, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
+    const { decision } = parse(decideBody, req.body ?? {});
+    const billId = z.string().max(400).parse(req.params.billId);
+    const bill = await c.bills.findOne({ _id: billId, statementId: doc._id, rowKey: key, userId: doc.userId });
+    if (!bill) throw new ApiError('RESOURCE_NOT_FOUND', 'Bill not found.');
+    const now = new Date();
+    if (decision === 'confirm') {
+      await c.bills.updateMany({ statementId: doc._id, rowKey: key, status: 'confirmed', _id: { $ne: billId } }, { $set: { status: 'candidate', decidedBy: 'user', updatedAt: now } });
+      await c.bills.updateOne({ _id: billId }, { $set: { status: 'confirmed', decidedBy: 'user', updatedAt: now } });
+    } else if (decision === 'reject') {
+      await c.bills.updateOne({ _id: billId }, { $set: { status: 'rejected', decidedBy: 'user', updatedAt: now } });
+    } else {
+      await c.bills.updateOne({ _id: billId }, { $set: { status: 'candidate', decidedBy: 'rules', updatedAt: now } });
+    }
+    ok(res, await rowBills(doc._id, key));
+  });
+
+  /** Recheck the whole statement against mail (runs in the background). */
+  router.post('/:id/match', async (req, res) => {
+    const doc = await owned(res.locals.user!.id, req.params.id);
+    if (!['verified', 'needs_review'].includes(doc.extraction?.status ?? '')) throw new ApiError('RESOURCE_CONFLICT', 'The statement has not been read yet.');
+    await c.documents.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'queued', 'billMatch.updatedAt': new Date() } as never });
+    ok(res, toApi((await c.documents.findOne({ _id: doc._id }))!), undefined, 202);
   });
 
   const restart = async (doc: StatementDocument, extra: Partial<StatementDocument> = {}) => {
-    await Promise.all([c.chunks.deleteMany({ statementId: doc._id }), c.rows.deleteMany({ statementId: doc._id })]);
+    await Promise.all([
+      c.chunks.deleteMany({ statementId: doc._id }), c.rows.deleteMany({ statementId: doc._id }),
+      c.bills.deleteMany({ statementId: doc._id, decidedBy: { $ne: 'user' } }),
+    ]);
     await documents.updateOne(
       { _id: doc._id, userId: doc.userId, 'extraction.status': { $in: RESTARTABLE } },
-      { $set: { ...extra, extraction: freshExtraction() } },
+      { $set: { ...extra, extraction: freshExtraction() }, $unset: { billMatch: '' } },
     );
     return (await documents.findOne({ _id: doc._id }))!;
   };
@@ -203,7 +368,7 @@ export async function createStatementsModule(options: {
     ok(res, toApi(await restart(doc)), undefined, 202);
   });
 
-  router.post('/:id/password', async (req, res) => {
+  router.post('/:id/password', json, async (req, res) => {
     const doc = await owned(res.locals.user!.id, req.params.id);
     const { password } = parse(passwordBody, req.body ?? {});
     if (doc.extraction?.status !== 'needs_password') throw new ApiError('RESOURCE_CONFLICT', 'This statement does not need a password.');
@@ -216,13 +381,18 @@ export async function createStatementsModule(options: {
     async export(userId) {
       const saved = await documents.find({ userId, saved: true }).sort({ createdAt: -1, _id: -1 }).toArray();
       const rows = await c.rows.find({ userId }).sort({ statementId: 1, index: 1 }).toArray();
-      return { statementUploads: saved.map(toApi), statementRows: rows.map((r) => ({ statementId: r.statementId, ...rowToApi(r) })) };
+      const bills = await c.bills.find({ userId }).toArray();
+      return {
+        statementUploads: saved.map(toApi),
+        statementRows: rows.map((r) => ({ statementId: r.statementId, ...rowToApi(r, null) })),
+        statementRowBills: bills.map((b) => ({ statementId: b.statementId, rowIndex: b.rowIndex, ...billToApi(b) })),
+      };
     },
     async delete(userId) {
       for await (const doc of documents.find({ userId })) {
         await blobs.delete(userId, storageKey(doc._id));
       }
-      await Promise.all([c.rows.deleteMany({ userId }), c.chunks.deleteMany({ userId })]);
+      await Promise.all([c.rows.deleteMany({ userId }), c.chunks.deleteMany({ userId }), c.bills.deleteMany({ userId })]);
       await documents.deleteMany({ userId });
     },
   };
@@ -242,7 +412,8 @@ export async function createStatementsModule(options: {
           while (!stopping.signal.aborted) {
             let worked = false;
             try {
-              worked = await extractor.runOnce();
+              // Reading first; matching bills when no statement is waiting to be read.
+              worked = await extractor.runOnce() || await matcher.runOnce();
             } catch (error) {
               logger.warn({ event: 'statement_loop_failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
             }

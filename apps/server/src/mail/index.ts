@@ -21,6 +21,7 @@ import { MAX_ATTEMPTS, MailPipeline } from './pipeline.service.js';
 import { MailPoster } from './post.service.js';
 import { MailSearch } from './search.service.js';
 import { backfillAiPriority, MailStore } from './store.service.js';
+import { MailMatchIndexer } from './match-index.js';
 
 const FETCH_INTERVAL_MS = 60_000;
 const FAILED_RETRY_INTERVAL_MS = 5 * 60_000;
@@ -135,6 +136,7 @@ export async function createMailModule(options: {
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
   const store = new MailStore(c, options.blobs, options.gmail);
+  const matchIndex = new MailMatchIndexer(c, store);
   const fetch = new MailFetchService(options.accounts, c, options.gmail, store, options.fetchOptions);
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
@@ -481,6 +483,8 @@ export async function createMailModule(options: {
       const workers = Math.max(1, options.aiWorkers ?? 1);
       for (let k = 0; k < workers; k++) loops.push(loop('extract', () => pipeline.extractOnce()));
       for (let k = 0; k < Math.min(4, workers); k++) loops.push(loop('classify', () => pipeline.classifyOnce()));
+      // Bill-matching keys (amounts, refs, sender, links) for every mail, newest first. No AI.
+      loops.push(loop('match_index', () => matchIndex.indexOnce()));
       loops.push(
         // Catches up mail extracted before posting existed, and posts that failed (retried after 10 minutes).
         loop('post', () => poster.postOnce()),

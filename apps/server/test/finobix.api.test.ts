@@ -87,6 +87,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
       brainer,
       blobs: createBlobStore(env, { production: false, localDir: uploadDir }),
       extractor,
+      billVerifier: null,
     });
     const server = finobix.app.listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
@@ -157,6 +158,60 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     }), 422);
     check('GET', '/statements', await call('GET', '/v1/statements', { token }), 200);
     check('GET', '/me/export', await call('GET', '/v1/me/export', { token }), 200);
+  });
+
+  test('statement rows: bills are found, rechecked, searched and chosen only by the owner', async () => {
+    const token = await register('bills@example.com');
+    const other = await register('bills-other@example.com');
+    const userId = (await call('GET', '/v1/me', { token })).json.data.id as string;
+    const db = database.db;
+    const sid = 'b'.repeat(64);
+    await db.collection('statement_uploads').insertOne({
+      _id: sid, userId, filename: 'card.pdf', sizeBytes: 1, saved: true, createdAt: new Date(),
+      extraction: { status: 'verified', pagesTotal: 1, pagesRead: 1, rowCount: 2, flaggedRows: 0, meta: { institution: 'X', accountLast4: '1111', kind: 'credit_card', periodFrom: null, periodTo: null, openingPaise: null, closingPaise: null }, totals: null, problems: [], error: null, waits: 0, claimToken: null, claimUntil: null, startedAt: null, finishedAt: new Date(), updatedAt: new Date() },
+    } as never);
+    await db.collection('statement_rows').insertMany([
+      { _id: `${sid}:0`, userId, statementId: sid, index: 0, page: 1, date: '2026-10-05', narration: 'GOODSTORE', ref: null, direction: 'debit', amountPaise: 100000, balancePaise: null, flags: [] },
+      { _id: `${sid}:1`, userId, statementId: sid, index: 1, page: 1, date: '2026-10-06', narration: 'PAYMENT', ref: null, direction: 'credit', amountPaise: 100000, balancePaise: null, flags: [] },
+    ] as never[]);
+    const mailDoc = (id: string, subject: string, days: number) => ({
+      _id: id, userId, accountId: 'acc', gmailId: id, from: 'shop@goodstore.in', fromEmail: 'shop@goodstore.in', subject, textHead: 'Total ₹1,000.00',
+      date: new Date(Date.parse('2026-10-05T10:00:00Z') + days * 86_400_000), mailType: 'invoice', summary: null, extract: null,
+      attachments: [{ id: 'a1', filename: 'invoice.pdf', mimeType: 'application/pdf', size: 10, status: 'stored', storageKey: 'k' }],
+      match: { v: 1, amounts: [100000], refs: [], attachmentAmounts: [{ id: 'a1', amounts: [100000] }], last4: [], domain: 'goodstore.in', links: [], indexedAt: new Date() },
+    });
+    await db.collection('mail_messages').insertMany([mailDoc('mail-1', 'Your invoice', 1), mailDoc('mail-2', 'Old invoice', -60)] as never[]);
+
+    const base = `/v1/statements/${sid}/rows/0`;
+    assert.equal((await call('GET', `${base}/bills`, { token: other })).status, 404);
+    assert.equal((await call('POST', `/v1/statements/${sid}/rows/1/recheck`, { token })).status, 422);
+    const rechecked = await call('POST', `${base}/recheck`, { token });
+    assert.equal(rechecked.status, 200);
+    assert.deepEqual(rechecked.json.data.map((b: { mail: { subject: string } }) => b.mail.subject), ['Your invoice']);
+    const rows = (await call('GET', `/v1/statements/${sid}/rows`, { token })).json.data;
+    assert.equal(rows[0].bill.state, 'possible');
+    assert.equal(rows[0].bill.best.attachmentId, 'a1');
+    assert.equal(rows[1].bill, null);
+
+    // Research: the old invoice is outside the automatic window, but a search with wider dates finds it.
+    const found = await call('GET', `${base}/search?q=old+invoice&from=2026-07-01&to=2026-10-31`, { token });
+    assert.equal(found.status, 200);
+    assert.ok(found.json.data.some((h: { mailId: string }) => h.mailId === 'mail-2'), JSON.stringify(found.json.data));
+    const picked = await call('POST', `${base}/bills`, { token, body: { mailId: 'mail-2', attachmentId: 'a1' } });
+    assert.equal(picked.status, 201);
+    const chosen = picked.json.data.find((b: { mailId: string }) => b.mailId === 'mail-2');
+    assert.equal(chosen.status, 'confirmed');
+    assert.equal(chosen.decidedBy, 'user');
+    assert.equal((await call('POST', `${base}/bills`, { token: other, body: { mailId: 'mail-2' } })).status, 404);
+
+    // A recheck keeps the user's choice; rejecting the other candidate sticks too.
+    const auto = picked.json.data.find((b: { mailId: string }) => b.mailId === 'mail-1');
+    assert.equal((await call('POST', `${base}/bills/${encodeURIComponent(auto.id)}`, { token, body: { decision: 'reject' } })).status, 200);
+    const again = (await call('POST', `${base}/recheck`, { token })).json.data;
+    assert.equal(again.find((b: { mailId: string }) => b.mailId === 'mail-2').status, 'confirmed');
+    assert.equal(again.find((b: { mailId: string }) => b.mailId === 'mail-1').status, 'rejected');
+    assert.equal((await call('GET', `/v1/statements/${sid}/rows`, { token })).json.data[0].bill.state, 'found');
+    assert.equal((await call('POST', `/v1/statements/${sid}/match`, { token })).status, 202);
   });
 
   test('statement PDFs are saved privately, paginated and removed with the account', async () => {
@@ -580,7 +635,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const res = await call('GET', '/v1/me/export', { token });
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads', 'statementRows']);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads', 'statementRows', 'statementRowBills']);
     assert.equal(res.json.data.user.email, 'asha@example.com');
     assert.ok(res.json.data.transactions.length >= 4);
     assert.ok(res.json.data.balances.length >= 2);

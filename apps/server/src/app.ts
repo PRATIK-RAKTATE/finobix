@@ -19,6 +19,7 @@ import type { Database } from './shared/db.js';
 import { cors, errorHandler, notFoundHandler, requestId } from './shared/http.js';
 import { createStatementsModule } from './statements/index.js';
 import { BrainerStatementAi, type StatementAi } from './statements/ai.js';
+import { BrainerBillVerifier, type BillVerifier } from './statements/bill-verify.js';
 
 export interface FinobixApp {
   app: Express;
@@ -57,6 +58,8 @@ export async function createApp(options: {
   /** Override the mail AI (tests). */
   mailAi?: Parameters<typeof createMailModule>[0]['ai'];
   statementAi?: StatementAi;
+  /** null: bill matching by rules only (tests). */
+  billVerifier?: BillVerifier | null;
   /** Brainer's management Express app, mounted at /internal/brainer when an admin password is set. */
   brainerConsole?: Express;
   extractor?: Extractor;
@@ -100,6 +103,7 @@ export async function createApp(options: {
     db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
     ai: options.statementAi ?? new BrainerStatementAi(options.brainer, finance.recordAiCall, rate),
     otherPasswords: legacyItr?.pdfPasswords,
+    billVerifier: options.billVerifier !== undefined ? options.billVerifier : new BrainerBillVerifier(options.brainer, finance.recordAiCall, rate),
   });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled

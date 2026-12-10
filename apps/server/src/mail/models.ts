@@ -1,4 +1,5 @@
 import type { Collection, Db } from 'mongodb';
+import type { MailMatch } from './match-index.js';
 
 /** Bodies up to this many UTF-8 bytes stay in MongoDB; bigger ones go to R2 (gzipped). */
 export const INLINE_BODY_BYTES = 8 * 1024;
@@ -130,6 +131,8 @@ export type MailMessage = {
 
   extract: MailExtract | null;
   extractedAt: Date | null;
+  /** Bill-matching keys (no AI), filled in the background by MailMatchIndexer. */
+  match?: MailMatch;
   /** Set once the extract was turned into a transaction and ITR bills; null means still to do. */
   posting?: MailPosting | null;
   postClaimUntil?: Date | null;
@@ -218,6 +221,9 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     messages.createIndex({ userId: 1, 'extract.amountPaise': 1, 'extract.txnDate': 1 }),
     messages.createIndex({ userId: 1, 'extract.foreignAmount.amountMinor': 1, 'extract.txnDate': 1 }),
     messages.createIndex({ userId: 1, 'extract.txnDate': 1 }),
+    messages.createIndex({ userId: 1, 'match.amounts': 1, date: 1 }),
+    messages.createIndex({ userId: 1, 'match.refs': 1 }),
+    messages.createIndex({ 'match.v': 1, date: -1 }),
     // Extracted mail still to be added to transactions / ITR bills.
     messages.createIndex({ stage: 1, posting: 1, postClaimUntil: 1 }, { partialFilterExpression: { stage: 'extracted' } }),
     messages.createIndex({ userId: 1, 'posting.transactionId': 1 }, { partialFilterExpression: { 'posting.transactionId': { $type: 'string' } } }),
