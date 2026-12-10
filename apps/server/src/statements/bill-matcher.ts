@@ -107,8 +107,31 @@ export function merchantTokens(narration: string): string[] {
     .replace(GATEWAYS, ' ').replace(CITIES, ' ')
     .split(/\s+/)
     .map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, ''))
-    .filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !['igst', 'cgst', 'sgst', 'rate', 'transaction', 'payment', 'charges', 'charge', 'fee', 'marketing', 'misc', 'store', 'services', 'utilities', 'miscellaneous'].includes(w))
+    .filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !['igst', 'cgst', 'sgst', 'rate', 'transaction', 'payment', 'charges', 'charge', 'fee', 'marketing', 'misc', 'store', 'services', 'utilities', 'miscellaneous', 'auto', 'autopay', 'standing', 'instruction'].includes(w))
     .slice(0, 4);
+}
+
+/** Words of a sender that can name a merchant ("bsnl" in ebill@bsnl.co.in); generic mailbox words are left out. */
+const GENERIC_SENDER = new Set(['noreply', 'reply', 'mail', 'mailer', 'info', 'alert', 'alerts', 'india', 'service', 'services', 'support', 'team', 'billing',
+  'bill', 'ebill', 'order', 'orders', 'notification', 'notifications', 'account', 'accounts', 'update', 'updates', 'customer', 'care', 'online', 'invoice', 'receipts']);
+function senderWords(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_SENDER.has(w));
+}
+
+/**
+ * The merchant word of the row this mail's sender matches. Statements glue words together ("BSNLLANDLI" for BSNL
+ * landline), so a sender word inside a row word counts as well as the other way round.
+ */
+export function merchantHit(tokens: string[], sender: string): string | undefined {
+  const words = senderWords(sender);
+  return tokens.find((t) => words.some((w) => w.includes(t) || t.includes(w)));
+}
+
+/** Regex for senders whose address may contain one of these merchant words, glued words included (prefixes of 4+). */
+function senderPattern(tokens: string[]): string {
+  const parts = new Set<string>();
+  for (const t of tokens) for (let n = 4; n <= t.length; n++) parts.add(t.slice(0, n).replace(/[^a-z0-9]/g, ''));
+  return [...parts].filter(Boolean).join('|');
 }
 
 /** References in a row: its ref plus long digit tokens in the narration. */
@@ -159,7 +182,7 @@ export function scoreCandidate(row: StoredRow, variants: number[], refs: string[
 
   const tokens = merchantTokens(row.narration);
   const haystack = `${mail.match?.domain ?? ''} ${mail.fromEmail} ${mail.from} ${mail.extract?.merchant ?? ''}`.toLowerCase();
-  const hit = tokens.find((t) => haystack.includes(t));
+  const hit = merchantHit(tokens, haystack);
   if (hit) { score += 20; reasons.push(`Merchant "${hit}" matches the sender`); }
 
   const daysAfter = Math.round((mail.date.getTime() - dayOf(row.date)) / DAY);
@@ -239,7 +262,7 @@ export class BillMatcher {
     if (!searching && tokens.length) {
       queries.push(this.mail.find({
         ...base, date: { $gte: new Date(d - DAY), $lt: new Date(d + 6 * DAY) },
-        fromEmail: { $regex: tokens.map((t) => t.replace(/[^a-z0-9]/g, '')).join('|'), $options: 'i' },
+        fromEmail: { $regex: senderPattern(tokens), $options: 'i' },
       }, { projection: MAIL_PROJECTION, limit: 20 }).toArray() as Promise<MailLite[]>);
     }
     const found = new Map<string, MailLite>();

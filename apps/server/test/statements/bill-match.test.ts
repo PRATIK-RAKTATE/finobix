@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { MongoClient, type Db } from 'mongodb';
 import { amountsIn, invoiceLinks, last4In, MATCH_VERSION, refsIn, senderDomain } from '../../src/mail/match-index.js';
-import { BillMatcher, billCollections, merchantTokens, rowKeys, rowRefs, type BillCollections } from '../../src/statements/bill-matcher.js';
+import { BillMatcher, billCollections, merchantHit, merchantTokens, rowKeys, rowRefs, type BillCollections } from '../../src/statements/bill-matcher.js';
 import type { BillVerifier, VerifyAnswer, VerifyInput } from '../../src/statements/bill-verify.js';
 import { freshExtraction, statementCollections, type StatementCollections, type StatementDoc, type StoredRow } from '../../src/statements/extractor.js';
 
@@ -22,6 +22,11 @@ test('mail keys: amounts, references, card digits, sender domain, invoice links'
 test('row helpers: merchant words without gateways, refs from narration, stable keys for identical rows', () => {
   assert.deepEqual(merchantTokens('EMI RAZ*Hashlabs India PriGurgaon'), ['hashlabs', 'prigurgaon']);
   assert.deepEqual(merchantTokens('WWW AIRTEL IN SINEW DELHI'), ['airtel', 'sinew']);
+  // Glued statement words still match the sender: BSNLLANDLI (BSNL landline autopay) ↔ ebill@bsnl.co.in.
+  assert.deepEqual(merchantTokens('AUTO/BSNLLANDLI/631710376799/131126 UTILITIES'), ['bsnllandli']);
+  assert.equal(merchantHit(['bsnllandli'], 'bsnl.co.in ebill@bsnl.co.in BSNL Bill'), 'bsnllandli');
+  assert.equal(merchantHit(['bsnllandli'], 'airtel.in noreply@airtel.in'), undefined);
+  assert.equal(merchantHit(['airtel'], 'noreply@info.india.com'), undefined, 'generic mailbox words never match');
   assert.deepEqual(rowRefs({ ref: null, narration: 'AUTO/BSNLLANDLI/628709907888/141026 UTILITIES' }), ['628709907888']);
   const r = { date: '2026-10-14', direction: 'debit' as const, amountPaise: 235900 };
   assert.deepEqual(rowKeys([r, r]), ['2026-10-14|debit|235900|0', '2026-10-14|debit|235900|1']);
