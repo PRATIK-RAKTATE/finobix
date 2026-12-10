@@ -115,7 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const encryptionSecret = e.EMAIL_ENCRYPTION_SECRET ?? e.BRAINER_PAYLOAD_SECRET ?? (production ? '' : 'dev-only-insecure-secret-change-me');
   if (encryptionSecret.length < 32) throw new Error('EMAIL_ENCRYPTION_SECRET must be at least 32 characters');
 
-  const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 60, 'AI_GLOBAL_RPM');
+  const aiRpm = positiveInt(e.AI_GLOBAL_RPM, 600, 'AI_GLOBAL_RPM');
   if (aiRpm < 2) throw new Error('AI_GLOBAL_RPM must be at least 2');
 
   const webAppOrigins = new Set((e.WEB_APP_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean));
@@ -130,7 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mail: {
       enabled: e.MAIL_PIPELINE_ENABLED === 'true',
       dailyLimit: wholeNumber(e.MAIL_AI_DAILY_LIMIT, 0, 'MAIL_AI_DAILY_LIMIT'),
-      aiWorkers: Math.min(16, positiveInt(e.MAIL_AI_WORKERS, 4, 'MAIL_AI_WORKERS')),
+      aiWorkers: Math.min(16, positiveInt(e.MAIL_AI_WORKERS, 12, 'MAIL_AI_WORKERS')),
       fetchConcurrency: Math.min(50, positiveInt(e.MAIL_FETCH_CONCURRENCY, 16, 'MAIL_FETCH_CONCURRENCY')),
       fetchBackfills: Math.min(32, positiveInt(e.MAIL_FETCH_BACKFILLS, 4, 'MAIL_FETCH_BACKFILLS')),
     },

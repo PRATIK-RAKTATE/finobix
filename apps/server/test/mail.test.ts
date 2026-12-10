@@ -19,6 +19,7 @@ import type { ClassifyInput, Extracted, MailAi } from '../src/mail/ai.service.js
 import { MailFetchService } from '../src/mail/fetch.service.js';
 import { INLINE_BODY_BYTES, mailCollections, type MailCollections } from '../src/mail/models.js';
 import { grounded, MailPipeline, toMailExtract } from '../src/mail/pipeline.service.js';
+import { ruleType } from '../src/mail/rules.js';
 import { MailSearch, narrationTerms } from '../src/mail/search.service.js';
 import { MailStore } from '../src/mail/store.service.js';
 import { createBlobStore, type BlobStore } from '../src/shared/blob-store.js';
@@ -46,6 +47,18 @@ test('an amount is grounded only when it is written in the mail', () => {
   assert.equal(grounded('2550.1', 2550.1, 'Total 2,550.10'), true);
   assert.equal(grounded('999.00', 999, 'Total 2,550.10'), false);
   assert.equal(grounded('', 0, 'nothing'), false);
+});
+
+test('plain OTP, sign-in and social mail is sorted without AI; anything about money still goes to the AI', () => {
+  const m = (subject: string, textHead = '', labelIds = ['INBOX'], attachments: unknown[] = []) => ({ subject, textHead, labelIds, attachments }) as Parameters<typeof ruleType>[0];
+  assert.equal(ruleType(m('Your OTP for login', 'Use 123456')), 'otp_security');
+  assert.equal(ruleType(m('Alert', 'Your OTP is 482913 for HDFC NetBanking')), 'otp_security');
+  assert.equal(ruleType(m('New sign-in to your account')), 'otp_security');
+  assert.equal(ruleType(m('Asha commented on your post', '', ['CATEGORY_SOCIAL'])), 'social');
+  assert.equal(ruleType(m('Your OTP and invoice INV-9')), null, 'money words win');
+  assert.equal(ruleType(m('Verification code', 'Code 1234', ['INBOX'], [{}])), null, 'attachments go to the AI');
+  assert.equal(ruleType(m('Rs 499 renewal', '', ['CATEGORY_SOCIAL'])), null, 'social mail with an amount goes to the AI');
+  assert.equal(ruleType(m('Weekly news', 'Stories this week')), null);
 });
 
 test('bank narrations become search words without UPI noise', () => {
@@ -154,7 +167,7 @@ class FakeAi implements MailAi {
       const finance = /invoice|receipt|debited|bill/i.test(it.subject + it.text);
       const unsure = /maybe/i.test(it.subject);
       const type = /debited/i.test(it.subject) ? 'bank_alert' as const : /statement/i.test(it.subject) ? 'statement' as const : finance ? 'invoice' as const : 'newsletter' as const;
-      return { i: it.i, summary: `About ${it.subject}`, isFinance: finance, type, categoryId: finance ? 'shopping' : 'nope', confidence: unsure ? 0.3 : 0.9 };
+      return { i: it.i, isFinance: finance, type, categoryId: finance ? 'shopping' : 'nope', confidence: unsure ? 0.3 : 0.9 };
     });
   }
   async extract(_u: string, input: { subject: string; text: string }): Promise<Extracted> {
@@ -382,6 +395,8 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
       { id: 'inv', date: at, subject: 'Your invoice INV-77', text: 'Receipt from Railway. See attachment.', attachments: [{ name: 'bill.txt', mime: 'text/plain', bytes: Buffer.from('Invoice INV-77 Total ₹2,550.19') }] },
       { id: 'news', date: at - DAY, subject: 'Weekly news', text: 'Stories this week' },
       { id: 'unsure', date: at - 2 * DAY, subject: 'Maybe something', text: 'Hello' },
+      { id: 'otp', date: at - 3 * DAY, subject: 'Your login code', text: 'Your OTP is 482913. Do not share it.' },
+      { id: 'friend', date: at - 4 * DAY, subject: 'Riya tagged you', text: 'See the photo', labels: ['CATEGORY_SOCIAL'] },
     ]);
     await new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail)).syncAccount(acc._id);
     const ai = new FakeAi();
@@ -397,10 +412,13 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     await c.messages.updateMany({ userId: 'u3' }, { $set: { claimUntil: null } });
 
     while (await c.messages.countDocuments({ userId: 'u3', stage: 'stored' })) await pipeline.classifyOnce();
-    assert.equal(ai.classifyCalls.at(-1)!.length, 3, 'one batch');
+    assert.equal(ai.classifyCalls.at(-1)!.length, 3, 'one batch; the OTP and social mail never reach the AI');
+    const otp = (await c.messages.findOne({ userId: 'u3', gmailId: 'otp' }))!;
+    assert.deepEqual([otp.stage, otp.mailType, otp.isFinance, otp.claimToken], ['done', 'otp_security', false, null]);
+    assert.equal((await c.messages.findOne({ userId: 'u3', gmailId: 'friend' }))?.mailType, 'social');
     const news = (await c.messages.findOne({ userId: 'u3', gmailId: 'news' }))!;
     assert.equal(news.stage, 'done');
-    assert.equal(news.summary, 'About Weekly news');
+    assert.equal(news.summary, null, 'only finance mail gets an AI summary');
     assert.equal(news.categoryId, 'uncategorized', 'unknown category ids are not stored');
     assert.equal((await c.messages.findOne({ userId: 'u3', gmailId: 'unsure' }))?.stage, 'classified', 'low confidence is still extracted');
 
@@ -411,6 +429,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal(inv.extract?.amountGrounded, true);
     assert.equal(inv.extract?.txnDate, '2026-12-04');
     assert.deepEqual(inv.extract?.attachmentsRead, ['bill.txt']);
+    assert.equal(inv.summary, inv.extract?.summary, 'the extraction writes the summary');
 
     // Statement row → bill, by amount, date and text.
     const search = new MailSearch(c);

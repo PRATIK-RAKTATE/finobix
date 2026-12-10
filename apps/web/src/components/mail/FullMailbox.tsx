@@ -264,7 +264,13 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                   {d.confidence !== null ? <span className="text-[11px] text-[var(--color-ink-secondary)]">{Math.round(d.confidence * 100)}% sure</span> : null}
                   {d.deletedInGmail ? <span className="text-[11px] text-[var(--color-warning-text)]">Deleted in Gmail</span> : null}
                 </div>
-                {d.summary ? <p className="text-sm text-[var(--color-ink-primary)]">{d.summary}</p> : <p className="text-xs text-[var(--color-ink-secondary)]">Waiting for the AI summary.</p>}
+                {d.summary ? (
+                  <p className="text-sm text-[var(--color-ink-primary)]">{d.summary}</p>
+                ) : d.stage === 'done' ? (
+                  <p className="text-sm text-[var(--color-ink-primary)]">{d.snippet}</p>
+                ) : (
+                  <p className="text-xs text-[var(--color-ink-secondary)]">{d.stage === 'stored' ? 'Waiting to be sorted.' : 'Reading the payment details.'}</p>
+                )}
                 {d.error ? <p className="text-xs text-[var(--color-danger-text)]">{d.error}</p> : null}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button type="button" className={FINOBIX_SECONDARY_BTN_CLASS} disabled={correct.isPending} onClick={() => correct.mutate(!d.isFinance)}>
@@ -306,7 +312,7 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                           </div>
                         ))}
                     </dl>
-                    <p className="text-xs text-[var(--color-ink-secondary)]">{d.extract.summary}</p>
+                    {d.extract.summary !== d.summary ? <p className="text-xs text-[var(--color-ink-secondary)]">{d.extract.summary}</p> : null}
                     {d.extract.fromImages ? (
                       <p className="text-xs text-[var(--color-warning-text)]">Read from a scanned page or photo. Check the amount against the attachment.</p>
                     ) : null}
@@ -534,7 +540,7 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">All mail</h2>
-          <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">Every stored email with its AI summary. Click one to read it, see its payment or download attachments.</p>
+          <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">Every stored email. Finance mail has an AI summary; other mail shows its first line. Click one to read it, see its payment or download attachments.</p>
         </div>
         <PurgeButton stats={stats} />
       </div>
@@ -614,7 +620,7 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
                       </p>
                     </td>
                     <td className="hidden max-w-[360px] px-4 py-3 text-xs text-[var(--color-ink-secondary)] lg:table-cell">
-                      <p className="line-clamp-2">{m.stage === 'failed' ? <span className="text-[var(--color-danger-text)]">{m.error}</span> : (m.summary ?? '…')}</p>
+                      <p className="line-clamp-2">{m.stage === 'failed' ? <span className="text-[var(--color-danger-text)]">{m.error}</span> : (m.summary ?? (m.stage === 'done' ? m.snippet : '…'))}</p>
                     </td>
                     <td className="px-4 py-3">
                       <TypePill type={m.type} isFinance={m.isFinance} />

@@ -4,10 +4,12 @@ import { logger } from '../brainer/observe.js';
 import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document.service.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
 import type { MailCollections, MailExtract, MailMessage } from './models.js';
+import { ruleType } from './rules.js';
 import type { MailStore } from './store.service.js';
 
-const CLASSIFY_BATCH = 15;
-const CLASSIFY_TEXT_CHARS = 1500;
+/** Emails per classify call. The answer is a few short fields per email, so a big batch stays fast. */
+const CLASSIFY_BATCH = 40;
+const CLASSIFY_TEXT_CHARS = 1000;
 const EXTRACT_TEXT_CHARS = 20_000;
 const ATTACHMENT_TEXT_CHARS = 6000;
 const MAX_ATTACHMENTS_READ = 3;
@@ -158,8 +160,23 @@ export class MailPipeline {
   async classifyOnce(targetUserId?: string): Promise<boolean> {
     const userId = targetUserId ?? await this.nextUser('stored');
     if (!userId || (targetUserId && !(await this.underDailyLimit(userId)))) return false;
-    const docs = await this.claim(userId, 'stored', CLASSIFY_BATCH);
-    if (!docs.length) return !targetUserId;
+    const claimed = await this.claim(userId, 'stored', CLASSIFY_BATCH);
+    if (!claimed.length) return !targetUserId;
+    // OTPs, sign-in alerts and social notifications are sorted by rule, without an AI call.
+    const docs: MailMessage[] = [];
+    for (const d of claimed) {
+      const type = ruleType(d);
+      if (!type) {
+        docs.push(d);
+        continue;
+      }
+      const now = new Date();
+      await this.c.messages.updateOne(
+        { _id: d._id, claimToken: d.claimToken },
+        { $set: { isFinance: false, mailType: type, categoryId: 'uncategorized', confidence: 1, classifiedAt: now, stage: 'done', attempts: 0, error: null, claimToken: null, claimUntil: null, updatedAt: now } },
+      );
+    }
+    if (!docs.length) return true;
     const categories = await this.categories();
     const ids = new Set(categories.map((c) => c.id));
     const inputs: ClassifyInput[] = docs.map((d, i) => ({
@@ -186,7 +203,6 @@ export class MailPipeline {
           { _id: d._id, claimToken: d.claimToken },
           {
             $set: {
-              summary: a.summary.trim(),
               isFinance: a.isFinance,
               mailType: a.type,
               categoryId: ids.has(a.categoryId) ? a.categoryId : 'uncategorized',
@@ -230,6 +246,8 @@ export class MailPipeline {
         {
           $set: {
             extract,
+            // Only finance mail gets an AI summary; the classify step no longer writes one.
+            ...(extract.summary ? { summary: extract.summary } : {}),
             extractedAt: now,
             posting: null,
             // Posted right below; the catch-up loop takes it only if that didn't finish.

@@ -46,6 +46,7 @@ Every email has one `stage` and `status`. Any stage can be re-run from what's st
 
 ### Stage 2: Summarize and classify (every email, small model via Brainer)
 - Rules first, free: known bank, card and biller domains (`INSTITUTIONS` plus a merchant list) → type set by rule; Gmail labels (`CATEGORY_SOCIAL`, …) as hints.
+  - Built (10 Dec 2026, `mail/rules.ts`): plain OTP, sign-in/security and `CATEGORY_SOCIAL` mail without money words, amounts or attachments is marked `done` with no AI call. Classify batches 40 emails and returns no summary; the extract step writes `summary` for finance mail only. Defaults: `MAIL_AI_WORKERS=12` (classify loops capped at 4), `AI_GLOBAL_RPM=600`, `MAIL_AI_DAILY_LIMIT=0`.
 - **One AI call per batch of ~10–20 emails.** Input per email: sender, subject, date, labels, attachment names and the first ~1.5 KB of text.
 - Output (strict schema), per email:
   - `summary`: one line

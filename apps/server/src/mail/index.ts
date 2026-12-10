@@ -468,9 +468,11 @@ export async function createMailModule(options: {
         .then((n) => { if (n) logger.info({ event: 'mail_ai_priority_backfilled', count: n }); })
         .catch((error: unknown) => logger.warn({ event: 'mail_ai_priority_backfill_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' }));
       // Several loops at once: each AI call waits for the shared AI rate, so this only fills it.
-      for (let k = 0; k < Math.max(1, options.aiWorkers ?? 1); k++) {
-        loops.push(loop('classify', () => pipeline.classifyOnce()), loop('extract', () => pipeline.extractOnce()));
-      }
+      // Extraction is one email per call, so it gets every worker. Classify reads 40 emails per call
+      // and shares the decisions.low route (16 at once) with SMS extraction, so it stops at 4.
+      const workers = Math.max(1, options.aiWorkers ?? 1);
+      for (let k = 0; k < workers; k++) loops.push(loop('extract', () => pipeline.extractOnce()));
+      for (let k = 0; k < Math.min(4, workers); k++) loops.push(loop('classify', () => pipeline.classifyOnce()));
       loops.push(
         // Catches up mail extracted before posting existed, and posts that failed (retried after 10 minutes).
         loop('post', () => poster.postOnce()),
