@@ -36,8 +36,15 @@ type MailRow = {
   extracted: number;
   done: number;
   failed: number;
+  sorted: number;
   classifiedLast24h: number;
 };
+
+/** Mail AI calls (from ai_calls, which keeps 90 days) for one user. */
+type AiCallRow = { _id: string; classify: number; extract: number; failed: number; costUsd: number };
+const EMPTY_CALLS = { classify: 0, extract: 0, failed: 0, costUsd: 0 };
+/** How long ai_calls are kept (TTL index in finance/models.ts). */
+export const AI_CALLS_KEPT_DAYS = 90;
 
 const iso = (d: Date | number | null | undefined) => (d === null || d === undefined ? null : new Date(d).toISOString());
 
@@ -71,7 +78,7 @@ export async function syncReport(db: Db, sources: SyncSources) {
   const ids = accounts.map((a) => a._id);
   const userIds = [...new Set(accounts.map((a) => a.userId))];
   const since24h = new Date(now - 86_400_000);
-  const [states, users, mail] = await Promise.all([
+  const [states, users, mail, aiCalls] = await Promise.all([
     db.collection<MailSyncState>('mail_sync').find({ _id: { $in: ids } }, dbOptions).toArray(),
     db.collection<User>('users').find({ _id: { $in: userIds } }, { ...dbOptions, projection: { _id: 1, email: 1, name: 1 } }).toArray(),
     db.collection('mail_messages').aggregate<MailRow>([
@@ -91,15 +98,29 @@ export async function syncReport(db: Db, sources: SyncSources) {
           extracted: { $sum: { $cond: [{ $eq: ['$stage', 'extracted'] }, 1, 0] } },
           done: { $sum: { $cond: [{ $eq: ['$stage', 'done'] }, 1, 0] } },
           failed: { $sum: { $cond: [{ $and: [{ $gte: ['$attempts', MAX_ATTEMPTS] }, { $ne: ['$error', null] }] }, 1, 0] } },
+          sorted: { $sum: { $cond: [{ $in: ['$stage', ['classified', 'extracted', 'done']] }, 1, 0] } },
           classifiedLast24h: { $sum: { $cond: [{ $gte: ['$classifiedAt', since24h] }, 1, 0] } },
         },
       },
     ], { ...dbOptions, allowDiskUse: true }).toArray(),
+    db.collection('ai_calls').aggregate<AiCallRow>([
+      { $match: { userId: { $in: userIds }, kind: { $in: ['mail_classify', 'mail_extract'] } } },
+      {
+        $group: {
+          _id: '$userId',
+          classify: { $sum: { $cond: [{ $eq: ['$kind', 'mail_classify'] }, 1, 0] } },
+          extract: { $sum: { $cond: [{ $eq: ['$kind', 'mail_extract'] }, 1, 0] } },
+          failed: { $sum: { $cond: [{ $eq: ['$status', 'error'] }, 1, 0] } },
+          costUsd: { $sum: { $ifNull: ['$costUsd', 0] } },
+        },
+      },
+    ], dbOptions).toArray(),
   ]);
 
   const stateBy = new Map(states.map((s) => [s._id, s]));
   const userBy = new Map(users.map((u) => [u._id, u]));
   const mailBy = new Map(mail.map((m) => [m._id, m]));
+  const callsBy = new Map(aiCalls.map(({ _id, ...calls }) => [_id, calls]));
   const live = sources.fetch?.status();
   const runningHere = new Map((live?.runs ?? []).map((r) => [r.accountId, r]));
   const dailyLimit = Number(sources.settings.mailAiDailyLimit ?? 0);
@@ -181,6 +202,10 @@ export async function syncReport(db: Db, sources: SyncSources) {
         extracted: m?.extracted ?? 0,
         notFinance: m?.done ?? 0,
         failed: m?.failed ?? 0,
+        /** Mail the AI has sorted (finance or not), out of copies.total. */
+        processed: m?.sorted ?? 0,
+        /** AI calls for this mailbox's user over the last AI_CALLS_KEPT_DAYS (sorting runs up to 15 mails per call). */
+        userCalls: callsBy.get(a.userId) ?? EMPTY_CALLS,
         classifiedLast24h: m?.classifiedLast24h ?? 0,
         userClassifiedLast24h: classified,
         dailyLimit,
@@ -226,6 +251,17 @@ export async function syncReport(db: Db, sources: SyncSources) {
       copiesLast60m: mailboxes.reduce((n, b) => n + b.copies.last60m, 0),
       aiWaiting: mailboxes.reduce((n, b) => n + b.ai.waiting, 0),
       aiFailed: mailboxes.reduce((n, b) => n + b.ai.failed, 0),
+      collected: mailboxes.reduce((n, b) => n + b.copies.total, 0),
+      processed: mailboxes.reduce((n, b) => n + b.ai.processed, 0),
+      financeRead: mailboxes.reduce((n, b) => n + b.ai.extracted, 0),
+      /** Summed per user, not per mailbox, so a user with two mailboxes is counted once. */
+      aiCalls: {
+        days: AI_CALLS_KEPT_DAYS,
+        classify: aiCalls.reduce((n, c) => n + c.classify, 0),
+        extract: aiCalls.reduce((n, c) => n + c.extract, 0),
+        failed: aiCalls.reduce((n, c) => n + c.failed, 0),
+        costUsd: aiCalls.reduce((n, c) => n + c.costUsd, 0),
+      },
     },
     mailboxes,
     recentEvents: (live?.events ?? []).slice(0, 50),

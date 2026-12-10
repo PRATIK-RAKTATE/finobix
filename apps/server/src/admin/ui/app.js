@@ -344,6 +344,10 @@ function duration(minutes) {
   return h < 48 ? h + ' h ' + (minutes % 60) + ' min' : Math.floor(h / 24) + ' days';
 }
 
+function percentOf(part, whole) {
+  return whole ? Math.floor((part / whole) * 100) + '%' : '—';
+}
+
 function dl(className, pairs) {
   const list = document.createElement('dl');
   list.className = className;
@@ -415,6 +419,8 @@ function renderSyncMailbox(box) {
   card.append(dl('facts', [
     ['Speed now', number.format(c.perMinute) + ' / min (' + number.format(c.last5m) + ' in 5 min, ' + number.format(c.last60m) + ' in 1 h)'],
     ['Mail copies stored', number.format(c.total)],
+    ['Processed by AI', number.format(ai.processed) + ' of ' + number.format(c.total) + ' (' + percentOf(ai.processed, c.total) + ') · ' + number.format(ai.extracted) + ' finance read'],
+    ['AI calls (user, 90 days)', number.format(ai.userCalls.classify + ai.userCalls.extract) + ' — ' + number.format(ai.userCalls.classify) + ' sort, ' + number.format(ai.userCalls.extract) + ' read, ' + number.format(ai.userCalls.failed) + ' failed · ' + usd(ai.userCalls.costUsd)],
     ['Mail dates stored', dateRange(c.oldestMailAt, c.newestMailAt)],
     ['Last copy saved', ago(c.lastSavedAt)],
     ['New mail checked', ago(d?.newMailCheckedAt)],
@@ -476,14 +482,21 @@ async function loadSync() {
     if (token !== accessToken) return;
     message(syncError, '');
     const totals = report.totals;
+    const calls = totals.aiCalls;
     syncTotals.replaceChildren(...[
-      ['Mailboxes', totals.mailboxes], ['Downloading', totals.downloading], ['Waiting', totals.waiting],
-      ['Up to date', totals.upToDate], ['Need attention', totals.needsAttention],
-      ['Copies / 5 min', totals.copiesLast5m], ['Copies / hour', totals.copiesLast60m],
-      ['AI waiting', totals.aiWaiting], ['AI failed', totals.aiFailed],
+      ['Mail collected', number.format(totals.collected)],
+      ['Mail processed by AI', number.format(totals.processed) + ' (' + percentOf(totals.processed, totals.collected) + ')'],
+      ['Finance mail read', number.format(totals.financeRead)],
+      ['AI waiting', number.format(totals.aiWaiting)], ['AI failed', number.format(totals.aiFailed)],
+      ['AI calls (' + calls.days + ' days)', number.format(calls.classify + calls.extract)],
+      ['Sort / read calls', number.format(calls.classify) + ' / ' + number.format(calls.extract)],
+      ['Failed calls', number.format(calls.failed)], ['Mail AI cost', usd(calls.costUsd)],
+      ['Mailboxes', number.format(totals.mailboxes)], ['Downloading', number.format(totals.downloading)], ['Waiting', number.format(totals.waiting)],
+      ['Up to date', number.format(totals.upToDate)], ['Need attention', number.format(totals.needsAttention)],
+      ['Copies / 5 min', number.format(totals.copiesLast5m)], ['Copies / hour', number.format(totals.copiesLast60m)],
     ].map(([label, value]) => {
       const box = document.createElement('div');
-      box.append(element('dt', '', label), element('dd', '', number.format(value)));
+      box.append(element('dt', '', label), element('dd', '', value));
       return box;
     }));
     const s = report.server;
@@ -491,7 +504,7 @@ async function loadSync() {
       ' (started ' + localTime.format(new Date(s.startedAt)) + ') · ' + s.memoryMb + ' MB · full download ' + (s.mailEnabled ? 'on' : 'OFF') +
       ' · workers ' + (s.workersEnabled ? 'on' : 'OFF') + ' · ' + s.backfillsRunning + ' of ' + (s.settings.fetchBackfills ?? '?') + ' history downloads running · ' +
       (s.settings.fetchConcurrency ?? '?') + ' messages at once per mailbox · AI ' + (s.settings.mailAiWorkers ?? '?') + ' workers, ' +
-      number.format(s.settings.mailAiDailyLimit ?? 0) + ' per user per day, ' + (s.settings.aiGlobalRpm ?? '?') + ' requests/min. Checked ' + localTime.format(new Date(report.asOf)) + '.';
+      (s.settings.mailAiDailyLimit ? number.format(s.settings.mailAiDailyLimit) + ' per user per day, ' : 'no daily limit, ') + (s.settings.aiGlobalRpm ?? '?') + ' requests/min. Checked ' + localTime.format(new Date(report.asOf)) + '.';
     // Problems first, then downloads, then the rest.
     const order = ['reconnect', 'error', 'stalled', 'behind', 'downloading', 'waiting', 'not_started', 'up_to_date', 'off'];
     const boxes = [...report.mailboxes].sort((a, b) => order.indexOf(a.verdict.state) - order.indexOf(b.verdict.state));
