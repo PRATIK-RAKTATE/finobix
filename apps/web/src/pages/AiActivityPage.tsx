@@ -64,6 +64,14 @@ function usd(n: number | null): string {
   return n < 0.01 ? `$${n.toFixed(6)}` : `$${n.toFixed(4)}`;
 }
 
+/** Admins see the provider's cost; customers see their AI usage charge (the server already applied the price). */
+function useCostLabels() {
+  const { user } = useAuth();
+  return user?.isAdmin
+    ? { short: 'Cost', month: 'Cost this month', hint: 'As reported by the provider' }
+    : { short: 'Usage charge', month: 'AI usage charge this month', hint: 'Charge for AI processing of your data' };
+}
+
 function num(n: number | null): string {
   return n === null ? '—' : n.toLocaleString('en-IN');
 }
@@ -186,6 +194,7 @@ export function DetailDrawer({
   onClose: () => void;
   onOpenTransaction: (txId: string) => void;
 }) {
+  const costLabels = useCostLabels();
   const q = useQuery({ queryKey: ['ai-call', id], queryFn: () => api.getAiCall(id!), enabled: !!id });
   useEffect(() => {
     if (!id) return;
@@ -271,7 +280,7 @@ export function DetailDrawer({
                     ['Route', `${d.capability}.${d.tier}`],
                     ['Input tokens', num(d.inputTokens)],
                     ['Output tokens', num(d.outputTokens)],
-                    ['Cost', usd(d.costUsd)],
+                    [costLabels.short, usd(d.costUsd)],
                     ['Time taken', `${(d.latencyMs / 1000).toFixed(2)} s`],
                     ['About', `${d.subjectType.replace('_', ' ')}`],
                     ['Request id', d.requestId],
@@ -376,6 +385,7 @@ export function AiActivityPage() {
 }
 
 function AiActivityLog() {
+  const costLabels = useCostLabels();
   const month = getCurrentMonthRange();
   const [kind, setKind] = useState<AiCallKind | ''>('');
   const [status, setStatus] = useState<'' | 'success' | 'error'>('');
@@ -431,9 +441,9 @@ function AiActivityLog() {
             />
             <StatCard
               icon={Coins}
-              label="Cost this month"
+              label={costLabels.month}
               value={usd(s?.costUsd ?? 0)}
-              hint="As reported by the provider"
+              hint={costLabels.hint}
             />
             <StatCard
               icon={Clock}
@@ -526,7 +536,7 @@ function AiActivityLog() {
                   <th className="hidden px-4 py-3 md:table-cell">Model</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="hidden px-4 py-3 text-right sm:table-cell">Tokens</th>
-                  <th className="hidden px-4 py-3 text-right lg:table-cell">Cost</th>
+                  <th className="hidden px-4 py-3 text-right lg:table-cell">{costLabels.short}</th>
                   <th className="hidden px-4 py-3 text-right lg:table-cell">Time</th>
                 </tr>
               </thead>

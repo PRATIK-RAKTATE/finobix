@@ -128,6 +128,9 @@ function idempotencyKey(req: express.Request): string | null {
   return key ? parse(IdempotencyKey, key) : null;
 }
 
+/** Customers see AI cost × this on their AI activity page (their usage charge); admins see the real cost. */
+export const AI_PRICE_MULTIPLIER = 3;
+
 export function createFinanceRouter(deps: {
   requireUser: RequestHandler;
   transactions: TransactionsService;
@@ -310,14 +313,20 @@ export function createFinanceRouter(deps: {
   });
 
   // AI activity: the signed-in user's own AI calls only.
+  // Customers see the AI usage charge (cost × aiPriceMultiplier); admins see what the provider charged.
+  const price = (res: express.Response) => (res.locals.user?.isAdmin ? 1 : AI_PRICE_MULTIPLIER);
+  const charge = (usd: number | null, factor: number) => (usd === null ? null : Number((usd * factor).toFixed(6)));
+
   router.get('/ai/calls', async (req, res) => {
     const q = parse(aiListQuery, req.query);
     const { items, pagination } = await aiLog.list(userId(res), q);
-    ok(res, items, { pagination });
+    const f = price(res);
+    ok(res, items.map((c) => ({ ...c, costUsd: charge(c.costUsd, f) })), { pagination });
   });
 
   router.get('/ai/calls/:id', async (req, res) => {
-    ok(res, await aiLog.get(userId(res), parse(z.string().min(1).max(64), req.params.id)));
+    const call = await aiLog.get(userId(res), parse(z.string().min(1).max(64), req.params.id));
+    ok(res, { ...call, costUsd: charge(call.costUsd, price(res)) });
   });
 
   // Captured emails and what happened to each: the signed-in user's own only.
@@ -364,7 +373,9 @@ export function createFinanceRouter(deps: {
 
   router.get('/ai/summary', async (req, res) => {
     const q = parse(rangeQuery, req.query);
-    ok(res, await aiLog.summary(userId(res), q.from, q.to));
+    const summary = await aiLog.summary(userId(res), q.from, q.to);
+    const f = price(res);
+    ok(res, { ...summary, costUsd: charge(summary.costUsd, f)!, byKind: summary.byKind.map((k) => ({ ...k, costUsd: charge(k.costUsd, f)! })) });
   });
 
   return router;

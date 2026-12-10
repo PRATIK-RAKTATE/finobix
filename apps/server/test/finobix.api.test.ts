@@ -124,6 +124,12 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     return res.json.data.accessToken as string;
   }
 
+  /** Signs in an account a test before may have created, or creates it. */
+  async function signIn(email: string) {
+    const res = await call('POST', '/v1/auth/login', { body: { email, password: 'correct horse battery' } });
+    return res.status === 200 ? res.json.data.accessToken as string : register(email);
+  }
+
   let token: string;
   const at = Date.parse('2026-11-20T10:30:00+05:30');
 
@@ -886,13 +892,23 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(summary.json.data.calls, 2);
     assert.equal(summary.json.data.errors, 1);
 
+    // Customers see the usage charge (3x the provider cost); an admin sees the real cost of their own calls.
+    await calls.updateMany({ userId: ownerId }, { $set: { costUsd: 0.01 } });
+    const charged = (await call('GET', '/v1/ai/summary', { token: owner })).json.data.costUsd;
+    assert.equal(charged, 0.06);
+    assert.equal((await call('GET', `/v1/ai/calls/${catRow.id}`, { token: owner })).json.data.costUsd, 0.03);
+    const boss = await signIn('boss@example.com');
+    const bossId = (await call('GET', '/v1/me', { token: boss })).json.data.id;
+    await calls.insertOne({ _id: crypto.randomUUID(), userId: bossId, kind: 'categorize', status: 'success', costUsd: 0.01, createdAt: new Date() } as never);
+    assert.equal((await call('GET', '/v1/ai/summary', { token: boss })).json.data.costUsd, 0.01);
+
     // Another user sees nothing and cannot open the owner's calls.
     assert.deepEqual((await call('GET', '/v1/ai/calls', { token: other })).json.data, []);
     assert.equal((await call('GET', `/v1/ai/calls/${catRow.id}`, { token: other })).status, 404);
   });
 
   test('AI settings: only admins edit prompts and categories; changes reach the AI and category checks', async () => {
-    const boss = await register('boss@example.com');
+    const boss = await signIn('boss@example.com');
     const user = await register('plain@example.com');
     assert.equal((await call('GET', '/v1/me', { token: boss })).json.data.isAdmin, true);
     assert.equal((await call('GET', '/v1/me', { token: user })).json.data.isAdmin, false);
