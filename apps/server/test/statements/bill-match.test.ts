@@ -120,10 +120,9 @@ test('the AI confirms only what its checks pass; a reference match confirms; the
   const bsnl = bills.find((b) => b.mail.subject === 'Payment receipt')!;
   assert.equal(bsnl.status, 'confirmed');
   const good = bills.find((b) => b.mail.subject === 'Order invoice')!;
-  // Medium score (rules) + AI "same payment" stays a suggestion, marked by the AI.
-  assert.ok(good.score >= 50 && good.score < 80, String(good.score));
-  assert.equal(good.status, 'candidate');
-  assert.equal(good.ai?.verdict, 'same_payment');
+  // The AI's single pick, backed by the mail, is the final bill whatever the rules score.
+  assert.equal(good.status, 'confirmed');
+  assert.equal(good.decidedBy, 'ai');
   assert.deepEqual(good.ai?.checks, []);
   assert.equal(bills.find((b) => b.mail.subject === 'Another order'), undefined, 'a different card number drops it below 30');
   assert.ok(verifier.calls.every((call) => !/PAYMENT RECEIVED/.test(call.row.narration)), 'credits are never matched');
@@ -167,4 +166,27 @@ test('rules results are saved for every charge before the AI runs, and a failing
   assert.ok(rows.every((r) => r.billMatch), 'no row is left unchecked');
   assert.equal(rows[0].billMatch!.aiError, 'AI unavailable');
   assert.equal((await billsOf(doc._id)).length, 1);
+});
+
+test('many candidates: rounds of 5, then a final round picks exactly one; the rest are not the bill', { skip }, async () => {
+  const doc = await statement('u6', [{ date: '2026-10-10', narration: 'GOODSTORE ORDER', ref: null, direction: 'debit', amountPaise: 50000 }]);
+  await db.collection('mail_messages').insertMany(Array.from({ length: 12 }, (_, i) =>
+    mail('u6', { date: at('2026-10-10', i % 5), from: 'shop@goodstore.in', subject: `Order ${i}`, type: 'invoice', body: 'Total ₹500.00', pdfAmounts: [50000] })) as never[]);
+  const finals: string[][] = [];
+  const verifier = new FakeVerifier((input) => {
+    if (input.finalRound) {
+      finals.push(input.candidates.map((x) => x.subject));
+      return input.candidates.map((x) => (x.subject === 'Order 7' ? { verdict: 'same_payment', proofKind: 'invoice', amountShown: 500 } : { verdict: 'related' }));
+    }
+    // Round answers: three mails look like this payment.
+    return input.candidates.map((x) => (['Order 2', 'Order 7', 'Order 11'].includes(x.subject) ? { verdict: 'same_payment', proofKind: 'invoice', amountShown: 500 } : { verdict: 'different' }));
+  });
+  await new BillMatcher(db, c, verifier).matchStatement(doc);
+  assert.equal(verifier.calls.filter((x) => !x.finalRound).length, 3, '12 candidates in rounds of 5');
+  assert.deepEqual(finals.map((f) => f.sort()), [['Order 11', 'Order 2', 'Order 7']]);
+  const bills = await billsOf(doc._id);
+  const confirmed = bills.filter((b) => b.status === 'confirmed');
+  assert.deepEqual(confirmed.map((b) => b.mail.subject), ['Order 7']);
+  assert.equal(confirmed[0].attachmentId !== null, true, 'the bill PDF is the download');
+  assert.ok(bills.filter((b) => b.mail.subject !== 'Order 7').every((b) => b.ai && b.ai.verdict !== 'same_payment'));
 });

@@ -20,6 +20,8 @@ export type VerifyCandidate = {
 export type VerifyInput = {
   row: { date: string; narration: string; ref: string | null; amountRupees: string; cardLast4: string | null };
   candidates: VerifyCandidate[];
+  /** Final round: every candidate already looked like this payment; mark exactly one (or none) as same_payment. */
+  finalRound?: boolean;
 };
 
 const answerSchema = z.object({
@@ -53,6 +55,10 @@ const PROMPT = [
   'Several candidates can be "different"; at most one should normally be "same_payment". Never guess: prefer "related" when unsure.',
 ].join('\n');
 
+const FINAL_ROUND = 'FINAL ROUND: each of these emails already looked like the proof for this charge in an earlier check. '
+  + 'Compare them with each other and mark exactly ONE as "same_payment" (the best proof: a tax invoice or receipt beats an order mail or alert; '
+  + 'the exact amount and the closest date win), or none if none is really this payment. Mark the rest "related" or "different".';
+
 export interface BillVerifier {
   verify(userId: string, subjectId: string, input: VerifyInput): Promise<VerifyAnswer[]>;
 }
@@ -68,7 +74,10 @@ export class BrainerBillVerifier implements BillVerifier {
   async verify(userId: string, subjectId: string, input: VerifyInput): Promise<VerifyAnswer[]> {
     const request = {
       temperature: 0,
-      messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: JSON.stringify(input) }],
+      messages: [
+        { role: 'system', content: input.finalRound ? `${PROMPT}\n${FINAL_ROUND}` : PROMPT },
+        { role: 'user', content: JSON.stringify({ row: input.row, candidates: input.candidates }) },
+      ],
       schema: { name: 'bill_verdicts', schema: JSON_SCHEMA as Record<string, never> },
     };
     const requestId = `bill-${randomUUID()}`;
@@ -79,7 +88,8 @@ export class BrainerBillVerifier implements BillVerifier {
     };
     let res;
     try {
-      await this.rate?.take('itr');
+      // Ahead of mail processing: bill checks are few, and the user is waiting on them.
+      await this.rate?.take('finance');
       res = await this.brainer.decisions.medium({ requestId, input: request as never });
     } catch (e) {
       await this.record?.({

@@ -89,7 +89,9 @@ function rowToApi(r: StoredRow & { billMatch?: RowMatchState }, bills: RowBill[]
   if (r.direction === 'debit' && bills) {
     const sorted = [...bills].sort((a, b) => billRank(b) - billRank(a));
     const confirmed = sorted.find((b) => b.status === 'confirmed');
-    const open = sorted.filter((b) => b.status === 'candidate' && b.ai?.verdict !== 'different' && (b.score >= SHOW_FROM || b.decidedBy === 'user'));
+    // "Possible" = still waiting for the AI's final pick. Once the AI has checked a candidate it is either the bill
+    // (confirmed) or not; the panel still lists every checked mail with its verdict.
+    const open = sorted.filter((b) => b.status === 'candidate' && !b.ai && (b.score >= SHOW_FROM || b.decidedBy === 'user'));
     const best = confirmed ?? open[0] ?? null;
     bill = {
       state: confirmed ? 'found' : open.length ? 'possible' : r.billMatch ? 'none' : 'not_checked',

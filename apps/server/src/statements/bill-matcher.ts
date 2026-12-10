@@ -15,7 +15,12 @@ import type { StatementCollections, StatementDoc, StoredRow } from './extractor.
 
 const DAY = 86_400_000;
 export const SHOW_FROM = 30;
-const AI_MAX_CANDIDATES = 5;
+/** Candidates per AI call; a charge with more is checked in rounds, then a final round picks one. */
+const AI_BATCH = 5;
+/** Candidates a charge can take to the AI at all (best scores first). */
+const AI_MAX_CANDIDATES = 30;
+/** Bumped when the AI step changes, so every charge is checked again. */
+const AI_STEP_VERSION = 'v2';
 const RECHECK_AFTER_MS = 6 * 60 * 60_000;
 const LEASE_MS = 10 * 60_000;
 /** A statement whose matching failed is tried again after this, not after RECHECK_AFTER_MS. */
@@ -300,7 +305,7 @@ export class BillMatcher {
     let aiKey = row.billMatch?.aiKey ?? null;
     const forAi = fresh.filter((s) => s.score >= SHOW_FROM).slice(0, AI_MAX_CANDIDATES);
     const hasUserConfirmed = [...userDecided.values()].some((b) => b.status === 'confirmed');
-    const nextKey = forAi.map((s) => `${s.mailId}:${s.score}`).sort().join(',');
+    const nextKey = `${AI_STEP_VERSION}|${forAi.map((s) => `${s.mailId}:${s.score}`).sort().join(',')}`;
     if (!options.skipAi && this.verifier && forAi.length && !hasUserConfirmed && (options.forceAi || nextKey !== aiKey)) {
       try {
         await this.verifyRow(doc, row, key, forAi);
@@ -313,27 +318,31 @@ export class BillMatcher {
     await this.c.rows.updateOne({ _id: row._id }, { $set: { billMatch: { checkedAt: now, funnel, aiKey, aiError } } as never });
   }
 
-  /** Pass C: one AI call for the row, then the answer is checked against the mail before it can confirm anything. */
+  /**
+   * Pass C, in stages: every candidate is checked by the AI in rounds of AI_BATCH; the ones it calls the same payment and
+   * whose answer passes the checks against the mail go to a final round that picks exactly one. That one is confirmed
+   * (when it is real proof: invoice, receipt or order), everything else keeps its verdict. Result: one bill or none.
+   */
   private async verifyRow(doc: StatementDoc, row: StoredRow, key: string, forAi: Scored[]) {
     const mails = new Map((await this.mail.find({ _id: { $in: forAi.map((s) => s.mailId) }, userId: doc.userId }, { projection: MAIL_PROJECTION }).toArray() as MailLite[]).map((m) => [m._id, m]));
-    const answers = await this.verifier!.verify(doc.userId, `${doc._id}:${row.index}`, {
-      row: { date: row.date, narration: row.narration, ref: row.ref, amountRupees: (row.amountPaise / 100).toFixed(2), cardLast4: doc.extraction?.meta?.accountLast4 ?? null },
-      candidates: forAi.map((s, i) => {
-        const m = mails.get(s.mailId);
-        return {
-          key: String(i), score: s.score, reasons: s.reasons, from: s.mail.from, subject: s.mail.subject,
-          mailDate: iso(s.mail.date), daysAfterRow: s.daysAfter,
-          text: `${m?.summary ?? ''}\n${m?.extract ? JSON.stringify({ amount: m.extract.amountPaise, merchant: m.extract.merchant, invoiceNo: m.extract.invoiceNo, date: m.extract.txnDate }) : ''}\n${m?.textHead ?? ''}`.slice(0, 2500),
-        };
-      }),
-    });
-    const now = new Date();
-    let confirmed = false;
-    const ranked = answers
-      .map((a) => ({ a, s: forAi[Number(a.key)] }))
-      .filter((x) => x.s)
-      .sort((x, y) => (y.a.verdict === 'same_payment' ? 1 : 0) - (x.a.verdict === 'same_payment' ? 1 : 0) || y.s.score - x.s.score);
-    for (const { a, s } of ranked) {
+    const rowInput = { date: row.date, narration: row.narration, ref: row.ref, amountRupees: (row.amountPaise / 100).toFixed(2), cardLast4: doc.extraction?.meta?.accountLast4 ?? null };
+    const ask = async (batch: Scored[], finalRound: boolean) => {
+      const answers = await this.verifier!.verify(doc.userId, `${doc._id}:${row.index}`, {
+        row: rowInput,
+        finalRound,
+        candidates: batch.map((s, i) => {
+          const m = mails.get(s.mailId);
+          return {
+            key: String(i), score: s.score, reasons: s.reasons, from: s.mail.from, subject: s.mail.subject,
+            mailDate: iso(s.mail.date), daysAfterRow: s.daysAfter,
+            text: `${m?.summary ?? ''}\n${m?.extract ? JSON.stringify({ amount: m.extract.amountPaise, merchant: m.extract.merchant, invoiceNo: m.extract.invoiceNo, date: m.extract.txnDate }) : ''}\n${m?.textHead ?? ''}`.slice(0, 2500),
+          };
+        }),
+      });
+      return answers.map((a) => ({ a, s: batch[Number(a.key)] })).filter((x) => x.s);
+    };
+    /** What in the AI's answer the mail does not back up; empty = the answer holds. */
+    const checksFor = (a: VerifyAnswer, s: Scored) => {
       const checks: string[] = [];
       const m = mails.get(s.mailId);
       const amounts = new Set([...(m?.match?.amounts ?? []), ...(m?.extract?.amountPaise ? [m.extract.amountPaise] : [])]);
@@ -343,20 +352,50 @@ export class BillMatcher {
         else if (Math.abs(shown - row.amountPaise) > AMOUNT_SLACK_PAISE && !s.reasons.includes('Same amount in the mail') && !s.reasons.includes('Same amount in the attached PDF')) {
           checks.push(`Mail amount ₹${a.amountShown} differs from the charge`);
         }
+      } else if (!s.refMatch && !s.reasons.some((r) => r.startsWith('Same amount'))) {
+        checks.push('No amount for this charge was found in the mail');
       }
       if (a.invoiceDate && m) {
         const w = windowFor(m);
         const days = Math.round((dayOf(a.invoiceDate) - dayOf(row.date)) / DAY);
         if (days < -Math.max(w.before, 30) || days > w.after + 5) checks.push(`Invoice date ${a.invoiceDate} is outside the window for this charge`);
       }
-      const proofOk = ['tax_invoice', 'invoice', 'receipt', 'order_confirmation'].includes(a.proofKind);
-      const confirm = !confirmed && a.verdict === 'same_payment' && !checks.length && proofOk && (s.score >= 80 || s.refMatch);
-      if (confirm) confirmed = true;
+      return checks;
+    };
+    const verdicts = new Map<string, { a: VerifyAnswer; checks: string[] }>();
+    const record = (list: { a: VerifyAnswer; s: Scored }[]) => {
+      for (const { a, s } of list) verdicts.set(s.mailId, { a, checks: checksFor(a, s) });
+    };
+
+    // Rounds over all candidates, best scores first.
+    for (let i = 0; i < forAi.length; i += AI_BATCH) record(await ask(forAi.slice(i, i + AI_BATCH), false));
+    let finalists = forAi.filter((s) => { const v = verdicts.get(s.mailId); return v?.a.verdict === 'same_payment' && !v.checks.length; });
+    // Final round(s) until one is left: the AI compares the finalists with each other.
+    while (finalists.length > 1) {
+      const round = finalists.slice(0, AI_BATCH);
+      const answers = await ask(round, true);
+      record(answers);
+      const picked = answers.filter(({ a, s }) => a.verdict === 'same_payment' && !verdicts.get(s.mailId)!.checks.length).map(({ s }) => s);
+      // Still more than one: the best score among the AI's picks; none picked: none of this round.
+      const winner = picked.sort((x, y) => y.score - x.score)[0];
+      finalists = [...(winner ? [winner] : []), ...finalists.slice(AI_BATCH)];
+    }
+    const winner = finalists[0] ?? null;
+    const proofOk = (a: VerifyAnswer) => ['tax_invoice', 'invoice', 'receipt', 'order_confirmation'].includes(a.proofKind);
+
+    const now = new Date();
+    for (const s of forAi) {
+      const v = verdicts.get(s.mailId);
+      if (!v) continue;
+      const isWinner = winner?.mailId === s.mailId;
+      const confirm = isWinner && proofOk(v.a);
+      // Losers of the final round are no longer "the same payment".
+      const a = !isWinner && v.a.verdict === 'same_payment' ? { ...v.a, verdict: 'related' as const, reason: `${v.a.reason} (another mail was picked as the bill)` } : v.a;
       const { key: _k, ...verdict } = a;
       void _k;
       await this.c.bills.updateOne(
         { _id: `${doc._id}:${key}:${s.mailId}`, decidedBy: { $ne: 'user' } },
-        { $set: { ai: { ...verdict, checks, checkedAt: now }, status: confirm ? 'confirmed' : 'candidate', decidedBy: confirm ? 'ai' : 'rules', updatedAt: now } },
+        { $set: { ai: { ...verdict, checks: v.checks, checkedAt: now }, status: confirm ? 'confirmed' : 'candidate', decidedBy: confirm ? 'ai' : 'rules', updatedAt: now } },
       );
     }
   }
