@@ -543,7 +543,7 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     const env = { MONGODB_URI: uri, MONGODB_DATABASE: `finobix_mail_api_${Date.now()}`, LOCAL_STORAGE_DIR: dir, MAIL_PIPELINE_ENABLED: 'true', ITR_ENABLED: 'true' };
     const config = loadConfig(env);
     database = await connectDatabase(config.mongoUri, config.mongoDatabase);
-    await database.db.createCollection('itr_documents');
+    await database.db.createCollection('itr_bills');
     const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
     finobix = await createApp({ config, env, database, brainer, blobs: createBlobStore(env, { production: false, localDir: dir }), mailAi: new FakeAi() });
     const server = finobix.app.listen(0, '127.0.0.1');

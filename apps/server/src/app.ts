@@ -79,9 +79,8 @@ export async function createApp(options: {
     aiRate: config.legacyItrFinance ? rate : undefined,
     mailboxSourceRefs: config.legacyItrFinance,
   });
-  const hasItrData = await database.db.listCollections({
-    name: { $in: ['itr_bills', 'itr_documents', 'itr_settings', 'email_attachments'] },
-  }, { nameOnly: true }).hasNext();
+  // The retired module created itr_bills before it could write any user data.
+  const hasItrData = await database.db.listCollections({ name: 'itr_bills' }, { nameOnly: true }).hasNext();
   const legacyItr = hasItrData
     ? legacyItrData(database.db, options.itrBlobs ?? options.blobs, new CryptoService(config.encryptionSecret))
     : undefined;
