@@ -506,6 +506,41 @@ function element(tag, className, text) {
   return node;
 }
 
+const TAB_LABELS = {
+  primary: 'Primary', promotions: 'Promotions', social: 'Social', updates: 'Updates',
+  forums: 'Forums', sent: 'Sent', archived: 'Archived / other',
+};
+
+/** Stored copies against Gmail's total: exact once the history is listed, Gmail's estimate before. */
+function storedOfGmail(c, d) {
+  if (!d) return number.format(c.total) + ' stored · Gmail total not known yet';
+  if (d.done) return number.format(c.total) + ' of ' + number.format(c.total + d.failedMessages) + ' in Gmail' + (d.failedMessages ? ' (' + number.format(d.failedMessages) + ' still retrying)' : ' — all stored');
+  if (!d.estimatedTotal) return number.format(c.total) + ' stored · Gmail has not reported its total yet';
+  return number.format(c.total) + ' of about ' + number.format(Math.max(d.estimatedTotal, c.total)) + ' in Gmail · about ' + number.format(Math.max(d.estimatedTotal - d.listed, 0)) + ' left to download';
+}
+
+function timeLeft(left, etaMinutes, perMinute) {
+  if (!left) return 'nothing left';
+  if (etaMinutes === null || etaMinutes === undefined) return number.format(left) + ' left · no progress in the last minutes, so no estimate';
+  return number.format(left) + ' left · about ' + duration(etaMinutes) + ' at ' + number.format(perMinute) + ' / min';
+}
+
+function tabTable(tabs) {
+  const table = element('table', 'tab-counts');
+  table.createCaption().textContent = 'Stored copies by Gmail tab';
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody().insertRow();
+  for (const [tab, label] of Object.entries(TAB_LABELS)) {
+    const th = element('th', 'number', label);
+    th.scope = 'col';
+    head.append(th);
+    cell(body, number.format(tabs?.[tab] ?? 0), 'number');
+  }
+  const scroll = element('div', 'table-scroll');
+  scroll.append(table);
+  return scroll;
+}
+
 const STATE_LABELS = {
   off: 'Off', reconnect: 'Reconnect needed', not_started: 'Not started', waiting: 'Waiting for a slot',
   downloading: 'Downloading', stalled: 'Stalled', error: 'Error', up_to_date: 'Up to date', behind: 'Behind',
@@ -556,7 +591,9 @@ function renderSyncMailbox(box) {
   const f = box.financeSync;
   card.append(dl('facts', [
     ['Speed now', number.format(c.perMinute) + ' / min (' + number.format(c.last5m) + ' in 5 min, ' + number.format(c.last60m) + ' in 1 h)'],
-    ['Mail copies stored', number.format(c.total)],
+    ['Stored in Finobix', storedOfGmail(c, d)],
+    ['Download time left', d?.done ? 'done' : d?.estimatedTotal ? timeLeft(Math.max(d.estimatedTotal - d.listed, 0), d.etaMinutes, c.perMinute) : '—'],
+    ['AI sorting time left', timeLeft(ai.waiting, ai.etaMinutes, ai.perMinute)],
     ['Processed by AI', number.format(ai.processed) + ' of ' + number.format(c.total) + ' (' + percentOf(ai.processed, c.total) + ') · ' + number.format(ai.extracted) + ' finance read'],
     ['AI calls (user, 90 days)', number.format(ai.userCalls.classify + ai.userCalls.extract) + ' — ' + number.format(ai.userCalls.classify) + ' sort, ' + number.format(ai.userCalls.extract) + ' read, ' + number.format(ai.userCalls.failed) + ' failed · ' + usd(ai.userCalls.costUsd)],
     ['Mail dates stored', dateRange(c.oldestMailAt, c.newestMailAt)],
@@ -566,6 +603,7 @@ function renderSyncMailbox(box) {
     ['AI today (user)', number.format(ai.userClassifiedLast24h) + (ai.dailyLimit ? ' of ' + number.format(ai.dailyLimit) + (ai.dailyLimitReached ? ' — limit reached' : '') : ' (no limit)')],
     ['Finance-only sync', f.pausedForFullDownload ? 'Paused while the full download runs' : (f.status + (f.readThrough ? ', read through ' + date.format(new Date(f.readThrough)) : ''))],
   ]));
+  card.append(tabTable(c.tabs));
 
   const details = document.createElement('details');
   details.append(element('summary', '', 'All details'));

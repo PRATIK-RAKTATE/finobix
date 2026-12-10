@@ -203,3 +203,7 @@ table.compact th:first-child, table.compact td:first-child { padding-left: 8px; 
 #account-confirm[hidden], #account-actions[hidden] { display: none; }
 #account-status { margin: .6rem 20px; }
 #account-frame iframe { display: block; width: 100%; height: min(72dvh, 880px); border: 0; }
+
+.mailbox-card .table-scroll { margin-top: .7rem; }
+table.tab-counts { min-width: 560px; }
+.tab-counts caption { text-align: left; font-size: .8rem; color: var(--muted); padding-bottom: .3rem; }

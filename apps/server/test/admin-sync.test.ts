@@ -46,9 +46,9 @@ test('each mailbox gets a plain-words sync verdict', { skip: !uri && 'set FINOBI
   await db.collection('mail_messages').insertMany([
     ...Array.from({ length: 50 }, () => mail('downloading', now - MIN)),
     mail('stalled', now - 30 * MIN),
-    mail('up_to_date', now - 3 * MIN, { stage: 'done', classifiedAt: new Date(now - MIN) }),
-    mail('up_to_date', now - 3 * MIN, { attempts: 5, error: 'model failed' }),
-    mail('up_to_date', now - 3 * MIN, { stage: 'extracted', classifiedAt: new Date(now - MIN) }),
+    mail('up_to_date', now - 3 * MIN, { stage: 'done', classifiedAt: new Date(now - MIN), labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
+    mail('up_to_date', now - 3 * MIN, { attempts: 5, error: 'model failed', labelIds: ['INBOX'] }),
+    mail('up_to_date', now - 3 * MIN, { stage: 'extracted', classifiedAt: new Date(now - MIN), labelIds: ['SENT'] }),
   ]);
   const call = (kind: string, status: string, costUsd: number | null) => ({ userId: 'u', kind, status, costUsd, createdAt: new Date() });
   await db.collection('ai_calls').insertMany([
@@ -71,6 +71,12 @@ test('each mailbox gets a plain-words sync verdict', { skip: !uri && 'set FINOBI
   assert.equal(report.totals.needsAttention, 3);
   assert.equal(report.totals.copiesLast5m, 53);
   assert.equal(upToDate.ai.processed, 2);
+  assert.deepEqual(upToDate.copies.tabs, { primary: 1, promotions: 1, social: 0, updates: 0, forums: 0, sent: 1, archived: 0 });
+  assert.equal(downloading.copies.tabs.archived, 50);
+  assert.equal(upToDate.ai.perMinute, 0.1);
+  assert.equal(upToDate.ai.etaMinutes, 0);
+  assert.equal(downloading.ai.perMinute, 0);
+  assert.equal(downloading.ai.etaMinutes, null);
   assert.deepEqual(upToDate.ai.userCalls, { classify: 2, extract: 1, failed: 1, costUsd: 0.03 });
   assert.equal(report.totals.collected, 54);
   assert.equal(report.totals.processed, 2);

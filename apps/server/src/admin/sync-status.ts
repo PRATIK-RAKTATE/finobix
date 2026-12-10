@@ -38,7 +38,27 @@ type MailRow = {
   failed: number;
   sorted: number;
   classifiedLast24h: number;
+  classifiedLast15m: number;
 };
+
+/** The Gmail tabs stored copies are counted under, from their saved labels. */
+export const GMAIL_TABS = ['primary', 'promotions', 'social', 'updates', 'forums', 'sent', 'archived'] as const;
+type GmailTab = (typeof GMAIL_TABS)[number];
+const hasLabel = (label: string) => ({ $in: [label, { $ifNull: ['$labelIds', []] }] });
+const gmailTab = {
+  $switch: {
+    branches: [
+      { case: hasLabel('CATEGORY_PROMOTIONS'), then: 'promotions' },
+      { case: hasLabel('CATEGORY_SOCIAL'), then: 'social' },
+      { case: hasLabel('CATEGORY_UPDATES'), then: 'updates' },
+      { case: hasLabel('CATEGORY_FORUMS'), then: 'forums' },
+      { case: { $or: [hasLabel('CATEGORY_PERSONAL'), hasLabel('INBOX')] }, then: 'primary' },
+      { case: hasLabel('SENT'), then: 'sent' },
+    ],
+    default: 'archived',
+  },
+};
+type TabRow = { _id: { accountId: string; tab: GmailTab }; count: number };
 
 /** Mail AI calls (from ai_calls, which keeps 90 days) for one user. */
 type AiCallRow = { _id: string; classify: number; extract: number; failed: number; costUsd: number };
@@ -78,7 +98,7 @@ export async function syncReport(db: Db, sources: SyncSources) {
   const ids = accounts.map((a) => a._id);
   const userIds = [...new Set(accounts.map((a) => a.userId))];
   const since24h = new Date(now - 86_400_000);
-  const [states, users, mail, aiCalls] = await Promise.all([
+  const [states, users, mail, aiCalls, tabRows] = await Promise.all([
     db.collection<MailSyncState>('mail_sync').find({ _id: { $in: ids } }, dbOptions).toArray(),
     db.collection<User>('users').find({ _id: { $in: userIds } }, { ...dbOptions, projection: { _id: 1, email: 1, name: 1 } }).toArray(),
     db.collection('mail_messages').aggregate<MailRow>([
@@ -100,6 +120,7 @@ export async function syncReport(db: Db, sources: SyncSources) {
           failed: { $sum: { $cond: [{ $and: [{ $gte: ['$attempts', MAX_ATTEMPTS] }, { $ne: ['$error', null] }] }, 1, 0] } },
           sorted: { $sum: { $cond: [{ $in: ['$stage', ['classified', 'extracted', 'done']] }, 1, 0] } },
           classifiedLast24h: { $sum: { $cond: [{ $gte: ['$classifiedAt', since24h] }, 1, 0] } },
+          classifiedLast15m: { $sum: { $cond: [{ $gte: ['$classifiedAt', new Date(now - 15 * 60_000)] }, 1, 0] } },
         },
       },
     ], { ...dbOptions, allowDiskUse: true }).toArray(),
@@ -115,7 +136,17 @@ export async function syncReport(db: Db, sources: SyncSources) {
         },
       },
     ], dbOptions).toArray(),
+    db.collection('mail_messages').aggregate<TabRow>([
+      { $match: { accountId: { $in: ids } } },
+      { $group: { _id: { accountId: '$accountId', tab: gmailTab }, count: { $sum: 1 } } },
+    ], { ...dbOptions, allowDiskUse: true }).toArray(),
   ]);
+  const tabsBy = new Map<string, Record<GmailTab, number>>();
+  for (const { _id, count } of tabRows) {
+    const tabs = tabsBy.get(_id.accountId) ?? Object.fromEntries(GMAIL_TABS.map((tab) => [tab, 0])) as Record<GmailTab, number>;
+    tabs[_id.tab] += count;
+    tabsBy.set(_id.accountId, tabs);
+  }
 
   const stateBy = new Map(states.map((s) => [s._id, s]));
   const userBy = new Map(users.map((u) => [u._id, u]));
@@ -136,6 +167,7 @@ export async function syncReport(db: Db, sources: SyncSources) {
     const leaseActive = !!(s?.lease && s.lease.until > now);
     const lastSaved = m?.lastSavedAt?.getTime() ?? null;
     const perMinute = m ? Math.round((m.last5m / 5) * 10) / 10 : 0;
+    const aiPerMinute = m ? Math.round((m.classifiedLast15m / 15) * 10) / 10 : 0;
     const remaining = s && !s.listing.done && s.listing.estimatedTotal ? Math.max(0, s.listing.estimatedTotal - s.listing.listed) : null;
 
     let verdict: Verdict;
@@ -194,6 +226,8 @@ export async function syncReport(db: Db, sources: SyncSources) {
         last5m: m?.last5m ?? 0,
         last60m: m?.last60m ?? 0,
         perMinute,
+        /** Stored copies per Gmail tab (Promotions/Social/Updates/Forums first, then Primary, Sent, everything else). */
+        tabs: tabsBy.get(a._id) ?? Object.fromEntries(GMAIL_TABS.map((tab) => [tab, 0])),
       },
       ai: {
         waiting: m?.waiting ?? 0,
@@ -207,6 +241,9 @@ export async function syncReport(db: Db, sources: SyncSources) {
         /** AI calls for this mailbox's user over the last AI_CALLS_KEPT_DAYS (sorting runs up to 15 mails per call). */
         userCalls: callsBy.get(a.userId) ?? EMPTY_CALLS,
         classifiedLast24h: m?.classifiedLast24h ?? 0,
+        /** Mail sorted per minute over the last 15 min, and how long the waiting mail takes at that speed. */
+        perMinute: aiPerMinute,
+        etaMinutes: !m?.waiting ? 0 : aiPerMinute > 0 ? Math.ceil(m.waiting / aiPerMinute) : null,
         userClassifiedLast24h: classified,
         dailyLimit,
         dailyLimitReached: dailyLimit > 0 && classified >= dailyLimit,
