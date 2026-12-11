@@ -4,11 +4,22 @@ for now dont do this Infra / CI/CD / monitoring / backups	🔴 Not started	Only 
 QA / UAT	🔴 Not started	
 Google Play & Google OAuth approvals	🔴 Not started	These are the critical-path external dependencies
 
-Last updated: 8 Dec 2026
+Last updated: 11 Dec 2026
 
 **Scope source of truth:** [`docs/SOW/sow.md`](docs/SOW/sow.md) v1.1.0 (draft). Stage 1 gets its data from **bank SMS on Android**, **Gmail on the web dashboard**, **manual entries**, and **receipt images or text that users drop in**. The Account Aggregator / bank API route is moved to Stage 2.
 
 **Legend:** `[x]` done and verified · `[~]` partly done or unverified · `[ ]` not started
+
+## Mail → bill accuracy fixes and advanced scanning · 11 Dec 2026
+
+Why few bills were found for statement charges: a chain of text problems in the mail pipeline, not one cut-off.
+
+- [x] Mail text: a "view in browser" plain-text part no longer hides the HTML receipt (`bodyText`); HTML text decodes every named entity, drops hidden preview padding and zero-width characters, collapses spaces, and puts table cells on their own lines. Big HTML bodies Gmail sends as a separate download are fetched.
+- [x] Sorting: the AI sees the start of the mail plus its total lines (`classifyText`); a mail showing an amount with payment words, or a bill-like PDF, is read even when sorted as not finance (`looksLikePayment`).
+- [x] Reading: the body no longer crowds out attachments (body ≤ 8k chars when attachments exist, attachments share the rest); long text keeps its start, its total lines and its end (`fitText`); the prompt asks for the final amount charged. The reader's type replaces a wrong "not finance" sort, never a user's correction (`userCorrected`).
+- [x] A re-read mail corrects the transaction it added (unless the user confirmed it or chose its category) and is indexed again for statement matching.
+- [x] `/advanced_scanning` (web, URL only) + `GET/POST /v1/advanced-scanning[/start|/stop]`: per user, 5 resumable steps — baseline bill coverage of every read statement → rebuild stored text from stored HTML (no Gmail; new R2 key `text.v2.gz`, old one deleted) and send mail that needs it back to the AI → wait for the mail pipeline and match index → match every statement's charges against mail again (the user's explicit request, while automatic matching stays paused) → compare with the baseline.
+- Verification: server typecheck + storage import check, new tests `test/mail-text.test.ts`, `test/advanced-scan.test.ts`, full server suite, web typecheck and build.
 
 ---
 

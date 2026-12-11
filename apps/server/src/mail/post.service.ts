@@ -110,8 +110,12 @@ export class MailPoster {
     let note = transactionSkipReason(doc);
     if (!this.links.transactions) note = null;
     else if (!note) {
-      const linked = await this.link(doc);
-      if (linked) {
+      const own = await this.refreshOwn(doc);
+      const linked = own ?? await this.link(doc);
+      if (own) {
+        transaction = 'created';
+        transactionId = own;
+      } else if (linked) {
         transaction = 'linked';
         transactionId = linked;
       } else {
@@ -124,6 +128,24 @@ export class MailPoster {
   }
 
   /**
+   * The transaction this mail added earlier (same Gmail key). A re-read mail corrects it while it still
+   * waits for review and the user has not chosen its category; a confirmed or edited one is left alone.
+   */
+  private async refreshOwn(doc: MailMessage): Promise<string | null> {
+    const txns = this.links.transactionDocs;
+    if (!txns) return null;
+    const next = toNewTransaction(doc);
+    const same = await txns.findOne({ userId: doc.userId, source: 'email', sourceRef: next.sourceRef, deletedAt: null }, { projection: { _id: 1 } });
+    if (!same) return null;
+    const { direction, amountPaise, foreignAmount, occurredAt: at, accountKind, accountLast4, channel, counterparty, reference, note } = next;
+    await txns.updateOne(
+      { _id: same._id, userId: doc.userId, status: 'needs_review', categorySource: { $ne: 'user' }, deletedAt: null },
+      { $set: { direction, amountPaise, foreignAmount, occurredAt: at, accountKind, accountLast4, channel, counterparty, reference, note, updatedAt: new Date() } },
+    );
+    return same._id;
+  }
+
+  /**
    * A receipt or invoice for a payment the bank already reported (SMS or alert
    * mail) links to that transaction instead of adding a second one: same
    * amount and direction within a few days, not already linked to other mail.
@@ -132,9 +154,6 @@ export class MailPoster {
     const e = doc.extract!;
     const txns = this.links.transactionDocs;
     if (!txns) return null;
-    const sourceRef = `${doc.accountId}:${doc.gmailId}`;
-    const same = await txns.findOne({ userId: doc.userId, source: 'email', sourceRef, deletedAt: null }, { projection: { _id: 1 } });
-    if (same) return same._id;
     if (doc.mailType && ALERT_TYPES.has(doc.mailType)) return null;
     const at = occurredAt(doc).getTime();
     const near = await txns

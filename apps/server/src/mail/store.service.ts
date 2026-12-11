@@ -4,6 +4,7 @@ import type { BlobStore } from '../shared/blob-store.js';
 import { putImmutable } from '../shared/blob-store.js';
 import type { EmailAccount } from '../email/models.js';
 import type { GmailService, ParsedGmailMessage } from '../email/services/gmail.service.js';
+import { bodyText, cleanText } from '../email/services/sanitize.service.js';
 import {
   INLINE_BODY_BYTES,
   MAX_ATTACHMENT_BYTES,
@@ -56,8 +57,11 @@ class Slots {
 }
 
 /** R2 key of a message body part. Keys only use ids we generated or Gmail's hex ids. */
-export function bodyKey(accountId: string, gmailId: string, part: 'text' | 'html') {
-  return `mail/${accountId}/${safe(gmailId)}/${part}.gz`;
+/** Current version of the HTML-to-text rules. Text rebuilt with newer rules gets a new key, as R2 objects are immutable. */
+export const TEXT_VERSION = 2;
+
+export function bodyKey(accountId: string, gmailId: string, part: 'text' | 'html', version?: number) {
+  return `mail/${accountId}/${safe(gmailId)}/${part}${version ? `.v${version}` : ''}.gz`;
 }
 
 export function attachmentKey(hash: string) {
@@ -132,6 +136,7 @@ export class MailStore {
       textRef,
       textBytes,
       textHead: text.slice(0, TEXT_HEAD_CHARS),
+      textVersion: TEXT_VERSION,
       html: htmlRef || !html ? null : html,
       htmlRef,
       htmlBytes,
@@ -198,6 +203,38 @@ export class MailStore {
     if (m.text !== null) return m.text;
     if (!m.textRef) return m.textHead;
     return gunzipSync(await this.blobs.get(m.userId, m.textRef)).toString('utf8');
+  }
+
+  /**
+   * Rebuilds a stored message's plain text from its stored HTML with the current rules (no Gmail call).
+   * The old R2 text object is deleted only after MongoDB points at the new text. Safe to run twice.
+   */
+  async rebuildText(m: MailMessage): Promise<{ changed: boolean; text: string; old: string }> {
+    const old = await this.text(m);
+    const html = await this.html(m);
+    const text = html ? bodyText(old, html) : cleanText(old);
+    const filter = { _id: m._id, userId: m.userId };
+    if (text === old) {
+      await this.c.messages.updateOne(filter, { $set: { textVersion: TEXT_VERSION } });
+      return { changed: false, text, old };
+    }
+    let textRef: string | null = null;
+    if (Buffer.byteLength(text) > INLINE_BODY_BYTES) {
+      textRef = bodyKey(m.accountId, m.gmailId, 'text', TEXT_VERSION);
+      await putImmutable(this.blobs, m.userId, textRef, gzipSync(text), 'application/gzip');
+    }
+    await this.c.messages.updateOne(filter, {
+      $set: { text: textRef ? null : text, textRef, textHead: text.slice(0, TEXT_HEAD_CHARS), textVersion: TEXT_VERSION, updatedAt: new Date() },
+      // The statement bill matcher reads amounts and references from `match`: rebuild it from the new text.
+      $unset: { match: '' },
+    } as never);
+    if (m.textRef && m.textRef !== textRef) {
+      await this.blobs.delete(m.userId, m.textRef).catch((error: unknown) => {
+        const code = (error as { code?: string })?.code;
+        if (code !== 'NOT_FOUND' && code !== 'ENOENT') throw error;
+      });
+    }
+    return { changed: true, text, old };
   }
 
   /** The sanitized HTML of a message, from MongoDB or R2; null when the mail has no HTML part. */

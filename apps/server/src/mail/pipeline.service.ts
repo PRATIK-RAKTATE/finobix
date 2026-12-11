@@ -8,12 +8,14 @@ import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailColl
 export { MAX_ATTEMPTS };
 import { ruleType } from './rules.js';
 import type { MailStore } from './store.service.js';
+import { classifyText, fitText, looksLikePayment } from './text.js';
 
 /** Emails per classify call. The answer is a few short fields per email, so a big batch stays fast. */
 const CLASSIFY_BATCH = 40;
 const CLASSIFY_TEXT_CHARS = 1000;
 const EXTRACT_TEXT_CHARS = 20_000;
-const ATTACHMENT_TEXT_CHARS = 6000;
+/** The body never takes more than this when attachments wait to be read; attachments share the rest. */
+const BODY_TEXT_CHARS = 8000;
 const MAX_ATTACHMENTS_READ = 3;
 const MAX_ATTACHMENT_READ_BYTES = 8 * 1024 * 1024;
 const CLAIM_MS = 5 * 60_000;
@@ -206,7 +208,7 @@ export class MailPipeline {
       date: istDate(d.date),
       labels: d.labelIds.filter((l) => l.startsWith('CATEGORY_') || l === 'IMPORTANT'),
       attachments: d.attachments.map((a) => a.filename),
-      text: d.textHead.slice(0, CLASSIFY_TEXT_CHARS),
+      text: classifyText(d.textHead, CLASSIFY_TEXT_CHARS),
     }));
     try {
       const answers = await this.ai.classify(userId, inputs, categories, docs[0]._id);
@@ -218,7 +220,8 @@ export class MailPipeline {
           await this.fail([d], new Error('The model returned no answer for this email'));
           continue;
         }
-        const extract = a.isFinance || a.confidence < LOW_CONFIDENCE;
+        // Unsure, or "not finance" for a mail that shows a payment: read it anyway, so money mail is not lost.
+        const extract = a.isFinance || a.confidence < LOW_CONFIDENCE || looksLikePayment(d.textHead, d.attachments.map((x) => x.filename));
         await this.c.messages.updateOne(
           { _id: d._id, claimToken: d.claimToken },
           {
@@ -261,10 +264,14 @@ export class MailPipeline {
         : await this.ai.extract(userId, input, doc._id);
       const now = new Date();
       const extract = toMailExtract(extracted, doc.date, `${doc.subject}\n${text}`, attachmentsRead, { fromImages, lockedAttachments: locked });
+      // The reader saw the whole mail: its type wins over a "not finance" or unsure sort, never over the user's.
+      const retype = extracted.type && !doc.userCorrected && (!doc.isFinance || (doc.confidence ?? 1) < LOW_CONFIDENCE) && extracted.moneyMoved
+        ? { mailType: extracted.type, isFinance: true } : {};
       await this.c.messages.updateOne(
         { _id: doc._id, claimToken: doc.claimToken },
         {
           $set: {
+            ...retype,
             extract,
             // Only finance mail gets an AI summary; the classify step no longer writes one.
             ...(extract.summary ? { summary: extract.summary } : {}),
@@ -279,9 +286,11 @@ export class MailPipeline {
             claimUntil: null,
             updatedAt: now,
           },
-        },
+          // The match keys include the extracted amount and references: index the mail again.
+          $unset: { match: '' },
+        } as never,
       );
-      await this.afterExtract?.({ ...doc, extract, extractedAt: now, stage: 'extracted', posting: null, claimToken: null });
+      await this.afterExtract?.({ ...doc, ...retype, extract, extractedAt: now, stage: 'extracted', posting: null, claimToken: null });
     } catch (error) {
       logger.warn({ event: 'mail_extract_failed', userId, id: doc._id, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
       await this.fail([doc], error);
@@ -290,12 +299,14 @@ export class MailPipeline {
   }
 
   /**
-   * Body plus the text of up to three readable attachments, capped for the model.
-   * Locked PDFs are opened with the user's saved passwords; scanned PDFs and
-   * photos come back as page images for the vision model.
+   * Body plus the text of up to three readable attachments, fitted for the model.
+   * The body keeps at most BODY_TEXT_CHARS when there are attachments to read, and each attachment
+   * gets an equal share of the rest. Long text keeps its start, its total lines and its end.
+   * Locked PDFs are opened with the user's saved passwords; scanned PDFs and photos come back as
+   * page images for the vision model.
    */
   async sourceText(doc: MailMessage): Promise<SourceText> {
-    let text = (await this.store.text(doc)).slice(0, EXTRACT_TEXT_CHARS);
+    const body = await this.store.text(doc);
     const attachmentsRead: string[] = [];
     const images: string[] = [];
     const locked: string[] = [];
@@ -303,9 +314,9 @@ export class MailPipeline {
       .filter((a) => a.status === 'stored' && a.storageKey && a.size <= MAX_ATTACHMENT_READ_BYTES && READABLE_ATTACHMENT.test(`${a.mimeType} ${a.filename}`))
       .filter((a) => !/^image\//i.test(a.mimeType) || (a.size >= MIN_IMAGE_BYTES && !DECORATIVE_IMAGE.test(a.filename)))
       .slice(0, MAX_ATTACHMENTS_READ);
+    const texts: { filename: string; text: string }[] = [];
     let passwords: string[] | undefined;
     for (const a of readable) {
-      if (text.length >= EXTRACT_TEXT_CHARS) break;
       try {
         const bytes = await this.store.attachmentBytes(doc.userId, a.storageKey!);
         let result = await extractDocumentText({ bytes, mimeType: a.mimeType, filename: a.filename, passwords: [] });
@@ -319,13 +330,18 @@ export class MailPipeline {
         if (result.images.length) {
           images.push(...result.images.slice(0, Math.max(0, MAX_IMAGES - images.length)));
         } else if (result.text.trim()) {
-          text += `\n\nAttachment "${a.filename}":\n${result.text.slice(0, ATTACHMENT_TEXT_CHARS)}`;
+          texts.push({ filename: a.filename, text: result.text });
           attachmentsRead.push(a.filename);
         }
       } catch {
         // An unreadable attachment doesn't stop the extraction.
       }
     }
+    const attachmentChars = texts.reduce((n, t) => n + t.text.length, 0);
+    const bodyBudget = texts.length ? Math.max(BODY_TEXT_CHARS, EXTRACT_TEXT_CHARS - attachmentChars - 60 * texts.length) : EXTRACT_TEXT_CHARS;
+    let text = fitText(body, Math.min(bodyBudget, EXTRACT_TEXT_CHARS));
+    const share = texts.length ? Math.floor((EXTRACT_TEXT_CHARS - text.length) / texts.length) - 40 : 0;
+    for (const t of texts) text += `\n\nAttachment "${t.filename}":\n${fitText(t.text, Math.max(0, share))}`;
     return { text: text.slice(0, EXTRACT_TEXT_CHARS), attachmentsRead, images, locked };
   }
 }

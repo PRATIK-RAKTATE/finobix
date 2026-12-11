@@ -10,6 +10,7 @@ import type { Extractor } from './finance/extraction.service.js';
 import { CryptoService } from './email/services/crypto.service.js';
 import { legacyItrData } from './itr/legacy-data.js';
 import { createMailModule, type MailModule } from './mail/index.js';
+import { createAdvancedScanModule } from './scan/index.js';
 import { ensureCollections } from './mail/models.js';
 import type { TransactionDoc } from './finance/models.js';
 import { AiRate } from './shared/ai-rate.js';
@@ -120,11 +121,16 @@ export async function createApp(options: {
     // The full download already reads every message: the finance-only sync waits until it is done.
     email.pauseSync(() => mail.fetch.backfilling());
   }
+  // Advanced scanning needs the stored mail and the uploaded statements.
+  const scan = config.mail.enabled && mail
+    ? await createAdvancedScanModule({ db: database.db, requireUser: auth.requireUser, mail, statements })
+    : undefined;
   auth.addUserDataProvider(finance.userData);
   if (mail) auth.addUserDataProvider(mail.userData);
   if (legacyItr) auth.addUserDataProvider(legacyItr.userData);
   auth.addUserDataProvider(email.userData);
   auth.addUserDataProvider(statements.userData);
+  if (scan) auth.addUserDataProvider(scan.userData);
 
   const app = express();
   app.disable('x-powered-by');
@@ -175,6 +181,7 @@ export async function createApp(options: {
   v1.use('/email', email.router);
   v1.use('/statements', statements.router);
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);
+  if (scan) v1.use('/advanced-scanning', scan.router);
   v1.use(finance.router);
   app.use('/v1', v1);
   if (config.accountAccess) app.use(createAccountViewRouter(config.webAppUrl));
@@ -192,9 +199,10 @@ export async function createApp(options: {
       email.startWorkers();
       if (config.mail.enabled) mail?.startWorkers();
       statements.startWorkers();
+      scan?.startWorkers();
     },
     async close() {
-      await Promise.all([finance.close(), email.close(), mail?.close(), statements.close()]);
+      await Promise.all([finance.close(), email.close(), mail?.close(), statements.close(), scan?.close()]);
     },
   };
 }

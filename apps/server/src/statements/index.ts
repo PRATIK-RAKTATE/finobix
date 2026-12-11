@@ -424,6 +424,9 @@ export async function createStatementsModule(options: {
     router,
     userData,
     extractor,
+    /** Statement → bill matching and the collections it reads; used by advanced scanning. */
+    matcher,
+    collections: c,
     /** PDF passwords the user typed for statements; also tried on locked mail attachments. */
     passwords: statementPasswords,
     startWorkers() {

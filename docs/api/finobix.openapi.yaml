@@ -2383,6 +2383,95 @@ paths:
         '404': *id001
         '422': *id001
         default: *id001
+  /advanced-scanning:
+    get:
+      tags:
+      - Advanced scanning
+      operationId: getAdvancedScan
+      summary: The user's advanced scan, live mail-pipeline counts and each parsed statement's bill coverage
+      description: >-
+        Advanced scanning re-runs the mail -> bill -> statement-charge path over mail already stored and statements already
+        uploaded (Statements), with the current rules. Nothing is downloaded from Gmail again. `plan` is null while a scan runs.
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required: [scan, mail, statements, plan]
+                    properties:
+                      scan:
+                        type: [object, 'null']
+                        description: 'Steps: baseline, rebuild_text, ai, search, report. One scan per user.'
+                      mail:
+                        type: object
+                      statements:
+                        type: array
+                        items:
+                          type: object
+                      plan:
+                        type: [object, 'null']
+        '401':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /advanced-scanning/start:
+    post:
+      tags:
+      - Advanced scanning
+      operationId: startAdvancedScan
+      summary: Start a new advanced scan (replaces a finished one)
+      responses:
+        '202':
+          description: Scan started
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+        '409':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /advanced-scanning/stop:
+    post:
+      tags:
+      - Advanced scanning
+      operationId: stopAdvancedScan
+      summary: Stop the running scan. Mail already queued for the AI is still read by the normal pipeline.
+      responses:
+        '200':
+          description: Stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      stopped:
+                        type: boolean
+        '409':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /mail/search:
     get:
       tags: *id002

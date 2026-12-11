@@ -36,6 +36,7 @@ export interface MailModule {
   pipeline: MailPipeline;
   search: MailSearch;
   poster: MailPoster;
+  store: MailStore;
   collections: MailCollections;
   resumeAi(userId: string): Promise<{ requeued: number; processing: boolean }>;
   startWorkers(): void;
@@ -296,7 +297,7 @@ export async function createMailModule(options: {
     const m = await own(res, req.params.id);
     const body = parse(correction, req.body);
     const isFinance = body.isFinance ?? m.isFinance;
-    const set: Partial<MailMessage> = { updatedAt: new Date(), ...(body.type ? { mailType: body.type } : {}), ...(body.isFinance !== undefined ? { isFinance } : {}) };
+    const set: Partial<MailMessage> = { updatedAt: new Date(), userCorrected: true, ...(body.type ? { mailType: body.type } : {}), ...(body.isFinance !== undefined ? { isFinance } : {}) };
     // Marked as finance but never read for its payment: extract it next.
     if (isFinance && !m.extract && m.stage !== 'stored') Object.assign(set, { stage: 'classified', attempts: 0, error: null, claimUntil: null });
     if (body.isFinance === false) {
@@ -433,6 +434,7 @@ export async function createMailModule(options: {
     pipeline,
     search,
     poster,
+    store,
     collections: c,
     async resumeAi(userId) {
       if (stopping.signal.aborted) throw new ApiError('SERVICE_UNAVAILABLE');

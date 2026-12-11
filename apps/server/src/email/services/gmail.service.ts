@@ -4,7 +4,7 @@ import type { CryptoService } from './crypto.service.js';
 import type { Collection } from 'mongodb';
 import type { EmailAccount, EmailFolder } from '../models.js';
 import { GMAIL_UNITS, GmailThrottle } from './gmail-throttle.js';
-import { decodeHtmlEntities, htmlToPlainText, sanitizeEmailHtml } from './sanitize.service.js';
+import { bodyText, decodeHtmlEntities, sanitizeEmailHtml } from './sanitize.service.js';
 
 export type OAuthCredentials = {
   accessToken: string;
@@ -175,6 +175,18 @@ export const EARLIEST_MAIL_TIME = Date.UTC(2000, 0, 1);
 export const isPlausibleMailTime = (time: number, now = Date.now()) =>
   Number.isFinite(time) && time >= EARLIEST_MAIL_TIME && time <= now + 86_400_000;
 
+const MAX_DETACHED_BODY_BYTES = 4_000_000;
+
+/** Body parts Gmail returns as a separate download (big bodies): text with an attachment id, no data and no file name. */
+function detachedBodies(part: GmailPart | undefined, found: GmailPart[] = []): GmailPart[] {
+  if (!part) return found;
+  const mime = (part.mimeType ?? '').toLowerCase();
+  if ((mime === 'text/plain' || mime === 'text/html') && !part.filename?.trim() && part.body?.attachmentId && !part.body.data
+    && (part.body.size ?? 0) <= MAX_DETACHED_BODY_BYTES) found.push(part);
+  for (const child of part.parts ?? []) detachedBodies(child, found);
+  return found;
+}
+
 export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
   const headers = new Map<string, string>();
   for (const header of raw.payload?.headers ?? []) {
@@ -190,7 +202,7 @@ export function parseGmailMessage(raw: GmailMessageRaw): ParsedGmailMessage {
   const rawHtml = state.html.join('\n').trim();
   const sanitizedHtml = rawHtml ? sanitizeEmailHtml(rawHtml).slice(0, maxStoredChars) : undefined;
   const decodedSnippet = decodeHtmlEntities(raw.snippet ?? '');
-  const textBody = (state.text.join('\n').trim() || (sanitizedHtml ? htmlToPlainText(sanitizedHtml) : decodedSnippet)).slice(0, maxStoredChars);
+  const textBody = (bodyText(state.text.join('\n'), sanitizedHtml) || decodedSnippet).slice(0, maxStoredChars);
 
   const labelIds = raw.labelIds ?? [];
   const folderInfo = computeFolders(labelIds);
@@ -571,6 +583,10 @@ export class GmailService {
 
   async getMessage(account: EmailAccount, gmailMessageId: string, signal?: AbortSignal): Promise<ParsedGmailMessage> {
     const raw = await this.gmailRequest<GmailMessageRaw>(account, `/messages/${encodeURIComponent(gmailMessageId)}?format=full`, GMAIL_UNITS.message, undefined, signal);
+    for (const part of detachedBodies(raw.payload)) {
+      const bytes = await this.getAttachmentBytes(account, gmailMessageId, part.body!.attachmentId!, signal);
+      part.body = { size: bytes.length, data: bytes.toString('base64url') };
+    }
     return parseGmailMessage(raw);
   }
 

@@ -7,6 +7,7 @@ import { Skeleton } from './components/ui';
 import { AuthProvider, useAuth } from './lib/auth';
 import { ThemeProvider } from './lib/theme';
 import { AddPage } from './pages/AddPage';
+import { AdvancedScanningPage } from './pages/AdvancedScanningPage';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { MailsPage } from './pages/MailsPage';
@@ -72,6 +73,8 @@ export function App() {
                     <Route path="/statements/:id" element={<StatementDetailPage />} />
                     <Route path="/ai" element={<AiActivityPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    {/* Reached by URL only: no link in the navigation. */}
+                    <Route path="/advanced_scanning" element={<AdvancedScanningPage />} />
                   </Route>
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />

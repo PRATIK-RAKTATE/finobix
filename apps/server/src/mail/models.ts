@@ -128,6 +128,10 @@ export type MailMessage = {
   categoryId: string | null;
   confidence: number | null;
   classifiedAt: Date | null;
+  /** The user changed the type or the finance flag by hand. Re-scans never overwrite it. */
+  userCorrected?: boolean;
+  /** Version of the HTML-to-text rules the stored text was built with (missing = before version 2). */
+  textVersion?: number;
 
   extract: MailExtract | null;
   extractedAt: Date | null;

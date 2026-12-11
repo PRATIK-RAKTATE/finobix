@@ -130,7 +130,7 @@ test('HTML and plain text documents', async () => {
     passwords: [],
   });
   assert.equal(html.ok && html.method, 'html');
-  assert.equal(html.ok ? html.text : '', 'Order total\n ₹499 paid');
+  assert.equal(html.ok ? html.text : '', 'Order total\n₹499 paid');
 
   const csv = await extractDocumentText({ bytes: Buffer.from('date,amount\n2025-05-01,100\n'), mimeType: 'text/csv', filename: 'a.csv', passwords: [] });
   assert.equal(csv.ok && csv.method, 'plain');
