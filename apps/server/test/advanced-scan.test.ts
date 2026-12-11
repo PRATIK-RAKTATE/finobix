@@ -157,6 +157,24 @@ describe('Advanced scanning', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to r
     assert.equal((await scan.view(userId)).scan?.status, 'done');
   });
 
+  test('a hold longer than a tick is stale, except while statements are matched', async () => {
+    const userId = 'u3';
+    const scans = await scanCollection(db);
+    const sc = { ...await statementCollections(db), ...await billCollections(db) };
+    const scan = new AdvancedScan({ scans, mail: { c, store: new MailStore(c, blobs, { getAttachmentBytes: async () => Buffer.alloc(0) }) }, statements: { c: sc, matcher: new BillMatcher(db, sc, null) } });
+    await scan.start(userId);
+    const hold = async (step: string, minutes: number) => {
+      await scans.updateOne({ _id: userId }, { $set: { step, leaseUntil: new Date(Date.now() + minutes * 60_000), leaseToken: 'dead-server' } } as never);
+    };
+
+    await hold('baseline', 1);
+    assert.equal(await scan.tickOnce(), false, 'a live tick is left alone');
+    await hold('search', 25);
+    assert.equal(await scan.tickOnce(), false, 'statement matching may hold the scan for 30 minutes');
+    await hold('rebuild_text', 25);
+    assert.equal(await scan.tickOnce(), true, 'a 30-minute hold left by an older server is taken over');
+  });
+
   test('a re-read mail corrects the transaction it added, unless the user confirmed it', async () => {
     const userId = 'u2';
     const store = new MailStore(c, blobs, { getAttachmentBytes: async () => Buffer.alloc(0) });

@@ -119,7 +119,15 @@ export class AdvancedScan {
     const now = new Date();
     const token = randomUUID();
     const scan = await this.d.scans.findOneAndUpdate(
-      { status: 'running', $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
+      {
+        status: 'running',
+        $or: [
+          { leaseUntil: null },
+          { leaseUntil: { $lte: now } },
+          // Only statement matching holds a scan longer than a tick; a longer hold elsewhere is stale (an older server's).
+          { step: { $ne: 'search' }, leaseUntil: { $gt: new Date(now.getTime() + LEASE_MS) } },
+        ],
+      },
       { $set: { leaseUntil: new Date(now.getTime() + LEASE_MS), leaseToken: token } },
       { sort: { updatedAt: 1 }, returnDocument: 'after' },
     );
