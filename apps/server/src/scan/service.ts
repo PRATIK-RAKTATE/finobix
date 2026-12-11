@@ -14,6 +14,7 @@ import { SCAN_STEPS, type RereadReason, type ScanDoc, type ScanStep, type Statem
 const LEASE_MS = 30 * 60_000;
 /** One tick of the rebuild step works this long at most, then hands the loop to the next user. */
 const TICK_MS = 20_000;
+/** Mails rebuilt at once: each waits on R2 and MongoDB, so they run side by side. */
 const REBUILD_BATCH = 50;
 const LOG_KEEP = 100;
 const READ_STATUSES = ['verified', 'needs_review'];
@@ -200,7 +201,7 @@ export class AdvancedScan {
       }
       const inc: Record<string, number> = {};
       const add = (key: string) => { inc[key] = (inc[key] ?? 0) + 1; };
-      for (const doc of docs) {
+      await Promise.all(docs.map(async (doc) => {
         try {
           const { changed, text, old } = await this.d.mail.store.rebuildText(doc);
           add('counts.rebuilt');
@@ -212,7 +213,7 @@ export class AdvancedScan {
           await this.d.mail.c.messages.updateOne({ _id: doc._id, userId }, { $set: { textVersion: TEXT_VERSION } });
           add('counts.rebuildFailed');
         }
-      }
+      }));
       await this.d.scans.updateOne(mine, { $inc: inc, $set: { updatedAt: new Date() } });
     }
     return true;
