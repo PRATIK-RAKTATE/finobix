@@ -10,8 +10,10 @@ import type { StatementCollections, StatementDoc } from '../statements/extractor
 import { ApiError } from '../shared/http.js';
 import { SCAN_STEPS, type RereadReason, type ScanDoc, type ScanStep, type StatementSnapshot } from './models.js';
 
-/** Long enough for one statement's matching (AI per charge); a crashed worker's scan resumes after it. */
-const LEASE_MS = 30 * 60_000;
+/** A tick's hold on a scan; a killed worker's scan (e.g. during a deploy) resumes after it. Ticks are ~20 s. */
+const LEASE_MS = 2 * 60_000;
+/** Long enough for one statement's matching (AI per charge): the search step extends the hold to this. */
+const MATCH_LEASE_MS = 30 * 60_000;
 /** One tick of the rebuild step works this long at most, then hands the loop to the next user. */
 const TICK_MS = 20_000;
 /** Mails rebuilt at once: each waits on R2 and MongoDB, so they run side by side. */
@@ -250,7 +252,9 @@ export class AdvancedScan {
     let failed = false;
     if (doc) {
       const now = new Date();
-      await docs.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'running', 'billMatch.updatedAt': now, 'billMatch.claimUntil': new Date(now.getTime() + LEASE_MS) } as never });
+      const until = new Date(now.getTime() + MATCH_LEASE_MS);
+      await this.d.scans.updateOne(mine, { $set: { leaseUntil: until } });
+      await docs.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'running', 'billMatch.updatedAt': now, 'billMatch.claimUntil': until } as never });
       try {
         const coverage = await this.d.statements.matcher.matchStatement(doc);
         await docs.updateOne({ _id: doc._id }, {
