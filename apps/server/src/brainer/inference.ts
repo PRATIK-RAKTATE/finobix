@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { context, trace } from '@opentelemetry/api';
-import { BrainerError, capabilities, errorOf, inputs, requestContext, tiers } from './contracts.js';
+import { BrainerError, capabilities, errorOf, inputs, requestContext, routeSchema, tiers } from './contracts.js';
 import type { Capability, Input, Model, Result, Route, StreamOutputs, StreamingCapability, Tier, Usage } from './contracts.js';
 import { countRate, endAttempt, finishRequest, reconcileAttempt, reserveAttempt } from './accounting.js';
 import { attemptCount, attemptLatency, logger, requestCount, requestLatency, spanError, startAttemptSpan, startInferenceSpan, timeToFirstToken } from './observe.js';
@@ -16,6 +16,8 @@ export interface InferenceRequest<C extends Capability> {
   input: Input<C>;
   signal?: AbortSignal;
   freeOnly?: boolean;
+  /** Finobix: ask exactly this free model, with no fallback. Refused unless every price is zero. */
+  freeModel?: string;
 }
 type TierFunction<C extends Capability> = ((request: InferenceRequest<C>) => Promise<Result<C>>) &
   (C extends StreamingCapability ? { stream(request: InferenceRequest<C>): AsyncIterable<StreamOutputs[C]> } : object);
@@ -26,6 +28,8 @@ type Emit = (chunk: OutputChunk, signal: AbortSignal) => Promise<void>;
 type Circuit = { failures: number; until: number; probe: boolean };
 
 const maxInputBytes = 40 * 1024 * 1024;
+const freeTimeoutMs = 75_000;
+const isFree = (model: Model) => Object.keys(model.pricing).length > 0 && Object.values(model.pricing).every(price => price === 0);
 const rejection = new Set(['NO_ROUTE', 'RATE_LIMIT', 'BUDGET', 'BUSY', 'VALIDATION']);
 const metaError = (error: BrainerError) => ({ code: error.code, providerStatus: error.providerStatus });
 const unset = <T extends object>(input: T): T => Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as T;
@@ -75,6 +79,10 @@ export class InferenceEngine {
         const primary = [configured.primary, ...configured.fallbacks].find(id => id.endsWith(':free') || id === 'openrouter/free');
         route = primary ? { ...configured, primary, fallbacks: [], retries: 0, reserveUsd: 0 } : undefined;
       }
+      if (raw.freeModel) {
+        // Parameters set for the paid models may not exist on a free one, which would refuse the request.
+        route = routeSchema.parse({ primary: raw.freeModel, timeoutMs: freeTimeoutMs, deadlineMs: freeTimeoutMs, retries: 0, concurrency: 16, reserveUsd: 0 });
+      }
       const leaseUntil = startedAt + (route?.deadlineMs ?? 1000) + 120_000;
       const request: RequestRecord = {
         _id: id, requestId, capability, tier,
@@ -87,7 +95,7 @@ export class InferenceEngine {
       if (failure) await finishRequest(store, request, 'rejected', metaError(failure));
       return {
         request,
-        route: route && modelOverride && !raw.freeOnly ? { ...route, primary: modelOverride, fallbacks: [], retries: 0 } : route,
+        route: route && modelOverride && !raw.freeOnly && !raw.freeModel ? { ...route, primary: modelOverride, fallbacks: [], retries: 0 } : route,
         capture: version.value.capture,
         monthlyBudgetUsd: version.value.monthlyBudgetUsd,
         failure
@@ -131,7 +139,7 @@ export class InferenceEngine {
           }
           signal.throwIfAborted();
           try {
-            result = await this.route(capability, input, persisted.request, persisted.monthlyBudgetUsd, route, signal, emit && (async (chunk, chunkSignal) => {
+            result = await this.route(capability, input, persisted.request, persisted.monthlyBudgetUsd, route, !!request.freeModel, signal, emit && (async (chunk, chunkSignal) => {
               const selected = responseCapture(chunk, policy);
               if (selected !== undefined && !overflow) {
                 captureBytes += Buffer.byteLength(JSON.stringify(selected)) + 1;
@@ -215,11 +223,12 @@ export class InferenceEngine {
     return this.provider.stream(call as ProviderCall<'text' | 'vision'>);
   }
 
-  private async route<C extends Capability>(capability: C, input: Input<C>, request: RequestRecord, monthlyBudgetUsd: number | null, route: Route, signal: AbortSignal, emit?: Emit) {
+  private async route<C extends Capability>(capability: C, input: Input<C>, request: RequestRecord, monthlyBudgetUsd: number | null, route: Route, free: boolean, signal: AbortSignal, emit?: Emit) {
     let last = new BrainerError('NO_ROUTE');
     for (const id of [route.primary, ...route.fallbacks]) {
       const model = await this.repository.get('models', id);
       if (!model?.capabilities.includes(capability) || (emit && capability === 'image' && !model.imageStreaming)) continue;
+      if (free && !isFree(model)) continue;
       for (let retry = 0; retry <= route.retries; retry++) {
         signal.throwIfAborted();
         if (retry) await delay(Math.min(2000, 200 * (2 ** (retry - 1))) * (.5 + Math.random() * .5), undefined, { signal });
@@ -237,7 +246,7 @@ export class InferenceEngine {
         let failed: BrainerError | undefined;
         try {
           combined.throwIfAborted();
-          const call = { capability, input, model, route, signal: combined, observe: (update: ProviderMetadata) => mergeMetadata(observed, update) };
+          const call = { capability, input, model, route, free, signal: combined, observe: (update: ProviderMetadata) => mergeMetadata(observed, update) };
           await context.with(trace.setSpan(context.active(), span), async () => {
             if (!emit) {
               result = await this.provider.generate(call);

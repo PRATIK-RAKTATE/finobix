@@ -79,9 +79,29 @@ export interface AiSettings {
   prompts: AiPrompts;
   categories: AiCategorySetting[];
   aiCategorization: boolean;
+  aiMode: 'paid' | 'free';
   updatedAt: string | null;
   updatedBy: string | null;
 }
+
+/** Paid or free AI models for every user, and how the free ones are doing. */
+export interface AiModeView {
+  mode: 'paid' | 'free';
+  updatedAt: string | null;
+  updatedBy: string | null;
+  /** AI work not done yet, for all users. */
+  waiting: number;
+  free: {
+    /** False until free models have passed the accuracy test. */
+    ready: boolean;
+    requestsLeftToday: number | null;
+    requestsPerDay: number | null;
+    models: { job: FreeAiJob; id: string; state: 'ready' | 'not_tested' | 'unavailable' }[];
+    resting: { job: FreeAiJob; reason: string }[];
+    availableToTest: string[];
+  };
+}
+export type FreeAiJob = 'decision' | 'text' | 'vision';
 
 export interface AiSettingsView {
   current: AiSettings;
@@ -741,6 +761,14 @@ export const api = {
   /** Turning it on costs money, so the server wants the warning acknowledged. */
   async setAiCategorization(enabled: boolean): Promise<AiSettings> {
     return (await request<AiSettings>('/v1/admin/ai-settings/categorization', { method: 'PUT', body: JSON.stringify(enabled ? { enabled, acknowledgeCost: true } : { enabled }) })).data;
+  },
+
+  async getAiMode(): Promise<AiModeView> {
+    return (await request<AiModeView>('/v1/admin/ai-settings/mode')).data;
+  },
+
+  async setAiMode(mode: AiModeView['mode']): Promise<AiModeView> {
+    return (await request<AiModeView>('/v1/admin/ai-settings/mode', { method: 'PUT', body: JSON.stringify({ mode }) })).data;
   },
 
   async getAiSettingsHistory(): Promise<(Omit<AiSettings, 'updatedAt' | 'updatedBy'> & { updatedAt: string; updatedBy: string })[]> {

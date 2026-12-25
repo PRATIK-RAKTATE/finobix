@@ -2484,6 +2484,70 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /admin/ai-settings/mode:
+    get:
+      tags:
+        - AI
+      operationId: getAiMode
+      summary: Whether AI uses paid or free models, and how the free ones are doing
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiMode"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      tags:
+        - AI
+      operationId: setAiMode
+      summary: Switch every AI call, for every user, between paid and free models
+      description: >-
+        In free mode no paid model is ever called; work no free model can do waits. Refused with 409 while no
+        free model has passed the accuracy test (`free.ready` is false).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [paid, free]
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AiMode"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /admin/ai-settings/history:
     get:
       tags:
@@ -4389,6 +4453,64 @@ components:
           type: boolean
         builtIn:
           type: boolean
+    AiMode:
+      type: object
+      required: [mode, updatedAt, updatedBy, waiting, free]
+      properties:
+        mode:
+          type: string
+          enum: [paid, free]
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+        updatedBy:
+          type: [string, "null"]
+        waiting:
+          type: integer
+          description: AI work not done yet, for all users.
+        free:
+          type: object
+          required: [ready, requestsLeftToday, requestsPerDay, models, resting, availableToTest]
+          properties:
+            ready:
+              type: boolean
+              description: False until free models for sorting and reading have passed the accuracy test.
+            requestsLeftToday:
+              type: [integer, "null"]
+            requestsPerDay:
+              type: [integer, "null"]
+            models:
+              type: array
+              items:
+                type: object
+                required: [job, id, state]
+                properties:
+                  job:
+                    $ref: "#/components/schemas/FreeAiJob"
+                  id:
+                    type: string
+                  state:
+                    type: string
+                    enum: [ready, not_tested, unavailable]
+            resting:
+              type: array
+              description: Jobs whose models all failed a moment ago.
+              items:
+                type: object
+                required: [job, reason]
+                properties:
+                  job:
+                    $ref: "#/components/schemas/FreeAiJob"
+                  reason:
+                    type: string
+            availableToTest:
+              type: array
+              description: Free models that keep no data and are not used by Finobix yet.
+              items:
+                type: string
+    FreeAiJob:
+      type: string
+      enum: [decision, text, vision]
     AiSettings:
       type: object
       required:
@@ -4396,6 +4518,7 @@ components:
         - prompts
         - categories
         - aiCategorization
+        - aiMode
         - updatedAt
         - updatedBy
       properties:
@@ -4405,6 +4528,9 @@ components:
         aiCategorization:
           type: boolean
           description: Extra AI call per uncategorized rule-parsed debit. Off by default.
+        aiMode:
+          type: string
+          enum: [paid, free]
         prompts:
           type: object
           required:

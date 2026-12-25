@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { AiSettingsPanel } from '../components/AiSettingsPanel';
+import { FreeModelsSwitch } from '../components/FreeModelsSwitch';
 import { CaptureImage } from '../components/CaptureImage';
 import { EmailsSection } from '../components/EmailsSection';
 import { TransactionDrawer } from '../components/TransactionDrawer';
@@ -194,6 +195,7 @@ export function DetailDrawer({
   onClose: () => void;
   onOpenTransaction: (txId: string) => void;
 }) {
+  const { user } = useAuth();
   const costLabels = useCostLabels();
   const q = useQuery({ queryKey: ['ai-call', id], queryFn: () => api.getAiCall(id!), enabled: !!id });
   useEffect(() => {
@@ -275,8 +277,7 @@ export function DetailDrawer({
               <Section title="Details">
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-[10px] border border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] p-3.5 text-sm sm:grid-cols-3">
                   {[
-                    ['Model', d.model ?? '—'],
-                    ['Provider', d.provider ?? '—'],
+                    ...(user?.isAdmin ? [['Model', d.model ?? '—'], ['Provider', d.provider ?? '—']] : []),
                     ['Route', `${d.capability}.${d.tier}`],
                     ['Input tokens', num(d.inputTokens)],
                     ['Output tokens', num(d.outputTokens)],
@@ -354,6 +355,7 @@ export function AiActivityPage() {
             : 'System prompts and categories used by every AI call. Model choice, budgets and limits are set in the Brainer console.'
         }
       />
+      {user?.isAdmin ? <FreeModelsSwitch /> : null}
       {user?.isAdmin ? (
         <div role="tablist" className="inline-flex gap-1.5 rounded-[10px] bg-[var(--color-surface-pill)] p-1.5">
           {(
@@ -385,6 +387,7 @@ export function AiActivityPage() {
 }
 
 function AiActivityLog() {
+  const { user } = useAuth();
   const costLabels = useCostLabels();
   const month = getCurrentMonthRange();
   const [kind, setKind] = useState<AiCallKind | ''>('');
@@ -534,7 +537,7 @@ function AiActivityLog() {
                 <tr>
                   <th className="px-4 py-3">When</th>
                   <th className="px-4 py-3">Type</th>
-                  <th className="hidden px-4 py-3 md:table-cell">Model</th>
+                  {user?.isAdmin ? <th className="hidden px-4 py-3 md:table-cell">Model</th> : null}
                   <th className="px-4 py-3">Status</th>
                   <th className="hidden px-4 py-3 text-right sm:table-cell">Tokens</th>
                   <th className="hidden px-4 py-3 text-right lg:table-cell">{costLabels.short}</th>
@@ -564,9 +567,11 @@ function AiActivityLog() {
                           {KIND_LABELS[c.kind]}
                         </span>
                       </td>
-                      <td className="hidden px-4 py-3 text-xs text-[var(--color-ink-secondary)] md:table-cell">
-                        {c.model ?? '—'}
-                      </td>
+                      {user?.isAdmin ? (
+                        <td className="hidden px-4 py-3 text-xs text-[var(--color-ink-secondary)] md:table-cell">
+                          {c.model ?? '—'}
+                        </td>
+                      ) : null}
                       <td className="px-4 py-3">
                         <StatusPill status={c.status} code={c.errorCode} />
                       </td>

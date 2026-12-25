@@ -37,7 +37,7 @@ describe('AI credits', () => {
       requireUser: (_req, res, next) => { res.locals.user = { id: 'u1', isAdmin: false } as never; next(); },
       requireAdmin: (_req, _res, next) => next(),
       aiLog: { summary: async () => summary },
-      aiCredits: credits({ limit: 7777, limit_remaining: 0, usage: 8888 }),
+      aiMode: credits({ limit: 7777, limit_remaining: 0, usage: 8888 }),
     } as never));
     const server = app.listen(0, '127.0.0.1');
     try {

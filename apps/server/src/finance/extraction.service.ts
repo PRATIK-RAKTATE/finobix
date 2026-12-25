@@ -65,7 +65,7 @@ const categorySchema = (categoryIds: string[]) => ({
   properties: { categoryId: { type: 'string', enum: categoryIds } },
 });
 
-const DEFAULT_SETTINGS: AiSettings = { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, updatedAt: null, updatedBy: null };
+const DEFAULT_SETTINGS: AiSettings = { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, aiMode: 'paid', updatedAt: null, updatedBy: null };
 
 /** Who an AI call is for and what it is about; used for the per-user AI activity log. */
 export interface AiContext {

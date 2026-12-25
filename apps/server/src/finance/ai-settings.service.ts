@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Collection, Db } from 'mongodb';
 import { z } from 'zod';
 import { CATEGORIES } from '@finobix/constants';
+import type { AiModeName } from '../shared/ai-mode.js';
 import { ApiError } from '../shared/http.js';
 
 /**
@@ -36,6 +37,8 @@ export interface AiSettings {
   categories: AiCategory[];
   /** Extra AI call per rule-parsed debit the rules left uncategorized. Off by default: it is costly and nothing depends on it. */
   aiCategorization: boolean;
+  /** free: every AI call uses free models only. */
+  aiMode: AiModeName;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -46,6 +49,7 @@ interface SettingsDoc {
   prompts: AiPrompts;
   categories: AiCategory[];
   aiCategorization?: boolean;
+  aiMode?: AiModeName;
   updatedAt: Date;
   updatedBy: string;
 }
@@ -56,6 +60,7 @@ interface HistoryDoc {
   prompts: AiPrompts;
   categories: AiCategory[];
   aiCategorization?: boolean;
+  aiMode?: AiModeName;
   updatedAt: Date;
   updatedBy: string;
 }
@@ -109,11 +114,14 @@ export const AiSettingsInput = z
 export type AiSettingsInput = z.infer<typeof AiSettingsInput>;
 
 const CACHE_MS = 30_000;
+/** Every server process follows a paid/free switch within this time. */
+const MODE_CACHE_MS = 5_000;
 
 export class AiSettingsService {
   private readonly settings: Collection<SettingsDoc>;
   private readonly history: Collection<HistoryDoc>;
   private cache: { value: AiSettings; at: number } | null = null;
+  private modeCache: { value: AiModeName; at: number } | null = null;
 
   constructor(db: Db) {
     this.settings = db.collection('ai_settings');
@@ -125,7 +133,7 @@ export class AiSettingsService {
   }
 
   private static fromDoc(doc: SettingsDoc | null): AiSettings {
-    if (!doc) return { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, updatedAt: null, updatedBy: null };
+    if (!doc) return { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, aiMode: 'paid', updatedAt: null, updatedBy: null };
     // Built-ins added to the code later appear automatically.
     const ids = new Set(doc.categories.map((c) => c.id));
     const missing = DEFAULT_CATEGORIES.filter((c) => !ids.has(c.id));
@@ -134,6 +142,7 @@ export class AiSettingsService {
       prompts: doc.prompts,
       categories: [...doc.categories, ...missing],
       aiCategorization: doc.aiCategorization ?? false,
+      aiMode: doc.aiMode ?? 'paid',
       updatedAt: doc.updatedAt.toISOString(),
       updatedBy: doc.updatedBy,
     };
@@ -195,8 +204,26 @@ export class AiSettingsService {
     return this.save(current, { aiCategorization: enabled }, actorEmail);
   }
 
+  /** Paid or free models. Read before every AI call. */
+  async mode(): Promise<AiModeName> {
+    if (this.modeCache && Date.now() - this.modeCache.at < MODE_CACHE_MS) return this.modeCache.value;
+    const doc = await this.settings.findOne({ _id: 'global' }, { projection: { aiMode: 1 } });
+    const value = doc?.aiMode ?? 'paid';
+    this.modeCache = { value, at: Date.now() };
+    return value;
+  }
+
+  /** Switches the whole app between paid and free models. The paid routes are not touched. */
+  async setMode(mode: AiModeName, actorEmail: string): Promise<AiSettings> {
+    this.cache = null;
+    const current = await this.get();
+    const saved = current.aiMode === mode ? current : await this.save(current, { aiMode: mode }, actorEmail);
+    this.modeCache = { value: mode, at: Date.now() };
+    return saved;
+  }
+
   /** Writes the next version over `current`, keeping the fields not given. */
-  private async save(current: AiSettings, change: Partial<Pick<SettingsDoc, 'prompts' | 'categories' | 'aiCategorization'>>, actorEmail: string): Promise<AiSettings> {
+  private async save(current: AiSettings, change: Partial<Pick<SettingsDoc, 'prompts' | 'categories' | 'aiCategorization' | 'aiMode'>>, actorEmail: string): Promise<AiSettings> {
     const now = new Date();
     const doc: SettingsDoc = {
       _id: 'global',
@@ -204,6 +231,7 @@ export class AiSettingsService {
       prompts: change.prompts ?? current.prompts,
       categories: change.categories ?? current.categories,
       aiCategorization: change.aiCategorization ?? current.aiCategorization,
+      aiMode: change.aiMode ?? current.aiMode,
       updatedAt: now,
       updatedBy: actorEmail,
     };
@@ -229,6 +257,6 @@ export class AiSettingsService {
 
   async listHistory(limit = 30) {
     const rows = await this.history.find({}).sort({ version: -1 }).limit(limit).toArray();
-    return rows.map((r) => ({ version: r.version, prompts: r.prompts, categories: r.categories, aiCategorization: r.aiCategorization ?? false, updatedAt: r.updatedAt.toISOString(), updatedBy: r.updatedBy }));
+    return rows.map((r) => ({ version: r.version, prompts: r.prompts, categories: r.categories, aiCategorization: r.aiCategorization ?? false, aiMode: r.aiMode ?? 'paid', updatedAt: r.updatedAt.toISOString(), updatedBy: r.updatedBy }));
   }
 }

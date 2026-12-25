@@ -18,7 +18,7 @@ import { ApiError, decodeCursor, encodeCursor, ok, parse } from '../shared/http.
 import type { UserDataProvider } from '../shared/user-data.js';
 import type { StatementAi } from './ai.js';
 import { BillMatcher, SHOW_FROM, billCollections, rowKeys, merchantKeyOf, type RowBill, type RowMatchState, type StatementBillMatch } from './bill-matcher.js';
-import { AI_PAUSED_MESSAGE, AiPausedError } from '../shared/ai-credits.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { BillVerifier } from './bill-verify.js';
 import { StatementReconciler } from './reconcile.js';
 import {
@@ -151,7 +151,7 @@ export async function createStatementsModule(options: {
   /** AI final check of bill candidates; null turns it off (rules only). */
   billVerifier: BillVerifier | null;
   /** AI has no credits: statements stay queued until it is back. */
-  aiPaused?: () => Promise<boolean>;
+  aiPaused?: (job: 'decision' | 'text') => Promise<boolean>;
   accounts: AccountsService;
   transactions: TransactionsService;
   /** Automatic bill matching: off (default), on for everyone, or only for these user ids. */
@@ -159,7 +159,7 @@ export async function createStatementsModule(options: {
 }) {
   const { db, blobs, requireUser, crypto, accounts } = options;
   const c = { ...await statementCollections(db), ...await billCollections(db) };
-  const matcher = new BillMatcher(db, c, options.billVerifier, accounts, options.aiPaused);
+  const matcher = new BillMatcher(db, c, options.billVerifier, accounts, options.aiPaused && (() => options.aiPaused!('decision')));
   const documents = c.documents;
   const reconciler = new StatementReconciler(c, db.collection<TransactionDoc>('transactions'), options.transactions, accounts);
   const users = db.collection<User>('users');
@@ -176,7 +176,7 @@ export async function createStatementsModule(options: {
   ])], async (doc) => {
     await accounts.keepPassword(doc);
     await reconciler.run(doc);
-  }, options.aiPaused);
+  }, options.aiPaused && (() => options.aiPaused!('text')));
   // Statements uploaded before reading existed (or while it was off) are queued once.
   const queued = await documents.updateMany({ saved: true, extraction: { $exists: false } }, { $set: { extraction: freshExtraction() } });
   if (queued.modifiedCount) logger.info({ event: 'statements_queued', count: queued.modifiedCount });
@@ -327,7 +327,7 @@ export async function createStatementsModule(options: {
     const { doc, rows, row, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
     if (row.direction !== 'debit') throw new ApiError('VALIDATION_ERROR', 'Only charges (debits) are matched to bills.');
     await matcher.matchRow(doc, row, rows, key, { forceAi: true }).catch((error: unknown) => {
-      throw error instanceof AiPausedError ? new ApiError('SERVICE_UNAVAILABLE', AI_PAUSED_MESSAGE) : error;
+      throw error instanceof AiPausedError ? new ApiError('SERVICE_UNAVAILABLE', error.message) : error;
     });
     ok(res, await rowBills(doc._id, key));
   });

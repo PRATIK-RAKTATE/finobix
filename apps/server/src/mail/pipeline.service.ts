@@ -102,8 +102,8 @@ export class MailPipeline {
     private readonly passwords: (userId: string) => Promise<string[]> = async () => [],
     /** Runs after an extraction: adds the payment to transactions and ITR bills. */
     private readonly afterExtract?: (doc: MailMessage) => Promise<void>,
-    /** AI has no credits: mail stays waiting, unclaimed. */
-    private readonly aiPaused: () => Promise<boolean> = async () => false,
+    /** AI cannot sort (decision) or read (text) mail now: it stays waiting, unclaimed. */
+    private readonly aiPaused: (job: 'decision' | 'text') => Promise<boolean> = async () => false,
   ) {}
 
   private claimable(stage: MailMessage['stage']): Filter<MailMessage> {
@@ -148,7 +148,7 @@ export class MailPipeline {
       const tokens = [...new Set(docs.map((d) => d.claimToken))];
       await this.c.messages.updateMany(
         { _id: { $in: docs.map((d) => d._id) }, claimToken: { $in: tokens } },
-        { $set: { claimToken: null, claimUntil: null, updatedAt: new Date() }, $inc: { attempts: -1 } },
+        { $set: { claimToken: null, claimUntil: error.retryAfterMs ? new Date(Date.now() + error.retryAfterMs) : null, updatedAt: new Date() }, $inc: { attempts: -1 } },
       );
       return;
     }
@@ -192,7 +192,7 @@ export class MailPipeline {
 
   /** Classifies one batch; false when there is nothing to do. */
   async classifyOnce(targetUserId?: string): Promise<boolean> {
-    if (await this.aiPaused()) return false;
+    if (await this.aiPaused('decision')) return false;
     const userId = targetUserId ?? await this.nextUser('stored');
     if (!userId || (targetUserId && !(await this.underDailyLimit(userId)))) return false;
     const claimed = await this.claim(userId, 'stored', CLASSIFY_BATCH);
@@ -263,7 +263,7 @@ export class MailPipeline {
 
   /** Extracts one finance message; false when there is nothing to do. */
   async extractOnce(targetUserId?: string): Promise<boolean> {
-    if (await this.aiPaused()) return false;
+    if (await this.aiPaused('text')) return false;
     const userId = targetUserId ?? await this.nextUser('classified');
     if (!userId) return false;
     const [doc] = await this.claim(userId, 'classified', 1);

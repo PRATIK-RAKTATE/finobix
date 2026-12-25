@@ -2,7 +2,7 @@ import express, { type RequestHandler } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { AccountKind, PaymentChannel, TransactionDirection } from '@finobix/contracts';
-import type { AiCredits } from '../shared/ai-credits.js';
+import type { AiMode } from '../shared/ai-mode.js';
 import { DEFAULT_RATE_LIMITS, type RateLimits } from '../shared/config.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import type { AiLogService } from './ai-log.service.js';
@@ -140,7 +140,9 @@ export function createFinanceRouter(deps: {
   ingest: IngestService;
   captures: CapturesService;
   aiLog: AiLogService;
-  aiCredits: AiCredits;
+  aiMode: AiMode;
+  /** AI work not done yet, for all users. */
+  aiWaiting: () => Promise<number>;
   emailLog: EmailLogService;
   aiSettings: AiSettingsService;
   categoryRules: CategoryRulesService;
@@ -333,18 +335,21 @@ export function createFinanceRouter(deps: {
   // AI activity: the signed-in user's own AI calls only.
   // Customers see the AI usage charge (cost × aiPriceMultiplier); admins see what the provider charged.
   const price = (res: express.Response) => (res.locals.user?.isAdmin ? 1 : AI_PRICE_MULTIPLIER);
+  // Which model answered is for admins; customers see what was done with the answer.
+  const visible = <T extends { model: string | null; provider: string | null; costUsd: number | null }>(res: express.Response, call: T): T => ({
+    ...call, costUsd: charge(call.costUsd, price(res)), ...(res.locals.user?.isAdmin ? {} : { model: null, provider: null }),
+  });
   const charge = (usd: number | null, factor: number) => (usd === null ? null : Number((usd * factor).toFixed(6)));
 
   router.get('/ai/calls', async (req, res) => {
     const q = parse(aiListQuery, req.query);
     const { items, pagination } = await aiLog.list(userId(res), q);
-    const f = price(res);
-    ok(res, items.map((c) => ({ ...c, costUsd: charge(c.costUsd, f) })), { pagination });
+    ok(res, items.map((c) => visible(res, c)), { pagination });
   });
 
   router.get('/ai/calls/:id', async (req, res) => {
     const call = await aiLog.get(userId(res), parse(z.string().min(1).max(64), req.params.id));
-    ok(res, { ...call, costUsd: charge(call.costUsd, price(res)) });
+    ok(res, visible(res, call));
   });
 
   // Captured emails and what happened to each: the signed-in user's own only.
@@ -385,13 +390,32 @@ export function createFinanceRouter(deps: {
     ok(res, await aiSettings.setAiCategorization(body.enabled, res.locals.user!.email));
   });
 
+  // Paid or free models, for every user.
+  const modeView = async () => {
+    const [current, free, waiting] = await Promise.all([aiSettings.get(), deps.aiMode.free.status(), deps.aiWaiting()]);
+    return { mode: await aiSettings.mode(), updatedAt: current.updatedAt, updatedBy: current.updatedBy, waiting, free };
+  };
+
+  router.get('/admin/ai-settings/mode', deps.requireAdmin, async (_req, res) => {
+    ok(res, await modeView());
+  });
+
+  router.put('/admin/ai-settings/mode', deps.requireAdmin, json('1kb'), async (req, res) => {
+    const { mode } = parse(z.object({ mode: z.enum(['paid', 'free']) }).strict(), req.body);
+    if (mode === 'free' && !(await deps.aiMode.free.status()).ready) {
+      throw new ApiError('RESOURCE_CONFLICT', 'Free models cannot be used yet: they must pass the accuracy test first.');
+    }
+    await aiSettings.setMode(mode, res.locals.user!.email);
+    ok(res, await modeView());
+  });
+
   router.get('/admin/ai-settings/history', deps.requireAdmin, async (_req, res) => {
     ok(res, await aiSettings.listHistory());
   });
 
   router.get('/ai/summary', async (req, res) => {
     const q = parse(rangeQuery, req.query);
-    const [summary, creditsExhausted] = await Promise.all([aiLog.summary(userId(res), q.from, q.to), deps.aiCredits.exhausted()]);
+    const [summary, creditsExhausted] = await Promise.all([aiLog.summary(userId(res), q.from, q.to), deps.aiMode.exhausted()]);
     const f = price(res);
     ok(res, { ...summary, creditsExhausted, costUsd: charge(summary.costUsd, f)!, byKind: summary.byKind.map((k) => ({ ...k, costUsd: charge(k.costUsd, f)! })) });
   });

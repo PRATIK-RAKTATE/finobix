@@ -5,6 +5,8 @@ import type { Capability, ImageChunk, ImageOutput, Input, Model, Outputs, Result
 
 export interface ProviderCall<C extends Capability> {
   capability: C; input: Input<C>; model: Model; route: Route; signal: AbortSignal;
+  /** Finobix: only a zero-price endpoint that keeps no data may answer. */
+  free?: boolean;
   observe: (update: ProviderMetadata) => void;
 }
 export type ProviderMetadata = { model?: string; provider?: string; generationId?: string; usage: Usage };
@@ -19,6 +21,13 @@ export interface InferenceProvider {
 
 const chatPath = '/chat/completions';
 const jevPath = '/alpha/decisions';
+/** Finobix: the current decisions endpoint; same questions and answers as the alpha one. */
+const decisionsPath = '/decisions';
+const asksQuestions = (path: string) => path === jevPath || path === decisionsPath;
+/** Finobix: enforced by the provider on every free request, whatever our own model list says. */
+const freeOnlyProvider = {
+  data_collection: 'deny', zdr: true, require_parameters: true, max_price: { prompt: 0, completion: 0, request: 0, image: 0 }
+};
 const paths = {
   text: chatPath, vision: chatPath, decisions: chatPath, image: '/images',
   transcript: '/audio/transcriptions', speech: '/audio/speech', embeddings: '/embeddings', reranking: '/rerank', video: '/videos'
@@ -199,6 +208,7 @@ export class OpenRouter implements InferenceProvider {
           if (outputs.includes('rerank') || outputs.includes('reranking')) add('reranking');
           // JEV model: recognise the OpenRouter alpha decisions endpoint
           if (endpoints.includes(jevPath)) add('decisions', jevPath);
+          else if (endpoints.includes(decisionsPath) && !model.capabilities.includes('decisions')) add('decisions', decisionsPath);
         }
         const capability = dedicated[index];
         if (capability) add(capability);
@@ -218,12 +228,13 @@ export class OpenRouter implements InferenceProvider {
     const { schema, ...input } = call.input as Record<string, unknown>;
     const model = call.model.id;
     const parameters = endpoint === chatPath ? call.route.parameters : {};
-    const body = { ...parameters, ...input, model };
+    const free = call.free ? { provider: freeOnlyProvider } : {};
+    const body = { ...parameters, ...input, model, ...free };
     if (call.capability === 'decisions') {
       const decisionInput = call.input as Input<'decisions'>;
-      if (endpoint === jevPath) {
+      if (asksQuestions(endpoint)) {
         if (!('questions' in decisionInput)) throw new BrainerError('NO_ROUTE');
-        return { model, state: decisionInput.state, questions: decisionInput.questions };
+        return { model, state: decisionInput.state, questions: decisionInput.questions, ...free };
       }
       if (!('messages' in decisionInput)) throw new BrainerError('NO_ROUTE');
       return { ...body, response_format: { type: 'json_schema', json_schema: { ...record(schema), strict: true } } };
@@ -239,7 +250,7 @@ export class OpenRouter implements InferenceProvider {
 
   async generate<C extends Capability>(call: ProviderCall<C>): Promise<Result<C>> {
     const path = call.model.endpoints[call.capability] ?? paths[call.capability];
-    if (path !== paths[call.capability] && !(call.capability === 'image' && path === chatPath) && !(call.capability === 'decisions' && path === jevPath)) throw new BrainerError('NO_ROUTE');
+    if (path !== paths[call.capability] && !(call.capability === 'image' && path === chatPath) && !(call.capability === 'decisions' && asksQuestions(path))) throw new BrainerError('NO_ROUTE');
     if (call.capability === 'video') return await this.video(call, this.payload(call, path)) as Result<C>;
     const response = await this.send(path, call.signal, this.payload(call, path));
     if (call.capability === 'speech') {
@@ -251,7 +262,7 @@ export class OpenRouter implements InferenceProvider {
     }
     const parsed = await readJson(response, call.signal);
     const generated = metadata(parsed);
-    if (path === jevPath) generated.model ??= call.model.id;
+    if (asksQuestions(path)) generated.model ??= call.model.id;
     call.observe(generated);
     return { ...generated, output: normalize(call.capability, parsed, path) } as Result<C>;
   }
@@ -376,7 +387,7 @@ function normalize(capability: Capability, data: Record<string, unknown>, path: 
   const message = record(choice.message);
   if (capability === 'text' || capability === 'vision' || capability === 'decisions') {
     // JEV returns { answers: {...} } directly — no choices wrapper
-    if (capability === 'decisions' && path === jevPath) {
+    if (capability === 'decisions' && asksQuestions(path)) {
       const answers = z.record(z.string(), z.json()).safeParse(data.answers);
       if (!answers.success || !Object.keys(answers.data).length) throw invalidResponse();
       return { text: JSON.stringify(answers.data), decision: answers.data, finishReason: 'stop' };

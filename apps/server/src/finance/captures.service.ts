@@ -282,7 +282,7 @@ export class CapturesService {
   private async fail(collection: 'captures' | 'rawMessages', id: string, attempts: number, error: unknown) {
     if (error instanceof AiPausedError) {
       // Not this item's fault: back to waiting as if it was never claimed.
-      const release = { $set: { claimUntil: null, updatedAt: new Date() }, $inc: { attempts: -1 } };
+      const release = { $set: { claimUntil: error.retryAfterMs ? new Date(Date.now() + error.retryAfterMs) : null, updatedAt: new Date() }, $inc: { attempts: -1 } };
       if (collection === 'captures') await this.c.captures.updateOne({ _id: id }, { ...release, $set: { ...release.$set, status: 'pending' } });
       else await this.c.rawMessages.updateOne({ _id: id }, release);
       return;

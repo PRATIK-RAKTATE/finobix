@@ -3,7 +3,7 @@ import type { Db } from 'mongodb';
 import type { EmailInput } from '@finobix/parsers';
 import type { AccountsService } from '../accounts/service.js';
 import type { Brainer } from '../brainer/index.js';
-import type { AiCredits } from '../shared/ai-credits.js';
+import type { AiMode } from '../shared/ai-mode.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import type { AiCallRecorder } from './extraction.service.js';
 import type { BlobStore } from '../shared/blob-store.js';
@@ -41,7 +41,10 @@ export interface FinanceModule {
 export async function createFinanceModule(options: {
   db: Db;
   brainer: Brainer;
-  aiCredits: AiCredits;
+  aiMode: AiMode;
+  aiSettings: AiSettingsService;
+  /** AI work not done yet, for all users. */
+  aiWaiting: () => Promise<number>;
   blobs: BlobStore;
   requireUser: RequestHandler;
   requireAdmin: RequestHandler;
@@ -62,12 +65,12 @@ export async function createFinanceModule(options: {
   const transactions = new TransactionsService(collections, categoryRules, options.accounts);
   const aiLog = new AiLogService(collections);
   const emailLog = new EmailLogService(collections);
-  const aiSettings = new AiSettingsService(options.db);
+  const { aiSettings, aiMode } = options;
   await aiSettings.init();
   const ingest = new IngestService(collections, transactions);
   const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate),
-    async () => (await aiSettings.get()).aiCategorization, () => options.aiCredits.paused());
-  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, aiCredits: options.aiCredits, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
+    async () => (await aiSettings.get()).aiCategorization, () => aiMode.paused('text', 'waiting'));
+  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, aiMode, aiWaiting: options.aiWaiting, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
   const retention = new RetentionService(collections, options.blobs, options.rawMessageRetentionDays);
   const userData = new FinanceUserData(collections, options.blobs);
   let stop: (() => Promise<void>) | undefined;

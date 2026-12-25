@@ -1,4 +1,4 @@
-import { BrainerError, type Brainer } from '../brainer/index.js';
+import { BrainerError, type Brainer, type Capability, type Tier } from '../brainer/index.js';
 import { logger } from '../brainer/observe.js';
 
 const KEY_URL = 'https://openrouter.ai/api/v1/key';
@@ -8,12 +8,13 @@ const TIMEOUT_MS = 3_000;
 
 export const AI_PAUSED_MESSAGE = 'AI is paused: you have 0 credits. Contact the developer.';
 
-/** AI has no credits. Work that hits this goes back to waiting: it is not a failure and uses up no attempt. */
+/** AI cannot run now (no credits, or no free model). Work that hits this goes back to waiting: it is not a failure and uses up no attempt. */
 export class AiPausedError extends BrainerError {
   /** sent: the provider was really asked (and refused), so the call belongs in the AI activity log. */
-  constructor(readonly sent = false) {
-    super('BUDGET', true);
-    this.message = AI_PAUSED_MESSAGE;
+  /** retryAfterMs: only this item must wait that long; without it all AI work is paused. */
+  constructor(readonly sent = false, message = AI_PAUSED_MESSAGE, retryAfterMs?: number) {
+    super('BUDGET', true, undefined, retryAfterMs);
+    this.message = message;
   }
 }
 
@@ -145,8 +146,10 @@ export class AiCredits {
   }
 }
 
-/** The same Brainer, with every call going through the credit pause: no module can reach the provider around it. */
-export function withCredits(brainer: Brainer, credits: AiCredits): Brainer {
+type Guard = (call: () => Promise<unknown>, capability: Capability, tier: Tier, request: unknown) => Promise<unknown>;
+
+/** The same Brainer, with every call going through `guard`: no module can reach the provider around it. */
+export function guardBrainer(brainer: Brainer, guard: Guard): Brainer {
   return new Proxy(brainer, {
     get(target, capability, receiver) {
       const tiers = Reflect.get(target, capability, receiver) as Record<PropertyKey, unknown> | undefined;
@@ -155,9 +158,11 @@ export function withCredits(brainer: Brainer, credits: AiCredits): Brainer {
         get(t, tier) {
           const fn = t[tier] as ((request: unknown) => Promise<unknown>) | undefined;
           // Streaming is not used by Finobix; it is not offered here rather than left unguarded.
-          return typeof fn === 'function' ? (request: unknown) => credits.run(() => fn.call(t, request)) : fn;
+          return typeof fn === 'function' ? (request: unknown) => guard(() => fn.call(t, request), capability as Capability, tier as Tier, request) : fn;
         },
       });
     },
   });
 }
+
+export const withCredits = (brainer: Brainer, credits: AiCredits): Brainer => guardBrainer(brainer, (call) => credits.run(call));

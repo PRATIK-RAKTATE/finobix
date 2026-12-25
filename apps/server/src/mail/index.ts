@@ -123,7 +123,7 @@ export async function createMailModule(options: {
   recordAiCall?: AiCallRecorder;
   rate?: AiRate;
   /** AI has no credits: nothing is claimed for AI work until it is back. */
-  aiPaused?: () => Promise<boolean>;
+  aiPaused?: (job: 'decision' | 'text') => Promise<boolean>;
   /** AI-classified messages per user per day. */
   dailyLimit: number;
   /** Parallel classify loops and extract loops (default 1 each). */

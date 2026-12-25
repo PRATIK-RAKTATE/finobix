@@ -920,7 +920,8 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const catRow = list.json.data.find((c: { kind: string }) => c.kind === 'categorize');
     const detail = await call('GET', `/v1/ai/calls/${catRow.id}`, { token: owner });
-    assert.equal(detail.json.data.model, 'test/model');
+    assert.equal(detail.json.data.model, null, 'customers do not see which model answered');
+    assert.equal((await database.db.collection('ai_calls').findOne({ _id: catRow.id }))?.model, 'test/model');
     assert.equal(detail.json.data.inputTokens, 12);
     assert.deepEqual(detail.json.data.output.decision, { categoryId: 'food' });
     assert.match(JSON.stringify(detail.json.data.input), /DHONE CANTEEN/);
@@ -1015,6 +1016,24 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     const history = await call('GET', '/v1/admin/ai-settings/history', { token: boss });
     assert.equal(history.json.data[0].version, 1);
     assert.equal(history.json.data[0].updatedBy, 'boss@example.com');
+  });
+
+  test('free models switch: admins only, and locked until the models pass their test', async () => {
+    const boss = await signIn('boss@example.com');
+    const user = await register('mode-user@example.com');
+    const path = '/v1/admin/ai-settings/mode';
+    assert.equal((await call('GET', path, { token: user })).status, 403);
+    assert.equal((await call('PUT', path, { token: user, body: { mode: 'free' } })).status, 403);
+    const view = await call('GET', path, { token: boss });
+    assert.equal(view.status, 200);
+    assert.equal(view.json.data.mode, 'paid');
+    assert.equal(typeof view.json.data.waiting, 'number');
+    if (!view.json.data.free.ready) assert.equal((await call('PUT', path, { token: boss, body: { mode: 'free' } })).status, 409);
+    const settings = new AiSettingsService(database.db);
+    assert.equal((await settings.setMode('free', 'boss@example.com')).aiMode, 'free');
+    assert.equal(await new AiSettingsService(database.db).mode(), 'free');
+    assert.equal((await call('PUT', path, { token: boss, body: { mode: 'paid' } })).json.data.mode, 'paid');
+    assert.equal((await settings.listHistory())[0]!.aiMode, 'paid');
   });
 
   test('AI categorization is off by default; turning it on needs an admin and the cost acknowledgement', async () => {

@@ -4,6 +4,7 @@ import { BrainerError, type Brainer } from '../brainer/index.js';
 import { firstJsonObject, type AiCallRecorder } from '../finance/extraction.service.js';
 import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
+import { withDecisionForm, type DecisionForm } from '../shared/free-ai.js';
 
 export const VERDICTS = ['same_payment', 'related', 'different'] as const;
 export const PROOF_KINDS = ['tax_invoice', 'invoice', 'receipt', 'order_confirmation', 'payment_alert', 'other'] as const;
@@ -61,6 +62,46 @@ const FINAL_ROUND = 'FINAL ROUND: each of these emails already looked like the p
   + 'Compare them with each other and mark exactly ONE as "same_payment" (the best proof: a tax invoice or receipt beats an order mail or alert; '
   + 'the exact amount and the closest date win), or none if none is really this payment. Mark the rest "related" or "different".';
 
+const SECTIONS = ['80C', '80D', '80G', '80E', '80GG', '24b', '10(13A)'];
+
+/** The bill check as questions per candidate, for free models that only answer questions. */
+export function verifyForm(input: VerifyInput): DecisionForm {
+  const verdicts = {
+    same_payment: 'The invoice, receipt, order or alert for THIS charge: same amount, same merchant, consistent date',
+    related: 'Same merchant or purchase, but not proof of this exact payment',
+    different: 'Anything else',
+  };
+  const kinds = Object.fromEntries(PROOF_KINDS.map((k) => [k, k.replace(/_/g, ' ')]));
+  const sections = Object.fromEntries([['none', 'No income-tax section'], ...SECTIONS.map((s) => [s, `Section ${s}`])]);
+  return {
+    state: { rules: input.finalRound ? `${PROMPT}\n${FINAL_ROUND}` : PROMPT, charge: input.row, candidates: input.candidates },
+    questions: Object.fromEntries(input.candidates.flatMap(({ key }, n) => {
+      const mail = `the candidate with key "${key}"`;
+      return [
+        [`c${n}_verdict`, { type: 'choice', instructions: `Is ${mail} the bill for the charge? Prefer "related" when unsure.`, criteria: verdicts }],
+        [`c${n}_kind`, { type: 'choice', instructions: `What kind of document is ${mail}?`, criteria: kinds }],
+        [`c${n}_section`, { type: 'choice', instructions: `Indian income-tax section ${mail} may support.`, criteria: sections }],
+        [`c${n}_amount`, { type: 'extract_number', instructions: `The total printed in ${mail}, in its own currency.` }],
+        [`c${n}_date`, { type: 'extract_date', instructions: `The invoice or payment date printed in ${mail}.` }],
+        [`c${n}_invoice`, { type: 'extract_text', instructions: `The invoice, bill or order number printed in ${mail}.` }],
+        [`c${n}_gstin`, { type: 'extract_text', instructions: `The seller's GSTIN printed in ${mail}.` }],
+        [`c${n}_seller`, { type: 'extract_text', instructions: `The seller or merchant name in ${mail}.` }],
+      ];
+    })),
+    toOutput: (answers) => ({
+      candidates: input.candidates.map(({ key }, n) => {
+        const value = (name: string) => answers[`c${n}_${name}`]?.value ?? null;
+        const section = answers[`c${n}_section`]?.choice;
+        return {
+          key, verdict: answers[`c${n}_verdict`]?.choice, proofKind: answers[`c${n}_kind`]?.choice,
+          amountShown: value('amount'), invoiceDate: value('date'), invoiceNo: value('invoice'), gstin: value('gstin'), seller: value('seller'),
+          itrSection: section === 'none' ? null : section, reason: 'Checked by a free AI model, which gives no reason.',
+        };
+      }),
+    }),
+  };
+}
+
 export interface BillVerifier {
   verify(userId: string, subjectId: string, input: VerifyInput): Promise<VerifyAnswer[]>;
 }
@@ -92,7 +133,7 @@ export class BrainerBillVerifier implements BillVerifier {
     try {
       // Ahead of mail processing: bill checks are few, and the user is waiting on them.
       await this.rate?.take('finance');
-      res = await this.brainer.decisions.medium({ requestId, input: request as never });
+      res = await this.brainer.decisions.medium(withDecisionForm({ requestId, input: request as never }, verifyForm(input)));
     } catch (e) {
       if (e instanceof AiPausedError && !e.sent) throw e;
       await this.record?.({

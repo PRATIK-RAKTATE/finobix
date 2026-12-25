@@ -15,7 +15,11 @@ import { createMailModule, type MailModule } from './mail/index.js';
 import { createAdvancedScanModule } from './scan/index.js';
 import { ensureCollections } from './mail/models.js';
 import type { TransactionDoc } from './finance/models.js';
-import { AiCredits, withCredits } from './shared/ai-credits.js';
+import { AiSettingsService } from './finance/ai-settings.service.js';
+import { AiCredits } from './shared/ai-credits.js';
+import { AiMode } from './shared/ai-mode.js';
+import { aiWorkWaiting } from './shared/ai-waiting.js';
+import { FREE_RPM, FreeAi } from './shared/free-ai.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
@@ -67,6 +71,8 @@ export async function createApp(options: {
   /** Brainer's management Express app, mounted at /internal/brainer when an admin password is set. */
   brainerConsole?: Express;
   extractor?: Extractor;
+  /** Override the free models (tests). */
+  freeAi?: FreeAi;
 }): Promise<FinobixApp> {
   const { config, database } = options;
   // Collections first written lazily are created up front: a full cluster then fails here, loudly.
@@ -78,15 +84,20 @@ export async function createApp(options: {
     webAppUrl: config.webAppUrl,
   });
   // Same key Brainer uses (brainer/runtime.ts).
-  const aiCredits = new AiCredits(options.env.BRAINER_OPENROUTER_API_KEY ?? options.env.OPENROUTER_API_KEY);
-  const brainer = withCredits(options.brainer, aiCredits);
+  const aiKey = options.env.BRAINER_OPENROUTER_API_KEY ?? options.env.OPENROUTER_API_KEY;
+  const aiSettings = new AiSettingsService(database.db);
+  const freeAi = options.freeAi ?? new FreeAi({ key: aiKey, rate: new AiRate(database.db.collection('ai_rate'), FREE_RPM, 'inference_free') });
+  const aiMode = new AiMode(() => aiSettings.mode(), new AiCredits(aiKey), freeAi);
+  const brainer = aiMode.brainer(options.brainer, 'waiting');
   const rate = new AiRate(database.db.collection('ai_rate'), config.aiGlobalRpm);
   const accounts = await AccountsService.create(database.db, new CryptoService(config.encryptionSecret));
   const finance = await createFinanceModule({
     db: database.db,
     accounts,
     brainer,
-    aiCredits,
+    aiMode,
+    aiSettings,
+    aiWaiting: () => aiWorkWaiting(database.db),
     blobs: options.blobs,
     requireUser: auth.requireUser,
     requireAdmin: auth.requireAdmin,
@@ -117,16 +128,17 @@ export async function createApp(options: {
     db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
     ai: options.statementAi ?? new BrainerStatementAi(brainer, finance.recordAiCall, rate),
     otherPasswords: legacyItr?.pdfPasswords,
-    aiPaused: () => aiCredits.paused(),
+    aiPaused: (job) => aiMode.paused(job, 'waiting'),
     billVerifier: options.billVerifier !== undefined ? options.billVerifier : new BrainerBillVerifier(brainer, finance.recordAiCall, rate),
   });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled
     || await database.db.listCollections({ name: 'mail_messages' }, { nameOnly: true }).hasNext();
   const mail = mailDataExists ? await createMailModule({
-    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer,
+    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs,
+    brainer: aiMode.brainer(options.brainer, 'background'),
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
-    aiPaused: () => aiCredits.paused(),
+    aiPaused: (job) => aiMode.paused(job, 'background'),
     aiWorkers: config.mail.aiWorkers,
     fetchOptions: { concurrency: config.mail.fetchConcurrency, backfills: config.mail.fetchBackfills },
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),

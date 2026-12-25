@@ -4,6 +4,7 @@ import type { Capability, Model, Tier } from '../brainer/contracts.js';
 import type { Management } from '../brainer/management.js';
 import { activeVersion, type Repository } from '../brainer/repository.js';
 import { buildRuntime } from '../brainer/runtime.js';
+import { FREE_MODELS } from './free-ai.js';
 
 /**
  * Default Brainer routes for every AI call Finobix makes (finance and mail).
@@ -111,6 +112,14 @@ async function applyOnce(runtime: { repository: Repository; admin: Management },
   return result;
 }
 
+/** Brainer only calls models it has a record of: keep the free ones current. Not part of any route, so paid mode never uses them. */
+async function syncFreeModels(runtime: { repository: Repository; admin: Management }): Promise<void> {
+  const wanted = new Set(Object.values(FREE_MODELS).flat().map((m) => m.id));
+  for (const model of await runtime.admin.provider.discover(AbortSignal.timeout(15_000))) {
+    if (wanted.has(model.id)) await runtime.repository.put('models', { ...model, _id: model.id } as never);
+  }
+}
+
 /**
  * Server start: fill in missing routes so a fresh or wiped Brainer database still works.
  * Best effort: a failure is logged and never stops the server. Set AI_DEFAULT_ROUTES=off to skip.
@@ -124,6 +133,7 @@ export async function ensureDefaultRoutes(env: NodeJS.ProcessEnv): Promise<void>
     const result = await applyDefaultRoutes(runtime, defaultRoutes(env), { overwrite: false, actor: 'finobix-startup-defaults' });
     if (result.changes.length) logger.info({ event: 'ai_default_routes_set', changes: result.changes, version: result.version });
     if (result.skipped.length) logger.warn({ event: 'ai_default_routes_skipped', skipped: result.skipped });
+    await syncFreeModels(runtime);
   } catch (error) {
     logger.warn({ event: 'ai_default_routes_failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
   } finally {

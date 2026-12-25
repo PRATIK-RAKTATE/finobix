@@ -4,7 +4,7 @@ import { extractText, getDocumentProxy } from 'unpdf';
 import { logger } from '../brainer/observe.js';
 import { isPdfPasswordError, renderPdfPage } from '../email/services/document.service.js';
 import type { BlobStore } from '../shared/blob-store.js';
-import { AI_PAUSED_MESSAGE, AiPausedError } from '../shared/ai-credits.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import { isTransientAi, type ChunkInput, type StatementAi } from './ai.js';
 import {
   checkTotals, chunkPages, disagreements, mergeMeta, normaliseRows, groundForeign, readingProblems, rupees,
@@ -163,7 +163,7 @@ export class StatementExtractor {
     } catch (error) {
       if (error instanceof AiPausedError) {
         // Pages already read are kept; the rest continues when AI is back.
-        await set({ status: 'queued', claimToken: null, claimUntil: null, error: AI_PAUSED_MESSAGE });
+        await set({ status: 'queued', claimToken: null, claimUntil: error.retryAfterMs ? new Date(Date.now() + error.retryAfterMs) : null, error: error.message });
       } else if (error instanceof Wait) {
         const waits = (doc.extraction?.waits ?? 0) + 1;
         await set({ waits, claimToken: null, claimUntil: new Date(Date.now() + Math.min(30, 2 ** Math.min(waits, 5)) * 60_000), error: `Waiting for the AI service: ${error.message}` });
