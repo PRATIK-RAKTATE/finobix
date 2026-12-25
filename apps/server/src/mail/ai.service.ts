@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { BrainerError, type Brainer } from '../brainer/index.js';
 import { firstJsonObject, redactImages, type AiCallRecorder } from '../finance/extraction.service.js';
 import type { AiCallKind } from '../finance/models.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import { MAIL_TYPES, type MailType } from './models.js';
 
@@ -148,6 +149,7 @@ export class BrainerMailAi implements MailAi {
           ? await this.brainer.decisions.low({ requestId, input: input as never })
           : await this.brainer.decisions.medium({ requestId, input: input as never });
     } catch (e) {
+      if (e instanceof AiPausedError && !e.sent) throw e;
       await this.record?.({
         ...base, status: 'error', errorCode: e instanceof BrainerError ? e.code : 'ERROR', errorMessage: e instanceof Error ? e.message.slice(0, 500) : String(e),
         model: null, provider: null, inputTokens: null, outputTokens: null, costUsd: null, latencyMs: Date.now() - started, output: null,

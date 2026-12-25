@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BrainerError, type Brainer } from '../brainer/index.js';
 import { firstJsonObject, redactImages, type AiCallRecorder } from '../finance/extraction.service.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import { CHUNK_JSON_SCHEMA, READ_PROMPT, chunkReadSchema, type ChunkRead } from './reader.js';
 
@@ -80,6 +81,7 @@ export class BrainerStatementAi implements StatementAi {
         ? await this.brainer.vision.medium({ requestId, input: request as never })
         : await this.decide(requestId, request, input.tier);
     } catch (e) {
+      if (e instanceof AiPausedError && !e.sent) throw e;
       await this.record?.({
         ...base, status: 'error', errorCode: e instanceof BrainerError ? e.code : 'ERROR', errorMessage: e instanceof Error ? e.message.slice(0, 500) : String(e),
         model: null, provider: null, inputTokens: null, outputTokens: null, costUsd: null, latencyMs: Date.now() - started, output: null,

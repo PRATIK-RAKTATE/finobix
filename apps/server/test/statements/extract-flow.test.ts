@@ -144,3 +144,23 @@ test('an AI outage waits and resumes without losing finished pages; a broken PDF
   assert.equal(f.status, 'failed');
   assert.ok(f.error);
 });
+
+test('no AI credits: the statement stays queued without a call or a longer wait, and is read when AI is back', { skip }, async () => {
+  const { AiPausedError } = await import('../../src/shared/ai-credits.js');
+  const id = await upload('a9', buildPdf(PAGE));
+  let paused = true;
+  const ai = new FakeAi([{ ...base, rows: good }]);
+  const extractor = new StatementExtractor(c, blobs, ai, async () => [], undefined, async () => paused);
+  for (let i = 0; i < 20; i++) assert.equal(await extractor.runOnce(), false);
+  assert.equal(ai.calls.length, 0);
+  assert.equal((await doc(id)).extraction!.status, 'queued');
+
+  // Credits ran out during the read.
+  paused = false;
+  await new StatementExtractor(c, blobs, new FakeAi([new AiPausedError()]), async () => []).runOnce();
+  const waiting = (await doc(id)).extraction!;
+  assert.deepEqual([waiting.status, waiting.claimUntil, waiting.waits ?? 0], ['queued', null, 0]);
+
+  while (await extractor.runOnce()) { /* until idle */ }
+  assert.equal((await doc(id)).extraction!.status, 'verified');
+});

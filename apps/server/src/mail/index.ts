@@ -122,6 +122,8 @@ export async function createMailModule(options: {
   requireUser: RequestHandler;
   recordAiCall?: AiCallRecorder;
   rate?: AiRate;
+  /** AI has no credits: nothing is claimed for AI work until it is back. */
+  aiPaused?: () => Promise<boolean>;
   /** AI-classified messages per user per day. */
   dailyLimit: number;
   /** Parallel classify loops and extract loops (default 1 each). */
@@ -147,7 +149,7 @@ export async function createMailModule(options: {
     transactions: options.transactions, transactionDocs: options.transactionDocs,
   });
   const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, options.passwords,
-    async (doc) => { await poster.post(doc); });
+    async (doc) => { await poster.post(doc); }, options.aiPaused);
   const search = new MailSearch(c);
 
   const router = express.Router();

@@ -7,6 +7,7 @@ import type { MailMessage, MailSyncState, MailType } from '../mail/models.js';
 import { ApiError } from '../shared/http.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens } from '../shared/merchant.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import { isTransientAi } from './ai.js';
 import { assignBills } from './assign.js';
 import type { BillVerifier, VerifyAnswer } from './bill-verify.js';
@@ -287,6 +288,7 @@ export class BillMatcher {
     private readonly c: StatementCollections & BillCollections,
     private readonly verifier: BillVerifier | null,
     private readonly accounts?: Pick<AccountsService, 'list' | 'linkOf'>,
+    private readonly paused: () => Promise<boolean> = async () => false,
   ) {
     this.mail = db.collection<MailMessage>('mail_messages');
     this.mailboxes = db.collection<EmailAccount>('email_accounts');
@@ -448,6 +450,7 @@ export class BillMatcher {
         await this.verifyRow(doc, row, key, forAi);
         aiKey = nextKey;
       } catch (error) {
+        if (error instanceof AiPausedError) throw error;
         aiError = error instanceof Error ? error.message.slice(0, 200) : 'AI check failed';
         if (!isTransientAi(error)) aiKey = nextKey;
       }
@@ -687,6 +690,8 @@ export class BillMatcher {
           const fresh = skipAi ? row : (await this.c.rows.findOne({ _id: row._id }) as MatchRow | null) ?? row;
           await this.matchRow(doc, fresh, rows, keys[i], { ...options, skipAi, plan });
         } catch (error) {
+          // The rules pass is saved; the caller keeps the statement queued for the AI checks.
+          if (error instanceof AiPausedError) throw error;
           const reason = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
           logger.warn({ event: 'statement_bill_row_failed', statementId: doc._id, row: row.index, reason });
           if (skipAi) failures.push(`Row ${row.index + 1}: ${reason}`);
@@ -717,11 +722,17 @@ export class BillMatcher {
     };
   }
 
+  /** The AI checks cannot run now: matching a statement would only have to be done again. */
+  async aiPaused(): Promise<boolean> {
+    return this.verifier !== null && this.paused();
+  }
+
   /**
    * Claims one statement that needs matching: never matched, asked for (recheck), or last matched
    * over 6 hours ago (new mail may have been read since). Returns false when there is nothing to do.
    */
   async runOnce(onlyUsers?: string[]): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const now = new Date();
     const doc = await this.c.documents.findOneAndUpdate(
       {
@@ -743,6 +754,10 @@ export class BillMatcher {
         $set: { billMatch: { status: 'done', claimUntil: null, ...coverage, error: null, updatedAt: new Date(), finishedAt: new Date() } } as never,
       });
     } catch (error) {
+      if (error instanceof AiPausedError) {
+        await this.c.documents.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'queued', 'billMatch.claimUntil': null } as never });
+        return false;
+      }
       const message = error instanceof Error ? error.message.slice(0, 200) : 'Matching failed';
       logger.warn({ event: 'statement_bill_match_failed', statementId: doc._id, reason: message });
       await this.c.documents.updateOne({ _id: doc._id }, {

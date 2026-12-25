@@ -4,6 +4,7 @@ import { extractText, getDocumentProxy } from 'unpdf';
 import { logger } from '../brainer/observe.js';
 import { isPdfPasswordError, renderPdfPage } from '../email/services/document.service.js';
 import type { BlobStore } from '../shared/blob-store.js';
+import { AI_PAUSED_MESSAGE, AiPausedError } from '../shared/ai-credits.js';
 import { isTransientAi, type ChunkInput, type StatementAi } from './ai.js';
 import {
   checkTotals, chunkPages, disagreements, mergeMeta, normaliseRows, groundForeign, readingProblems, rupees,
@@ -119,6 +120,7 @@ export class StatementExtractor {
     private readonly passwords: (userId: string, doc: StatementDoc) => Promise<string[]>,
     /** Called once a statement has been read, with its final state. */
     private readonly onRead: (doc: StatementDoc) => Promise<void> = async () => undefined,
+    private readonly aiPaused: () => Promise<boolean> = async () => false,
   ) {}
 
   /** Opens a PDF with no password, then each candidate. undefined: still locked. */
@@ -135,6 +137,7 @@ export class StatementExtractor {
 
   /** Claims and reads one statement. false when there is nothing to do. */
   async runOnce(): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const token = randomUUID();
     const now = new Date();
     const doc = await this.c.documents.findOneAndUpdate(
@@ -158,7 +161,10 @@ export class StatementExtractor {
     try {
       await this.read(doc, set);
     } catch (error) {
-      if (error instanceof Wait) {
+      if (error instanceof AiPausedError) {
+        // Pages already read are kept; the rest continues when AI is back.
+        await set({ status: 'queued', claimToken: null, claimUntil: null, error: AI_PAUSED_MESSAGE });
+      } else if (error instanceof Wait) {
         const waits = (doc.extraction?.waits ?? 0) + 1;
         await set({ waits, claimToken: null, claimUntil: new Date(Date.now() + Math.min(30, 2 ** Math.min(waits, 5)) * 60_000), error: `Waiting for the AI service: ${error.message}` });
       } else if (error instanceof Locked) {
@@ -268,6 +274,7 @@ export class StatementExtractor {
       const { rows, problems } = normaliseRows(read, input.pages);
       return { read, rows: groundForeign(rows, pageTexts), problems: [...problems, ...readingProblems(rows, pageTexts)] };
     } catch (error) {
+      if (error instanceof AiPausedError) throw error;
       if (isTransientAi(error)) throw new Wait(error instanceof Error ? error.message.slice(0, 200) : 'unavailable');
       return { read: null, rows: [], problems: [`Reading pages ${input.pages.join(', ')} failed: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}`] };
     }

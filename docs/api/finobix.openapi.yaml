@@ -1912,7 +1912,7 @@ paths:
     post:
       tags: [Statements]
       operationId: recheckStatementRow
-      summary: Match one charge again now (rules, then the AI); 422 for credits
+      summary: Match one charge again now (rules, then the AI); 422 for credits (money in), 503 while AI has no credits
       parameters:
         - name: id
           in: path

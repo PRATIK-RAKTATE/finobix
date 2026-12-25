@@ -15,7 +15,7 @@ import { createMailModule, type MailModule } from './mail/index.js';
 import { createAdvancedScanModule } from './scan/index.js';
 import { ensureCollections } from './mail/models.js';
 import type { TransactionDoc } from './finance/models.js';
-import { AiCredits } from './shared/ai-credits.js';
+import { AiCredits, withCredits } from './shared/ai-credits.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
@@ -77,14 +77,16 @@ export async function createApp(options: {
     accountAccess: config.accountAccess, accountAccessPasswordOnly: config.accountAccessPasswordOnly,
     webAppUrl: config.webAppUrl,
   });
+  // Same key Brainer uses (brainer/runtime.ts).
+  const aiCredits = new AiCredits(options.env.BRAINER_OPENROUTER_API_KEY ?? options.env.OPENROUTER_API_KEY);
+  const brainer = withCredits(options.brainer, aiCredits);
   const rate = new AiRate(database.db.collection('ai_rate'), config.aiGlobalRpm);
   const accounts = await AccountsService.create(database.db, new CryptoService(config.encryptionSecret));
   const finance = await createFinanceModule({
     db: database.db,
     accounts,
-    brainer: options.brainer,
-    // Same key Brainer uses (brainer/runtime.ts).
-    aiCredits: new AiCredits(options.env.BRAINER_OPENROUTER_API_KEY ?? options.env.OPENROUTER_API_KEY),
+    brainer,
+    aiCredits,
     blobs: options.blobs,
     requireUser: auth.requireUser,
     requireAdmin: auth.requireAdmin,
@@ -113,16 +115,18 @@ export async function createApp(options: {
     billMatching: config.billMatching,
     transactions: finance.transactions,
     db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
-    ai: options.statementAi ?? new BrainerStatementAi(options.brainer, finance.recordAiCall, rate),
+    ai: options.statementAi ?? new BrainerStatementAi(brainer, finance.recordAiCall, rate),
     otherPasswords: legacyItr?.pdfPasswords,
-    billVerifier: options.billVerifier !== undefined ? options.billVerifier : new BrainerBillVerifier(options.brainer, finance.recordAiCall, rate),
+    aiPaused: () => aiCredits.paused(),
+    billVerifier: options.billVerifier !== undefined ? options.billVerifier : new BrainerBillVerifier(brainer, finance.recordAiCall, rate),
   });
   // Data written by the full-mailbox store stays exportable and deletable while the feature is off.
   const mailDataExists = config.mail.enabled
     || await database.db.listCollections({ name: 'mail_messages' }, { nameOnly: true }).hasNext();
   const mail = mailDataExists ? await createMailModule({
-    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer: options.brainer,
+    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs, brainer,
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
+    aiPaused: () => aiCredits.paused(),
     aiWorkers: config.mail.aiWorkers,
     fetchOptions: { concurrency: config.mail.fetchConcurrency, backfills: config.mail.fetchBackfills },
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '../brainer/observe.js';
 import type { BlobStore } from '../shared/blob-store.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import { ApiError } from '../shared/http.js';
 import { currencyProblem, foreignAmount, isRetryable, type Extracted, type Extractor } from './extraction.service.js';
 import type { CaptureDoc, FinanceCollections, RawMessageDoc } from './models.js';
@@ -65,6 +66,8 @@ export class CapturesService {
     private readonly extractor: Extractor,
     /** Admin switch for the extra AI categorization pass; off unless turned on. */
     private readonly categorizationEnabled: () => Promise<boolean> = async () => false,
+    /** AI has no credits: captures and messages stay waiting, unclaimed. */
+    private readonly aiPaused: () => Promise<boolean> = async () => false,
   ) {}
 
   private async createIdempotent(doc: CaptureDoc): Promise<{ doc: CaptureDoc; created: boolean }> {
@@ -172,6 +175,7 @@ export class CapturesService {
 
   /** Claims and processes one pending capture. Returns false when there is nothing to do. */
   async processNextCapture(): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const now = new Date();
     const doc = await this.c.captures.findOneAndUpdate(
       { status: { $in: ['pending', 'processing'] }, $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }] },
@@ -227,6 +231,7 @@ export class CapturesService {
 
   /** Claims and processes one SMS / email that the rule parser could not read. */
   async processNextRawMessage(): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const now = new Date();
     const doc = await this.c.rawMessages.findOneAndUpdate(
       { status: 'pending_ai', body: { $exists: true }, $or: [{ claimUntil: null }, { claimUntil: { $lte: now } }] },
@@ -275,6 +280,13 @@ export class CapturesService {
   }
 
   private async fail(collection: 'captures' | 'rawMessages', id: string, attempts: number, error: unknown) {
+    if (error instanceof AiPausedError) {
+      // Not this item's fault: back to waiting as if it was never claimed.
+      const release = { $set: { claimUntil: null, updatedAt: new Date() }, $inc: { attempts: -1 } };
+      if (collection === 'captures') await this.c.captures.updateOne({ _id: id }, { ...release, $set: { ...release.$set, status: 'pending' } });
+      else await this.c.rawMessages.updateOne({ _id: id }, release);
+      return;
+    }
     const retry = isRetryable(error) && attempts < MAX_ATTEMPTS;
     const message = error instanceof Error ? error.message.slice(0, 200) : 'Extraction failed';
     logger.warn({ event: 'finance_extraction_failed', collection, id, attempts, retry, reason: message });
@@ -294,7 +306,7 @@ export class CapturesService {
    * Only runs while an admin has turned it on (AI settings); off by default.
    */
   async categorizeNext(): Promise<boolean> {
-    if (!(await this.categorizationEnabled())) return false;
+    if (!(await this.categorizationEnabled()) || (await this.aiPaused())) return false;
     const doc = await this.c.transactions.findOneAndUpdate(
       { categoryId: 'uncategorized', categorySource: 'rule', categoryRuleId: null, aiCategorizedAt: null, deletedAt: null },
       { $set: { aiCategorizedAt: new Date() } },

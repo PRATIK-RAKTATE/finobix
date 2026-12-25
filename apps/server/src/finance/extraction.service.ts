@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { PaymentChannel, TransactionDirection } from '@finobix/contracts';
 import { BrainerError, type Brainer } from '../brainer/index.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import type { AiCallDoc, AiCallKind, ForeignAmount } from './models.js';
 import { AiSettingsService, DEFAULT_CATEGORIES, DEFAULT_PROMPTS, type AiCategory, type AiSettings } from './ai-settings.service.js';
@@ -182,7 +183,7 @@ export class BrainerExtractor implements Extractor {
           ? await this.brainer.vision.low({ requestId, input: input as never })
           : await this.brainer.decisions.low({ requestId, input: input as never });
     } catch (e) {
-      if (base && this.record) {
+      if (base && this.record && !(e instanceof AiPausedError && !e.sent)) {
         await this.record({
           ...base,
           status: 'error',

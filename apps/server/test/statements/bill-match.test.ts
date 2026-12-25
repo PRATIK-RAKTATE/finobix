@@ -359,3 +359,25 @@ test('charges no stored mail can cover are left out of the coverage (E6)', { ski
   const none = await matcher.matchStatement(await statement('e6-nobody', [row('2026-12-05')]));
   assert.deepEqual([none.debitRows, none.noEmail], [0, 1]);
 });
+
+test('no AI credits: matching waits; running out halfway keeps the statement queued for the AI checks', { skip }, async () => {
+  const { AiPausedError } = await import('../../src/shared/ai-credits.js');
+  const doc = await statement('paused', [{ date: '2026-10-05', narration: 'GOODSTORE', ref: null, direction: 'debit', amountPaise: 100000 }]);
+  await db.collection('mail_messages').insertOne(mail('paused', { date: at('2026-10-05', 1), from: 'shop@goodstore.in', subject: 'Order invoice', type: 'invoice', body: 'Total ₹1,000.00', pdfAmounts: [100000] }) as never);
+  let paused = true;
+  let out = true;
+  const answer = new FakeVerifier((input) => input.candidates.map(() => ({ verdict: 'same_payment', proofKind: 'invoice', amountShown: 1000 })));
+  const matcher = new BillMatcher(db, c, { verify: async (...a) => { if (out) throw new AiPausedError(); return answer.verify(...a); } }, undefined, async () => paused);
+  await c.documents.updateOne({ _id: doc._id }, { $set: { 'extraction.status': 'verified', saved: true } as never });
+  const state = async () => (await c.documents.findOne({ _id: doc._id }) as never as { billMatch?: { status: string; claimUntil: Date | null } }).billMatch;
+  const before = await state();
+  assert.equal(await matcher.runOnce(['paused']), false);
+  assert.deepEqual(await state(), before, 'not claimed');
+  paused = false;
+  assert.equal(await matcher.runOnce(['paused']), false);
+  assert.deepEqual([(await state())!.status, (await state())!.claimUntil], ['queued', null]);
+  out = false;
+  assert.equal(await matcher.runOnce(['paused']), true);
+  assert.equal((await state())!.status, 'done');
+  assert.equal((await billsOf(doc._id))[0].status, 'confirmed');
+});

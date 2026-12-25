@@ -5,6 +5,7 @@ import type { MailCollections, MailMessage } from '../mail/models.js';
 import { MAX_ATTEMPTS } from '../mail/pipeline.service.js';
 import { TEXT_VERSION, type MailStore } from '../mail/store.service.js';
 import { looksLikePayment } from '../mail/text.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { BillMatcher } from '../statements/bill-matcher.js';
 import type { StatementCollections, StatementDoc } from '../statements/extractor.js';
 import { ApiError } from '../shared/http.js';
@@ -40,7 +41,7 @@ export function rereadReason(doc: Pick<MailMessage, 'isFinance' | 'userCorrected
 type Deps = {
   scans: Collection<ScanDoc>;
   mail: { c: MailCollections; store: MailStore };
-  statements: { c: StatementCollections; matcher: Pick<BillMatcher, 'matchStatement' | 'coverage'> };
+  statements: { c: StatementCollections; matcher: Pick<BillMatcher, 'matchStatement' | 'coverage' | 'aiPaused'> };
 };
 
 const freshSteps = (): ScanDoc['steps'] =>
@@ -259,6 +260,7 @@ export class AdvancedScan {
     let message: string | null = null;
     let failed = false;
     if (doc) {
+      if (await this.d.statements.matcher.aiPaused()) return false;
       const now = new Date();
       const until = new Date(now.getTime() + MATCH_LEASE_MS);
       await this.d.scans.updateOne(mine, { $set: { leaseUntil: until } });
@@ -270,6 +272,11 @@ export class AdvancedScan {
         });
         message = `${doc.filename}: ${coverage.withBill} of ${coverage.debitRows} charges with a bill, ${coverage.withCandidates} with possible bills.`;
       } catch (error) {
+        if (error instanceof AiPausedError) {
+          // The statement stays first in the queue and is matched when AI is back.
+          await docs.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'queued', 'billMatch.claimUntil': null } as never });
+          return false;
+        }
         const reason = error instanceof Error ? error.message.slice(0, 200) : 'Matching failed';
         await docs.updateOne({ _id: doc._id }, {
           $set: { 'billMatch.status': 'done', 'billMatch.claimUntil': null, 'billMatch.error': reason, 'billMatch.finishedAt': new Date() } as never,

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BrainerError, type Brainer } from '../brainer/index.js';
 import { firstJsonObject, type AiCallRecorder } from '../finance/extraction.service.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 
 export const VERDICTS = ['same_payment', 'related', 'different'] as const;
@@ -93,6 +94,7 @@ export class BrainerBillVerifier implements BillVerifier {
       await this.rate?.take('finance');
       res = await this.brainer.decisions.medium({ requestId, input: request as never });
     } catch (e) {
+      if (e instanceof AiPausedError && !e.sent) throw e;
       await this.record?.({
         ...base, status: 'error', errorCode: e instanceof BrainerError ? e.code : 'ERROR', errorMessage: e instanceof Error ? e.message.slice(0, 500) : String(e),
         model: null, provider: null, inputTokens: null, outputTokens: null, costUsd: null, latencyMs: Date.now() - started, output: null,

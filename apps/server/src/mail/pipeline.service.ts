@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
 import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document.service.js';
+import { AiPausedError } from '../shared/ai-credits.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
 import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailCollections, type MailExtract, type MailMessage } from './models.js';
 
@@ -101,6 +102,8 @@ export class MailPipeline {
     private readonly passwords: (userId: string) => Promise<string[]> = async () => [],
     /** Runs after an extraction: adds the payment to transactions and ITR bills. */
     private readonly afterExtract?: (doc: MailMessage) => Promise<void>,
+    /** AI has no credits: mail stays waiting, unclaimed. */
+    private readonly aiPaused: () => Promise<boolean> = async () => false,
   ) {}
 
   private claimable(stage: MailMessage['stage']): Filter<MailMessage> {
@@ -140,6 +143,15 @@ export class MailPipeline {
   }
 
   private async fail(docs: MailMessage[], error: unknown) {
+    if (error instanceof AiPausedError) {
+      // Not this mail's fault: back to waiting as if it was never claimed.
+      const tokens = [...new Set(docs.map((d) => d.claimToken))];
+      await this.c.messages.updateMany(
+        { _id: { $in: docs.map((d) => d._id) }, claimToken: { $in: tokens } },
+        { $set: { claimToken: null, claimUntil: null, updatedAt: new Date() }, $inc: { attempts: -1 } },
+      );
+      return;
+    }
     const retry = isRetryableAi(error);
     const message = error instanceof Error ? error.message.slice(0, 300) : 'AI step failed';
     for (const d of docs) {
@@ -180,6 +192,7 @@ export class MailPipeline {
 
   /** Classifies one batch; false when there is nothing to do. */
   async classifyOnce(targetUserId?: string): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const userId = targetUserId ?? await this.nextUser('stored');
     if (!userId || (targetUserId && !(await this.underDailyLimit(userId)))) return false;
     const claimed = await this.claim(userId, 'stored', CLASSIFY_BATCH);
@@ -242,7 +255,7 @@ export class MailPipeline {
         );
       }
     } catch (error) {
-      logger.warn({ event: 'mail_classify_failed', userId, count: docs.length, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      if (!(error instanceof AiPausedError)) logger.warn({ event: 'mail_classify_failed', userId, count: docs.length, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
       await this.fail(docs, error);
     }
     return true;
@@ -250,6 +263,7 @@ export class MailPipeline {
 
   /** Extracts one finance message; false when there is nothing to do. */
   async extractOnce(targetUserId?: string): Promise<boolean> {
+    if (await this.aiPaused()) return false;
     const userId = targetUserId ?? await this.nextUser('classified');
     if (!userId) return false;
     const [doc] = await this.claim(userId, 'classified', 1);
@@ -292,7 +306,7 @@ export class MailPipeline {
       );
       await this.afterExtract?.({ ...doc, ...retype, extract, extractedAt: now, stage: 'extracted', posting: null, claimToken: null });
     } catch (error) {
-      logger.warn({ event: 'mail_extract_failed', userId, id: doc._id, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      if (!(error instanceof AiPausedError)) logger.warn({ event: 'mail_extract_failed', userId, id: doc._id, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
       await this.fail([doc], error);
     }
     return true;
