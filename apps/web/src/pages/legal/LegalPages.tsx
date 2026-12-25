@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
-const UPDATED = '8 December 2026';
+const UPDATED = '25 December 2026';
 /** Set VITE_SUPPORT_EMAIL at build time to show a contact address. */
 const SUPPORT_EMAIL = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim();
 
@@ -61,8 +61,9 @@ export function PrivacyPage() {
           <li><strong>Bank SMS</strong> (Android app, with your permission): bank and card alerts, used to record transactions.</li>
           <li>
             <strong>Gmail</strong> (only after you connect it and allow access): with Google&apos;s read-only Gmail permission
-            (<code>gmail.readonly</code>), Finobix downloads the messages in your mailbox from 1 March 2025 onwards and new messages
+            (<code>gmail.readonly</code>), Finobix downloads the messages in your mailbox from 1 December 2026 onwards and new messages
             as they arrive: sender, recipients, subject, date, labels, the message body and attachments. Spam, trash and drafts are skipped.
+            Older messages downloaded before this start date was set are kept until you delete them.
           </li>
           <li><strong>What you add:</strong> manual entries, receipt photos, pasted text, uploaded bank or card statements and bills, and PDF passwords you save (stored encrypted).</li>
         </ul>

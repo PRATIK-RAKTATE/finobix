@@ -345,7 +345,7 @@ export function MailsPage() {
 
       {fullStats.data ? (
         <>
-          <FullMailbox stats={fullStats.data} />
+          <FullMailbox stats={fullStats.data} mailFrom={accounts[0]?.syncProgress?.from} />
           <details className="finobix-card group p-5">
             <summary className="cursor-pointer list-none text-base font-semibold text-[var(--color-ink-primary)]">
               Bank &amp; receipt sync <span className="text-xs font-normal text-[var(--color-ink-secondary)]">· turns finance mail into transactions · click to open</span>

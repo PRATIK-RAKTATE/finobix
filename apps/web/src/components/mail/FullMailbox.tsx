@@ -647,7 +647,7 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
 }
 
 /** Totals, mailboxes, bill finder and the list of every stored email. */
-export function FullMailbox({ stats }: { stats: MailStats }) {
+export function FullMailbox({ stats, mailFrom }: { stats: MailStats; /** Start date of the Gmail download, from the server. */ mailFrom?: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [openId, setOpenId] = useState<string | null>(null);
@@ -664,7 +664,7 @@ export function FullMailbox({ stats }: { stats: MailStats }) {
   return (
     <div className="space-y-6">
       <section aria-label="Mail totals" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Tile icon={Inbox} label="Downloaded" value={nf.format(t.stored)} hint="Every email since 1 Mar 2025" />
+        <Tile icon={Inbox} label="Downloaded" value={nf.format(t.stored)} hint={mailFrom ? `Reads Gmail from ${formatIstDate(mailFrom)}` : 'Emails saved in Finobix'} />
         <Tile icon={Sparkles} label="Summarized" value={nf.format(t.classified)} hint={`${nf.format(t.waitingForAi)} waiting for AI`} />
         <Tile
           icon={CheckCircle2}

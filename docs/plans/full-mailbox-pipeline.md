@@ -6,7 +6,7 @@ This replaces decision D1 in [`email-itr-integration.md`](email-itr-integration.
 
 ## Owner's decisions (8 Dec 2026)
 
-1. **Scope:** download, store, summarize and process **every** email in each connected mailbox, from the floor date (1 Mar 2025) to now, then live.
+1. **Scope:** download, store, summarize and process **every** email in each connected mailbox, from the floor date (1 Dec 2026 since 25 Dec 2026; originally 1 Mar 2025) to now, then live.
 2. **Keep every full body.** Body ≤ 8 KB goes in MongoDB. Bigger bodies and **every attachment** go to Cloudflare R2 (through r2store).
 3. **The user deletes non-financial mail** when they choose to, from both MongoDB and R2. Nothing is auto-deleted.
 4. **The same Atlas cluster stays.** No separate cluster now.
@@ -28,7 +28,7 @@ Gmail ─► 1 Fetch & store ─► 2 Summarize & classify ─► 3 Extract (fin
 Every email has one `stage` and `status`. Any stage can be re-run from what's stored, without downloading from Gmail again.
 
 ### Stage 1: Fetch and store (no AI)
-- **Backfill:** `messages.list` from 1 Mar 2025 to now, resumable page token, newest first, so recent mail shows up quickly.
+- **Backfill:** `messages.list` from the floor date (`EMAIL_SYNC_FLOOR`, 1 Dec 2026) to now, resumable page token, newest first, so recent mail shows up quickly.
 - **Live:** after backfill, `history.list` from the saved `historyId` every 2 minutes. It picks up new mail and deletions. If Gmail says the `historyId` is too old (404), run a short re-list for the gap.
 - `messages.get?format=full`, then the bytes of every attachment (`attachments.get`).
 - **Where things go:**
