@@ -351,11 +351,11 @@ test('one bill for two charges, and two bills for one charge, only when the amou
 
 test('charges no stored mail can cover are left out of the coverage (E6)', { skip }, async () => {
   const row = (date: string) => ({ date, narration: 'GOODSTORE', ref: null, direction: 'debit' as const, amountPaise: 90000 });
-  const doc = await statement('e6', [row('2026-01-10'), row('2026-10-05')]);
-  await db.collection('mail_messages').insertOne(mail('e6', { date: at('2026-10-05'), from: 'shop@goodstore.in', subject: 's', type: 'receipt', body: 'Rs 900.00' }) as never);
+  const doc = await statement('e6', [row('2026-01-10'), row('2026-12-05')]);
+  await db.collection('mail_messages').insertOne(mail('e6', { date: at('2026-12-05'), from: 'shop@goodstore.in', subject: 's', type: 'receipt', body: 'Rs 900.00' }) as never);
   const matcher = new BillMatcher(db, c, null);
   const cov = await matcher.matchStatement(doc);
   assert.deepEqual([cov.debitRows, cov.noEmail], [1, 1]);
-  const none = await matcher.matchStatement(await statement('e6-nobody', [row('2026-10-05')]));
+  const none = await matcher.matchStatement(await statement('e6-nobody', [row('2026-12-05')]));
   assert.deepEqual([none.debitRows, none.noEmail], [0, 1]);
 });
