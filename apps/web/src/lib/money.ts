@@ -66,3 +66,22 @@ export function parseRupeesToPaise(raw: string): ParseRupeeResult {
   }
   return { ok: true, paise };
 }
+
+type Money = { amountPaise: number; foreignAmount?: { currency: string; amountMinor: number; decimals: number } | null };
+
+export function formatForeign({ currency, amountMinor, decimals }: NonNullable<Money['foreignAmount']>): string {
+  try {
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: decimals }).format(amountMinor / 10 ** decimals);
+  } catch {
+    return `${currency} ${(amountMinor / 10 ** decimals).toFixed(decimals)}`;
+  }
+}
+
+/** Rupees, or the original currency while a foreign payment has no rupee amount. */
+export function formatTxAmount(tx: Money): string {
+  return tx.foreignAmount && tx.amountPaise === 0 ? formatForeign(tx.foreignAmount) : formatPaise(tx.amountPaise);
+}
+
+export function formatSignedTxAmount(tx: Money & { direction: 'debit' | 'credit' }): string {
+  return `${tx.direction === 'debit' ? '-' : '+'}${formatTxAmount(tx)}`;
+}

@@ -1,3 +1,5 @@
+import type { StatementAccountLink } from './finance-account.js';
+
 export type StatementExtractionStatus = 'queued' | 'reading' | 'verified' | 'needs_review' | 'needs_password' | 'failed';
 
 /** Row-by-row reading of an uploaded statement. Money in integer paise. */
@@ -37,6 +39,10 @@ export interface StatementUpload {
   extraction: StatementExtraction;
   /** Bill matching in mail; null until the statement has been matched once. */
   bills: StatementBillCoverage | null;
+  /** Automatic bill matching is on for this user (BILL_MATCHING); the bill column is shown only then. */
+  billMatching: boolean;
+  /** The saved account it belongs to, or what the user has to decide; null until it is read. */
+  account: StatementAccountLink | null;
 }
 
 export interface StatementRow {
@@ -48,6 +54,10 @@ export interface StatementRow {
   ref: string | null;
   direction: 'debit' | 'credit';
   amountPaise: number;
+  /** The original amount of a foreign-currency charge, when the statement prints it. */
+  foreignAmount: { currency: string; amountMinor: number; decimals: number } | null;
+  /** The add-on card of this row, when the statement covers several cards. */
+  cardLast4: string | null;
   balancePaise: number | null;
   /** Why this row could not be confirmed; empty when it passed every check. */
   flags: string[];
@@ -73,6 +83,8 @@ export interface StatementRowBill {
   status: 'candidate' | 'confirmed' | 'rejected';
   decidedBy: 'rules' | 'ai' | 'user';
   source: 'match' | 'search';
+  /** split: one bill covers several charges · combined: several bills cover this charge. */
+  group: 'split' | 'combined' | null;
   ai: {
     verdict: 'same_payment' | 'related' | 'different';
     proofKind: string;
@@ -90,7 +102,9 @@ export interface StatementRowBill {
 
 /** Bill state of a debit row. Credits have none. */
 export interface StatementRowBillSummary {
-  state: 'found' | 'possible' | 'none' | 'not_checked';
+  /** no_email: the stored mail cannot hold this bill (see noEmailReason); it does not count as missing. */
+  state: 'found' | 'possible' | 'none' | 'not_checked' | 'no_email';
+  noEmailReason: 'before_history' | 'no_mailbox' | 'still_downloading' | null;
   /** The confirmed bill, else the best candidate. */
   best: StatementRowBill | null;
   candidates: number;
@@ -104,6 +118,18 @@ export interface StatementBillCoverage {
   debitRows: number;
   withBill: number;
   withCandidates: number;
+  /** Charges left out of debitRows because no stored mail could cover them. */
+  noEmail: number;
   finishedAt: string | null;
   error: string | null;
+}
+
+/** A verified statement compared with the recorded transactions of its account. */
+export interface StatementReconciliation {
+  rows: number;
+  matched: number;
+  /** Row indexes that are not recorded; the user decides whether to add them. */
+  missing: number[];
+  /** Ids of transactions seen in SMS or Gmail that the statement does not have; to be checked, never deleted. */
+  notOnStatement: string[];
 }

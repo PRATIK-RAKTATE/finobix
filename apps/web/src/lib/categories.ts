@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { CATEGORIES } from '@finobix/constants';
 import { api, type ApiCategoryOption } from './api';
-import type { PaymentChannel, TransactionSource } from '@finobix/contracts';
+import type { PaymentChannel } from '@finobix/contracts';
+import type { ApiTransactionSource } from './api';
 
 export interface CategoryMeta {
   id: string;
@@ -82,13 +83,14 @@ export function getCategoryMeta(id: string): CategoryMeta {
   };
 }
 
-export const SOURCE_LABELS: Record<TransactionSource, string> = {
+export const SOURCE_LABELS: Record<ApiTransactionSource, string> = {
   sms: 'SMS',
   email: 'Email',
   csv: 'CSV',
   manual: 'Manual',
   text: 'Text',
   image: 'Receipt',
+  statement: 'Statement',
 };
 
 export const CHANNEL_LABELS: Record<PaymentChannel, string> = {

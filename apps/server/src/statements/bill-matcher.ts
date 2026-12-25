@@ -1,7 +1,14 @@
 import type { Collection, Db, Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
-import type { MailMessage, MailType } from '../mail/models.js';
+import type { ForeignAmount } from '../finance/models.js';
+import type { EmailAccount } from '../email/models.js';
+import { EMAIL_SYNC_FLOOR } from '../email/services/sync.service.js';
+import type { MailMessage, MailSyncState, MailType } from '../mail/models.js';
+import { ApiError } from '../shared/http.js';
+import type { AccountsService } from '../accounts/service.js';
+import { merchantHit, merchantTokens } from '../shared/merchant.js';
 import { isTransientAi } from './ai.js';
+import { assignBills } from './assign.js';
 import type { BillVerifier, VerifyAnswer } from './bill-verify.js';
 import type { StatementCollections, StatementDoc, StoredRow } from './extractor.js';
 
@@ -26,6 +33,8 @@ const LEASE_MS = 10 * 60_000;
 /** A statement whose matching failed is tried again after this, not after RECHECK_AFTER_MS. */
 const RETRY_FAILED_MS = 15 * 60_000;
 const AMOUNT_SLACK_PAISE = 100;
+/** Mail further apart than this with the same number belongs to different billing cycles. */
+const SAME_CYCLE_DAYS = 25;
 
 export type BillStatus = 'candidate' | 'confirmed' | 'rejected';
 export type ProofKind = 'invoice_pdf' | 'receipt_mail' | 'payment_alert' | 'link_only' | 'mail';
@@ -51,6 +60,10 @@ export type RowBill = {
   decidedBy: 'rules' | 'ai' | 'user';
   /** How it was found: automatic matching or the user's own mail search. */
   source: 'match' | 'search';
+  /** Merchant words of the charge; with the user's decisions it says which sender belongs to which merchant. */
+  merchantKey?: string | null;
+  /** split: one bill covers several charges · combined: several bills cover this charge. */
+  group?: 'split' | 'combined' | null;
   ai: (Omit<VerifyAnswer, 'key'> & { checks: string[]; checkedAt: Date }) | null;
   updatedAt: Date;
 };
@@ -59,9 +72,14 @@ export type RowMatchState = {
   checkedAt: Date;
   /** Pass A funnel for this row: mail in the date window → with the amount or reference → kept (score ≥ 30). */
   funnel: { inWindow: number; amountOrRef: number; kept: number };
+  /** Set when no mail for this charge can be there (see noEmailReason). */
+  noEmail?: NoEmailReason | null;
   aiKey: string | null;
   aiError: string | null;
 };
+
+/** Why a charge cannot have a bill in the stored mail; it is then left out of the coverage. */
+export type NoEmailReason = 'before_history' | 'no_mailbox' | 'still_downloading';
 
 export type StatementBillMatch = {
   status: 'queued' | 'running' | 'done';
@@ -69,21 +87,20 @@ export type StatementBillMatch = {
   debitRows: number;
   withBill: number;
   withCandidates: number;
+  /** Charges no stored mail could cover; not part of debitRows. */
+  noEmail?: number;
   error: string | null;
   updatedAt: Date;
   finishedAt: Date | null;
 };
 
 type MatchRow = StoredRow & { billMatch?: RowMatchState };
-type MailLite = Pick<MailMessage, '_id' | 'from' | 'fromEmail' | 'subject' | 'date' | 'mailType' | 'attachments' | 'extract' | 'match' | 'textHead' | 'summary'>;
+type MailLite = Pick<MailMessage, '_id' | 'accountId' | 'from' | 'fromEmail' | 'subject' | 'date' | 'mailType' | 'attachments' | 'extract' | 'match' | 'textHead' | 'summary'>;
 
-const MAIL_PROJECTION = { _id: 1, from: 1, fromEmail: 1, subject: 1, date: 1, mailType: 1, attachments: 1, extract: 1, match: 1, textHead: 1, summary: 1 } as const;
+const MAIL_PROJECTION = { _id: 1, accountId: 1, from: 1, fromEmail: 1, subject: 1, date: 1, mailType: 1, attachments: 1, extract: 1, match: 1, textHead: 1, summary: 1 } as const;
 const NEVER_BILLS: MailType[] = ['otp_security', 'social', 'personal'];
 const PRE_BILL_TYPES: MailType[] = ['bill', 'insurance', 'statement', 'tax_doc'];
 const RECEIPT_TYPES: MailType[] = ['receipt', 'invoice', 'subscription'];
-const GATEWAYS = /\b(?:raz|razorpay|payu|ebz|cybs|ccavenue|billdesk|paytm|phonepe|gpay|pg|www|com|in|india|pvt|ltd|private|limited|emi|upi|pos|ecom|retail|acc|the|and|si|auto)\b/gi;
-const CITIES = /\b(?:mumbai|delhi|new delhi|gurgaon|gurugram|bangalore|bengaluru|pune|nashik|hyderabad|chennai|kolkata|noida|ahmedabad|san francisco|singapore|dublin|london)\b/gi;
-
 export const bandOf = (score: number): Band => (score >= 80 ? 'high' : score >= 50 ? 'medium' : 'low');
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const dayOf = (date: string) => Date.parse(`${date}T00:00:00Z`);
@@ -99,34 +116,6 @@ export function rowKeys(rows: Pick<StoredRow, 'date' | 'amountPaise' | 'directio
   });
 }
 
-/** Merchant words from a statement narration, without gateways, cities, numbers and tax noise. */
-export function merchantTokens(narration: string): string[] {
-  return narration
-    .replace(/\(ref#?[^)]*\)/gi, ' ')
-    .replace(/[*/_.,:#()-]+/g, ' ')
-    .replace(GATEWAYS, ' ').replace(CITIES, ' ')
-    .split(/\s+/)
-    .map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, ''))
-    .filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !['igst', 'cgst', 'sgst', 'rate', 'transaction', 'payment', 'charges', 'charge', 'fee', 'marketing', 'misc', 'store', 'services', 'utilities', 'miscellaneous', 'auto', 'autopay', 'standing', 'instruction'].includes(w))
-    .slice(0, 4);
-}
-
-/** Words of a sender that can name a merchant ("bsnl" in ebill@bsnl.co.in); generic mailbox words are left out. */
-const GENERIC_SENDER = new Set(['noreply', 'reply', 'mail', 'mailer', 'info', 'alert', 'alerts', 'india', 'service', 'services', 'support', 'team', 'billing',
-  'bill', 'ebill', 'order', 'orders', 'notification', 'notifications', 'account', 'accounts', 'update', 'updates', 'customer', 'care', 'online', 'invoice', 'receipts']);
-function senderWords(text: string): string[] {
-  return text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_SENDER.has(w));
-}
-
-/**
- * The merchant word of the row this mail's sender matches. Statements glue words together ("BSNLLANDLI" for BSNL
- * landline), so a sender word inside a row word counts as well as the other way round.
- */
-export function merchantHit(tokens: string[], sender: string): string | undefined {
-  const words = senderWords(sender);
-  return tokens.find((t) => words.some((w) => w.includes(t) || t.includes(w)));
-}
-
 /** Regex for senders whose address may contain one of these merchant words, glued words included (prefixes of 4+). */
 function senderPattern(tokens: string[]): string {
   const parts = new Set<string>();
@@ -134,12 +123,15 @@ function senderPattern(tokens: string[]): string {
   return [...parts].filter(Boolean).join('|');
 }
 
-/** References in a row: its ref plus long digit tokens in the narration. */
+/** Indian mobile number, alone or as a UPI ID ("9876543210@ybl"): names a person or shop, not a payment. */
+const MOBILE = /^[6-9]\d{9}$/;
+
+/** References in a row: its ref plus long digit tokens in the narration; never a phone number. */
 export function rowRefs(row: Pick<StoredRow, 'ref' | 'narration'>): string[] {
   const refs = new Set<string>();
   if (row.ref && /\d{6,}/.test(row.ref)) refs.add(row.ref.toUpperCase().replace(/^0+(?=\d{8})/, ''));
-  for (const m of row.narration.matchAll(/(?<!\d)(\d{8,22})(?!\d)/g)) refs.add(m[1].replace(/^0+(?=\d{8})/, ''));
-  return [...refs];
+  for (const m of row.narration.matchAll(/(?<!\d)(\d{8,22})(?!\d|(?:-\d+)?@)/g)) refs.add(m[1].replace(/^0+(?=\d{8})/, ''));
+  return [...refs].filter((r) => !MOBILE.test(r));
 }
 
 /** Statement charges that belong together (base + GST on the same day) give extra amounts to look for. */
@@ -155,28 +147,75 @@ function windowFor(mail: Pick<MailLite, 'mailType' | 'subject'>): { before: numb
   return preBill ? { before: 35, after: 2, preBill } : { before: 1, after: 10, preBill };
 }
 
-export type Scored = Omit<RowBill, '_id' | 'userId' | 'statementId' | 'rowKey' | 'rowIndex' | 'status' | 'decidedBy' | 'source' | 'ai' | 'updatedAt'> & { refMatch: boolean; daysAfter: number };
+/** What is known besides the charge itself. */
+export type MatchContext = {
+  /** Last 4 digits of the statement's account, its replaced cards and its debit cards. */
+  digits: ReadonlySet<string>;
+  /** Gmail mailboxes the user linked to the account: a hint, never a filter. */
+  mailboxes: ReadonlySet<string>;
+  /** Senders the user confirmed for this merchant before. */
+  learnedSenders: ReadonlySet<string>;
+  /** References that repeat every billing cycle: they name the merchant, not one payment. */
+  customerNumbers: ReadonlySet<string>;
+};
+
+export const merchantKeyOf = (narration: string) => merchantTokens(narration).join(' ') || null;
+
+export type Scored = Omit<RowBill, '_id' | 'userId' | 'statementId' | 'rowKey' | 'rowIndex' | 'merchantKey' | 'group' | 'status' | 'decidedBy' | 'source' | 'ai' | 'updatedAt'> & {
+  refMatch: boolean;
+  daysAfter: number;
+  /** The mail's date fits this charge (see windowFor). */
+  inWindow: boolean;
+  /** The mail states exactly this amount, in rupees or in the charge's own currency. */
+  exactAmount: boolean;
+  /** Reference, exact amount and date all agree: enough to confirm without AI. */
+  provenByRules: boolean;
+};
+
+/** "USD 6.45", "$6.45", "6.45 USD" written in the mail. */
+function printsForeign(text: string, f: ForeignAmount): boolean {
+  const amount = (f.amountMinor / 10 ** f.decimals).toFixed(f.decimals).replace('.', '\\.');
+  const symbol = { USD: 'US\\$|\\$', EUR: '€', GBP: '£' }[f.currency];
+  const unit = symbol ? `(?:${f.currency}|${symbol})` : f.currency;
+  return new RegExp(`${unit}\\s*${amount}(?![\\d.,]*\\d)|(?<![\\d.,])${amount}\\s*${unit}`, 'i').test(text.replace(/(\d),(?=\d{3})/g, '$1'));
+}
+const describeForeign = (f: ForeignAmount) => `${f.currency} ${(f.amountMinor / 10 ** f.decimals).toFixed(f.decimals)}`;
 
 /** Pass B: points for every signal, with the reasons in plain words. */
-export function scoreCandidate(row: StoredRow, variants: number[], refs: string[], cardLast4: string | null, mail: MailLite): Scored {
+export function scoreCandidate(
+  row: StoredRow, variants: number[], refs: string[], mail: MailLite, { digits, mailboxes, learnedSenders, customerNumbers }: MatchContext,
+): Scored {
   const reasons: string[] = [];
   let score = 0;
-  const near = (list: number[] | undefined, slack: number) => (list ?? []).some((a) => variants.some((v) => Math.abs(a - v) <= slack));
-  const exact = (list: number[] | undefined) => (list ?? []).some((a) => variants.includes(a));
+  const near = (list: number[] | undefined, slack: number) => (list ?? []).some((a) => !isForeignTotal(a) && variants.some((v) => Math.abs(a - v) <= slack));
+  // "$500.00" is indexed as the number 500.00: in a bill that is in another currency it is not ₹500.
+  const other = mail.extract?.amountPaise == null ? mail.extract?.foreignAmount : null;
+  const isForeignTotal = (a: number) => !!other && a === other.amountMinor;
+  const exact = (list: number[] | undefined) => (list ?? []).some((a) => variants.includes(a) && !isForeignTotal(a));
 
   const mailRefs = new Set(mail.match?.refs ?? []);
-  const refMatch = refs.some((r) => mailRefs.has(r) || mail.extract?.reference?.toUpperCase() === r || mail.extract?.invoiceNo?.toUpperCase() === r);
+  const shared = refs.filter((r) => mailRefs.has(r) || mail.extract?.reference?.toUpperCase() === r || mail.extract?.invoiceNo?.toUpperCase() === r);
+  const refMatch = shared.some((r) => !customerNumbers.has(r));
+  const customerMatch = !refMatch && shared.length > 0;
   if (refMatch) { score += 60; reasons.push('Same reference number'); }
+  else if (customerMatch) { score += 20; reasons.push('Same customer number'); }
 
   const pdf = (mail.match?.attachmentAmounts ?? []).find((a) => exact(a.amounts)) ?? (mail.match?.attachmentAmounts ?? []).find((a) => near(a.amounts, AMOUNT_SLACK_PAISE));
   const bodyExact = exact(mail.match?.amounts) || (mail.extract?.amountPaise != null && variants.includes(mail.extract.amountPaise));
-  if (pdf && exact(pdf.amounts)) { score += 35; reasons.push('Same amount in the attached PDF'); }
+  const own = row.foreignAmount;
+  const foreignExact = !!own && ((mail.extract?.foreignAmount?.currency === own.currency && mail.extract.foreignAmount.amountMinor === own.amountMinor)
+    || printsForeign(`${mail.subject}\n${mail.textHead}`, own));
+  if (foreignExact) { score += 35; reasons.push(`Same foreign amount (${describeForeign(own!)})`); }
+  else if (pdf && exact(pdf.amounts)) { score += 35; reasons.push('Same amount in the attached PDF'); }
   else if (bodyExact) { score += 30; reasons.push('Same amount in the mail'); }
   else if (pdf || near(mail.match?.amounts, AMOUNT_SLACK_PAISE)) { score += 15; reasons.push('Amount within ₹1'); }
+  // The rupee value of a foreign charge moves with the exchange rate: a hint, never proof.
+  else if (own && near(mail.match?.amounts, row.amountPaise * 0.05)) { score += 5; reasons.push('Rupee amount within 5%'); }
 
   const last4 = new Set(mail.match?.last4 ?? []);
-  if (cardLast4 && last4.size) {
-    if (last4.has(cardLast4)) { score += 20; reasons.push(`Mentions card ··${cardLast4}`); }
+  if (digits.size && last4.size) {
+    const same = [...last4].find((d) => digits.has(d));
+    if (same) { score += 20; reasons.push(`Mentions card ··${same}`); }
     else { score -= 40; reasons.push(`Mentions a different card (··${[...last4][0]})`); }
   }
 
@@ -185,7 +224,14 @@ export function scoreCandidate(row: StoredRow, variants: number[], refs: string[
   const hit = merchantHit(tokens, haystack);
   if (hit) { score += 20; reasons.push(`Merchant "${hit}" matches the sender`); }
 
+  if (learnedSenders.has(mail.fromEmail.toLowerCase())) { score += 15; reasons.push('You confirmed this sender for this merchant before'); }
+  if (mailboxes.has(mail.accountId)) { score += 5; reasons.push('In the Gmail linked to this account'); }
+
   const daysAfter = Math.round((mail.date.getTime() - dayOf(row.date)) / DAY);
+  const window = windowFor(mail);
+  const inWindow = daysAfter >= -window.before && daysAfter <= window.after;
+  const exactAmount = foreignExact || bodyExact || !!(pdf && exact(pdf.amounts));
+  const provenByRules = exactAmount && inWindow && (refMatch || (customerMatch && daysAfter >= -SAME_CYCLE_DAYS));
   const dateScore = Math.max(0, 10 - Math.max(0, Math.abs(daysAfter) - 1));
   score += dateScore;
   reasons.push(daysAfter === 0 ? 'Mail on the same day' : `Mail ${Math.abs(daysAfter)} day${Math.abs(daysAfter) === 1 ? '' : 's'} ${daysAfter > 0 ? 'after' : 'before'} the charge`);
@@ -203,9 +249,21 @@ export function scoreCandidate(row: StoredRow, variants: number[], refs: string[
     mailId: mail._id, attachmentId: proof === 'invoice_pdf' ? stored!.id : null, attachmentName: proof === 'invoice_pdf' ? stored!.filename : null,
     link, proof, score, band: bandOf(score), reasons,
     mail: { from: mail.from, fromEmail: mail.fromEmail, subject: mail.subject, date: mail.date, type: mail.mailType },
-    refMatch, daysAfter,
+    refMatch, daysAfter, inWindow, exactAmount, provenByRules,
   };
 }
+
+/** One charge's part of the whole-statement plan. */
+type RowPlan = {
+  scored: Scored[];
+  funnel: RowMatchState['funnel'];
+  assigned: string | null;
+  /** Bills assigned to other charges. */
+  reserved: ReadonlySet<string>;
+  /** Bills this charge and another could swap: left for the user. */
+  contested: ReadonlySet<string>;
+  noEmail: NoEmailReason | null;
+};
 
 export type BillCollections = { bills: Collection<RowBill> };
 
@@ -214,19 +272,56 @@ export async function billCollections(db: Db): Promise<BillCollections> {
   await Promise.all([
     bills.createIndex({ statementId: 1, rowKey: 1, score: -1 }),
     bills.createIndex({ userId: 1, mailId: 1, status: 1 }),
+    bills.createIndex({ userId: 1, merchantKey: 1, decidedBy: 1 }),
   ]);
   return { bills };
 }
 
 export class BillMatcher {
   private readonly mail: Collection<MailMessage>;
+  private readonly mailboxes: Collection<EmailAccount>;
+  private readonly syncs: Collection<MailSyncState>;
 
   constructor(
     db: Db,
     private readonly c: StatementCollections & BillCollections,
     private readonly verifier: BillVerifier | null,
+    private readonly accounts?: Pick<AccountsService, 'list' | 'linkOf'>,
   ) {
     this.mail = db.collection<MailMessage>('mail_messages');
+    this.mailboxes = db.collection<EmailAccount>('email_accounts');
+    this.syncs = db.collection<MailSyncState>('mail_sync');
+  }
+
+  /** Account, mailbox and learned-sender hints for one charge. */
+  private async context(doc: StatementDoc, row: StoredRow, refs: string[]): Promise<MatchContext> {
+    const merchantKey = merchantKeyOf(row.narration);
+    const [saved, decided, customerNumbers] = await Promise.all([
+      this.accounts?.list(doc.userId) ?? [],
+      merchantKey ? this.c.bills.find({ userId: doc.userId, merchantKey, decidedBy: 'user', status: { $in: ['confirmed', 'rejected'] } }, { projection: { status: 1, 'mail.fromEmail': 1 } }).toArray() : [],
+      this.customerNumbers(doc.userId, refs),
+    ]);
+    const link = this.accounts?.linkOf(saved, doc);
+    const account = link?.state === 'linked' ? saved.find((a) => a._id === link.financeAccountId) : undefined;
+    const own = saved.filter((a) => account && (a._id === account._id || a.parentAccountId === account._id));
+    // An add-on card's section names its own card.
+    const printed = row.cardLast4 ?? doc.extraction?.meta?.accountLast4;
+    const onOwnCard = !row.cardLast4 || own.some((a) => a.last4 === row.cardLast4 || a.olderLast4.includes(row.cardLast4!));
+    const digits = new Set([...(printed ? [printed] : []), ...(onOwnCard ? own.flatMap((a) => [a.last4, ...a.olderLast4]) : [])]);
+    // One rejection undoes one confirmation.
+    const votes = new Map<string, number>();
+    for (const b of decided) votes.set(b.mail.fromEmail.toLowerCase(), (votes.get(b.mail.fromEmail.toLowerCase()) ?? 0) + (b.status === 'confirmed' ? 1 : -1));
+    return {
+      digits, customerNumbers,
+      mailboxes: new Set(account?.mailboxes.filter((m) => m.status === 'confirmed').map((m) => m.mailboxId)),
+      learnedSenders: new Set([...votes].filter(([, n]) => n > 0).map(([sender]) => sender)),
+    };
+  }
+
+  /** Scores one mail the user picked by hand. */
+  async scoreOne(doc: StatementDoc, row: StoredRow, mail: MailLite): Promise<Scored> {
+    const refs = rowRefs(row);
+    return scoreCandidate(row, [row.amountPaise], refs, mail, await this.context(doc, row, refs));
   }
 
   /** Pass A + B for one row: every candidate with its score, nothing saved. */
@@ -239,6 +334,7 @@ export class BillMatcher {
     const dateRange = { $gte: new Date(from), $lt: new Date(to) };
     const amountRange = variants.map((v) => ({ 'match.amounts': { $elemMatch: { $gte: v - AMOUNT_SLACK_PAISE, $lte: v + AMOUNT_SLACK_PAISE } } }));
     const extractRange = variants.map((v) => ({ 'extract.amountPaise': { $gte: v - AMOUNT_SLACK_PAISE, $lte: v + AMOUNT_SLACK_PAISE } }));
+    if (row.foreignAmount) extractRange.push({ 'extract.foreignAmount.currency': row.foreignAmount.currency, 'extract.foreignAmount.amountMinor': row.foreignAmount.amountMinor } as never);
     const tokens = merchantTokens(row.narration);
     const base: Filter<MailMessage> = { userId: doc.userId, mailType: { $nin: NEVER_BILLS } };
 
@@ -265,26 +361,40 @@ export class BillMatcher {
         fromEmail: { $regex: senderPattern(tokens), $options: 'i' },
       }, { projection: MAIL_PROJECTION, limit: 20 }).toArray() as Promise<MailLite[]>);
     }
+    const context = await this.context(doc, row, refs);
+    if (!searching && context.learnedSenders.size) {
+      queries.push(this.mail.find({ ...base, date: dateRange, fromEmail: { $in: [...context.learnedSenders] } }, { projection: MAIL_PROJECTION, limit: 20 }).toArray() as Promise<MailLite[]>);
+    }
     const found = new Map<string, MailLite>();
     for (const list of await Promise.all(queries)) for (const m of list) found.set(m._id, m);
 
     const inWindow = searching ? found.size : await this.mail.countDocuments({ ...base, date: { $gte: new Date(d - DAY), $lt: new Date(d + 11 * DAY) } }, { limit: 100_000 });
     const scored: Scored[] = [];
     for (const m of found.values()) {
-      const s = scoreCandidate(row, variants, refs, doc.extraction?.meta?.accountLast4 ?? null, m);
-      if (!searching && !s.refMatch) {
-        // A receipt cannot arrive before the charge (1 day of posting slack); a bill can come up to 35 days before.
-        const w = windowFor(m);
-        if (s.daysAfter < -w.before || s.daysAfter > w.after) continue;
-      }
+      const s = scoreCandidate(row, variants, refs, m, context);
+      // A receipt cannot arrive before the charge (1 day of posting slack); a bill can come up to 35 days before.
+      if (!searching && !s.refMatch && !s.inWindow) continue;
       scored.push(s);
     }
+    // A customer number fits every bill of that merchant: with two that fit, neither is proven.
+    const byCustomer = scored.filter((s) => s.provenByRules && !s.refMatch);
+    if (byCustomer.length > 1) for (const s of byCustomer) s.provenByRules = false;
     scored.sort((a, b) => b.score - a.score);
     return { scored, funnel: { inWindow, amountOrRef: found.size, kept: scored.filter((s) => s.score >= SHOW_FROM).length } };
   }
 
+  /** The references that the user's mail repeats over more than one billing cycle. */
+  private async customerNumbers(userId: string, refs: string[]): Promise<Set<string>> {
+    const spans = await Promise.all(refs.map(async (ref) => {
+      const at = (order: 1 | -1) => this.mail.findOne({ userId, 'match.refs': ref }, { projection: { date: 1 }, sort: { date: order } });
+      const [first, last] = await Promise.all([at(1), at(-1)]);
+      return first && last && last.date.getTime() - first.date.getTime() > SAME_CYCLE_DAYS * DAY ? [ref] : [];
+    }));
+    return new Set(spans.flat());
+  }
+
   /** Matches one row and saves the result. The user's own decisions are kept as they are. */
-  async matchRow(doc: StatementDoc, row: MatchRow, rows: StoredRow[], key: string, options: { forceAi?: boolean; skipAi?: boolean } = {}) {
+  async matchRow(doc: StatementDoc, row: MatchRow, rows: StoredRow[], key: string, options: { forceAi?: boolean; skipAi?: boolean; plan?: RowPlan } = {}) {
     const now = new Date();
     if (row.direction !== 'debit') return;
     const existing = await this.c.bills.find({ statementId: doc._id, rowKey: key }).toArray();
@@ -292,11 +402,12 @@ export class BillMatcher {
     // A mail confirmed as the bill of another charge is not offered again.
     const takenElsewhere = new Set<string>();
 
-    const { scored, funnel } = await this.candidates(doc, row, rows);
+    const { plan } = options;
+    const { scored, funnel } = plan ?? await this.candidates(doc, row, rows);
     const kept = scored.filter((s) => s.score >= SHOW_FROM || userDecided.has(s.mailId));
     if (kept.length) {
       for (const b of await this.c.bills.find(
-        { userId: doc.userId, status: 'confirmed', mailId: { $in: kept.map((k) => k.mailId) }, $nor: [{ statementId: doc._id, rowKey: key }] },
+        { userId: doc.userId, status: 'confirmed', mailId: { $in: kept.map((k) => k.mailId) }, $nor: [{ statementId: doc._id, rowKey: key }, ...(plan ? [{ statementId: doc._id, decidedBy: 'rules' as const }] : [])] },
         { projection: { mailId: 1 } },
       ).toArray()) takenElsewhere.add(b.mailId);
     }
@@ -306,18 +417,21 @@ export class BillMatcher {
     // Drop old automatic candidates that no longer qualify; user decisions stay.
     await this.c.bills.deleteMany({ statementId: doc._id, rowKey: key, decidedBy: { $ne: 'user' }, mailId: { $nin: [...keepIds] } });
 
+    const hasUserConfirmed = [...userDecided.values()].some((b) => b.status === 'confirmed');
+    // In a whole-statement run a bill proves only the charge it was assigned to.
+    const proven = (s: Scored) => s.provenByRules && !hasUserConfirmed && (!plan || (plan.assigned === s.mailId && !plan.contested.has(s.mailId)));
     const previous = new Map(existing.map((b) => [b.mailId, b]));
     for (const s of fresh) {
       const old = previous.get(s.mailId);
       const user = userDecided.get(s.mailId);
-      const { refMatch, daysAfter, ...fields } = s;
-      void daysAfter;
-      const status: BillStatus = user ? user.status : refMatch && s.score >= 80 ? 'confirmed' : old?.decidedBy === 'ai' ? old.status : 'candidate';
-      const decidedBy = user ? 'user' : refMatch && s.score >= 80 ? 'rules' : old?.decidedBy === 'ai' ? 'ai' : 'rules';
+      const { refMatch: _r, daysAfter: _d, inWindow: _w, exactAmount: _e, provenByRules: _p, ...fields } = s;
+      void _r; void _d; void _w; void _e; void _p;
+      const status: BillStatus = user ? user.status : proven(s) ? 'confirmed' : old?.decidedBy === 'ai' ? old.status : 'candidate';
+      const decidedBy = user ? 'user' : proven(s) ? 'rules' : old?.decidedBy === 'ai' ? 'ai' : 'rules';
       await this.c.bills.updateOne(
         { _id: `${doc._id}:${key}:${s.mailId}` },
         {
-          $set: { ...fields, userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, status, decidedBy, updatedAt: now },
+          $set: { ...fields, userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, merchantKey: merchantKeyOf(row.narration), status, decidedBy, updatedAt: now },
           $setOnInsert: { source: 'match', ai: null },
         },
         { upsert: true },
@@ -326,8 +440,8 @@ export class BillMatcher {
 
     let aiError: string | null = null;
     let aiKey = row.billMatch?.aiKey ?? null;
-    const forAi = fresh.filter((s) => s.score >= SHOW_FROM).slice(0, AI_MAX_CANDIDATES);
-    const hasUserConfirmed = [...userDecided.values()].some((b) => b.status === 'confirmed');
+    // Bills assigned to another charge, or that two charges could swap, are not confirmed by AI: they stay suggestions.
+    const forAi = fresh.filter((s) => s.score >= SHOW_FROM && !plan?.reserved.has(s.mailId) && !plan?.contested.has(s.mailId)).slice(0, AI_MAX_CANDIDATES);
     const nextKey = `${AI_STEP_VERSION}|${forAi.map((s) => `${s.mailId}:${s.score}`).sort().join(',')}`;
     if (!options.skipAi && this.verifier && forAi.length && !hasUserConfirmed && (options.forceAi || nextKey !== aiKey)) {
       try {
@@ -338,7 +452,7 @@ export class BillMatcher {
         if (!isTransientAi(error)) aiKey = nextKey;
       }
     }
-    await this.c.rows.updateOne({ _id: row._id }, { $set: { billMatch: { checkedAt: now, funnel, aiKey, aiError } } as never });
+    await this.c.rows.updateOne({ _id: row._id }, { $set: { billMatch: { checkedAt: now, funnel, aiKey, aiError, noEmail: plan?.noEmail ?? row.billMatch?.noEmail ?? null } } as never });
   }
 
   /**
@@ -348,7 +462,7 @@ export class BillMatcher {
    */
   private async verifyRow(doc: StatementDoc, row: StoredRow, key: string, forAi: Scored[]) {
     const mails = new Map((await this.mail.find({ _id: { $in: forAi.map((s) => s.mailId) }, userId: doc.userId }, { projection: MAIL_PROJECTION }).toArray() as MailLite[]).map((m) => [m._id, m]));
-    const rowInput = { date: row.date, narration: row.narration, ref: row.ref, amountRupees: (row.amountPaise / 100).toFixed(2), cardLast4: doc.extraction?.meta?.accountLast4 ?? null };
+    const rowInput = { date: row.date, narration: row.narration, ref: row.ref, amountRupees: (row.amountPaise / 100).toFixed(2), foreignAmount: row.foreignAmount ? describeForeign(row.foreignAmount) : null, cardLast4: doc.extraction?.meta?.accountLast4 ?? null };
     const ask = async (batch: Scored[], finalRound: boolean) => {
       const answers = await this.verifier!.verify(doc.userId, `${doc._id}:${row.index}`, {
         row: rowInput,
@@ -358,7 +472,7 @@ export class BillMatcher {
           return {
             key: String(i), score: s.score, reasons: s.reasons, from: s.mail.from, subject: s.mail.subject,
             mailDate: iso(s.mail.date), daysAfterRow: s.daysAfter,
-            text: `${m?.summary ?? ''}\n${m?.extract ? JSON.stringify({ amount: m.extract.amountPaise, merchant: m.extract.merchant, invoiceNo: m.extract.invoiceNo, date: m.extract.txnDate }) : ''}\n${m?.textHead ?? ''}`.slice(0, 2500),
+            text: `${m?.summary ?? ''}\n${m?.extract ? JSON.stringify({ amountPaise: m.extract.amountPaise, foreignAmount: m.extract.foreignAmount ? describeForeign(m.extract.foreignAmount) : null, merchant: m.extract.merchant, invoiceNo: m.extract.invoiceNo, date: m.extract.txnDate }) : ''}\n${m?.textHead ?? ''}`.slice(0, 2500),
           };
         }),
       });
@@ -369,13 +483,18 @@ export class BillMatcher {
       const checks: string[] = [];
       const m = mails.get(s.mailId);
       const amounts = new Set([...(m?.match?.amounts ?? []), ...(m?.extract?.amountPaise ? [m.extract.amountPaise] : [])]);
-      if (a.amountShown !== null) {
+      const foreignShown = a.amountShown !== null && s.exactAmount && !!row.foreignAmount
+        && Math.round(a.amountShown * 10 ** row.foreignAmount.decimals) === row.foreignAmount.amountMinor;
+      const billCurrency = m?.extract?.amountPaise == null ? m?.extract?.foreignAmount?.currency : undefined;
+      if (billCurrency && !s.exactAmount && !(s.refMatch && s.inWindow)) {
+        checks.push(`The bill is in ${billCurrency} and does not match an amount printed for this charge`);
+      } else if (a.amountShown !== null && !foreignShown) {
         const shown = Math.round(a.amountShown * 100);
         if (!amounts.has(shown)) checks.push(`The amount the AI read (₹${a.amountShown}) is not printed in the mail`);
-        else if (Math.abs(shown - row.amountPaise) > AMOUNT_SLACK_PAISE && !s.reasons.includes('Same amount in the mail') && !s.reasons.includes('Same amount in the attached PDF')) {
+        else if (Math.abs(shown - row.amountPaise) > AMOUNT_SLACK_PAISE && !s.exactAmount) {
           checks.push(`Mail amount ₹${a.amountShown} differs from the charge`);
         }
-      } else if (!s.refMatch && !s.reasons.some((r) => r.startsWith('Same amount'))) {
+      } else if (!foreignShown && !(s.refMatch && s.inWindow) && !s.exactAmount) {
         checks.push('No amount for this charge was found in the mail');
       }
       if (a.invoiceDate && m) {
@@ -423,20 +542,150 @@ export class BillMatcher {
     }
   }
 
+  /** Scores every charge first, then gives each bill to the charge that makes the whole statement fit best. */
+  private async plan(doc: StatementDoc, rows: MatchRow[], keys: string[], failures: string[]): Promise<Map<string, RowPlan>> {
+    const [decided, unavailable] = await Promise.all([
+      // The user's and the AI's earlier decisions are fixed; the rules decide again.
+      this.c.bills.find({ userId: doc.userId, $or: [{ statementId: doc._id, decidedBy: 'user' }, { status: 'confirmed', $nor: [{ statementId: doc._id, decidedBy: 'rules' }] }] },
+        { projection: { statementId: 1, rowKey: 1, mailId: 1, status: 1 } }).toArray(),
+      this.noEmailReason(doc.userId),
+    ]);
+    const confirmed = decided.filter((b) => b.status === 'confirmed');
+    const taken = new Set(confirmed.map((b) => b.mailId));
+    const settled = new Set(confirmed.filter((b) => b.statementId === doc._id).map((b) => b.rowKey));
+    const rejected = new Set(decided.filter((b) => b.statementId === doc._id && b.status === 'rejected').map((b) => `${b.rowKey} ${b.mailId}`));
+    const found = new Map<string, Awaited<ReturnType<BillMatcher['candidates']>>>();
+    for (const [i, row] of rows.entries()) {
+      if (row.direction !== 'debit') continue;
+      try {
+        found.set(keys[i], await this.candidates(doc, row, rows));
+      } catch (error) {
+        failures.push(`Row ${row.index + 1}: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}`);
+      }
+    }
+    const { assigned, contested } = assignBills([...found].flatMap(([key, { scored }]) => (settled.has(key) ? [] : scored
+      .filter((s) => s.score >= SHOW_FROM && !taken.has(s.mailId) && !rejected.has(`${key} ${s.mailId}`))
+      .map((s) => ({ row: key, mail: s.mailId, score: s.score })))));
+    const plans = new Map<string, RowPlan>();
+    for (const [i, row] of rows.entries()) {
+      const result = found.get(keys[i]);
+      if (!result) continue;
+      plans.set(keys[i], {
+        ...result, assigned: assigned.get(keys[i]) ?? null, contested: contested.get(keys[i]) ?? new Set(),
+        reserved: new Set([...assigned].filter(([key]) => key !== keys[i]).map(([, mail]) => mail)), noEmail: unavailable(row.date),
+      });
+    }
+    return plans;
+  }
+
+  /** Why no stored mail can hold the bill of a charge on a date; null when it could be there. */
+  private async noEmailReason(userId: string): Promise<(date: string) => NoEmailReason | null> {
+    const [boxes, syncs, anyMail] = await Promise.all([
+      this.mailboxes.find({ userId }, { projection: { _id: 1 } }).toArray(),
+      this.syncs.find({ userId }, { projection: { 'listing.done': 1 } }).toArray(),
+      this.mail.findOne({ userId }, { projection: { _id: 1 } }),
+    ]);
+    // Mail of a disconnected mailbox stays stored and still counts.
+    const noMailbox = !boxes.length && !anyMail;
+    const downloading = syncs.some((s) => !s.listing?.done);
+    return (date) => (noMailbox ? 'no_mailbox' : dayOf(date) + 10 * DAY < EMAIL_SYNC_FLOOR ? 'before_history' : downloading ? 'still_downloading' : null);
+  }
+
+  /** What the bill asks for: the total read from it, else every amount printed in it. */
+  private billAmounts(m: MailLite): number[] {
+    return m.extract?.amountPaise ? [m.extract.amountPaise] : [...new Set(m.match?.amounts ?? [])];
+  }
+
+  private async mailsOf(userId: string, ids: string[]): Promise<MailLite[]> {
+    const mails = await this.mail.find({ userId, _id: { $in: ids } }, { projection: MAIL_PROJECTION }).toArray() as MailLite[];
+    if (mails.length !== new Set(ids).size) throw new ApiError('RESOURCE_NOT_FOUND', 'Mail not found.');
+    return mails;
+  }
+
+  private async confirmGroup(doc: StatementDoc, pairs: { row: StoredRow; key: string; mail: MailLite }[], group: 'split' | 'combined') {
+    const now = new Date();
+    const keys = [...new Set(pairs.map((p) => p.key))];
+    await this.c.bills.updateMany({ statementId: doc._id, rowKey: { $in: keys }, status: 'confirmed' }, { $set: { status: 'candidate', decidedBy: 'user', group: null, updatedAt: now } });
+    for (const { row, key, mail } of pairs) {
+      const { refMatch: _r, daysAfter: _d, inWindow: _w, exactAmount: _e, provenByRules: _p, ...fields } = await this.scoreOne(doc, row, mail);
+      void _r; void _d; void _w; void _e; void _p;
+      await this.c.bills.updateOne({ _id: `${doc._id}:${key}:${mail._id}` }, {
+        $set: { ...fields, userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, merchantKey: merchantKeyOf(row.narration), group, status: 'confirmed', decidedBy: 'user', updatedAt: now },
+        $setOnInsert: { source: 'search', ai: null },
+      }, { upsert: true });
+    }
+  }
+
+  /** The user says one bill was paid with several charges; accepted only when they add up to it. */
+  async confirmSplit(doc: StatementDoc, rows: StoredRow[], indexes: number[], mailId: string) {
+    const keys = rowKeys(rows);
+    const chosen = rows.flatMap((row, i) => (indexes.includes(row.index) && row.direction === 'debit' ? [{ row, key: keys[i] }] : []));
+    if (chosen.length < 2 || chosen.length !== new Set(indexes).size) throw new ApiError('VALIDATION_ERROR', 'Choose two or more charges.');
+    const [mail] = await this.mailsOf(doc.userId, [mailId]);
+    const total = chosen.reduce((n, c) => n + c.row.amountPaise, 0);
+    if (!this.billAmounts(mail).includes(total)) throw new ApiError('VALIDATION_ERROR', 'These charges do not add up to the bill.');
+    await this.confirmGroup(doc, chosen.map((c) => ({ ...c, mail })), 'split');
+  }
+
+  /** The user says one charge paid several bills; accepted only when the bills add up to it. */
+  async confirmCombined(doc: StatementDoc, row: StoredRow, key: string, mailIds: string[]) {
+    if (row.direction !== 'debit' || new Set(mailIds).size < 2) throw new ApiError('VALIDATION_ERROR', 'Choose a charge and two or more bills.');
+    const mails = await this.mailsOf(doc.userId, mailIds);
+    let sums = new Set([0]);
+    for (const m of mails) {
+      const next = new Set<number>();
+      for (const sum of sums) for (const a of this.billAmounts(m)) if (sum + a <= row.amountPaise) next.add(sum + a);
+      sums = next;
+    }
+    if (!sums.has(row.amountPaise)) throw new ApiError('VALIDATION_ERROR', 'These bills do not add up to the charge.');
+    await this.confirmGroup(doc, mails.map((mail) => ({ row, key, mail })), 'combined');
+  }
+
+  /** Bills that two or three charges of the same merchant add up to; always for the user to confirm. */
+  async splitSuggestions(doc: StatementDoc, rows: StoredRow[]) {
+    const keys = rowKeys(rows);
+    const done = new Set((await this.c.bills.find({ statementId: doc._id, status: 'confirmed' }, { projection: { rowKey: 1 } }).toArray()).map((b) => b.rowKey));
+    const byMerchant = new Map<string, StoredRow[]>();
+    for (const [i, row] of rows.entries()) {
+      const merchant = merchantKeyOf(row.narration);
+      if (row.direction === 'debit' && merchant && !done.has(keys[i])) byMerchant.set(merchant, [...byMerchant.get(merchant) ?? [], row]);
+    }
+    const out: { mailId: string; subject: string; from: string; rowIndexes: number[]; totalPaise: number }[] = [];
+    for (const [merchant, all] of byMerchant) {
+      const list = all.slice(0, 12);
+      const groups = list.flatMap((a, i) => list.slice(i + 1).flatMap((b, j) => [[a, b], ...list.slice(i + j + 2).map((c) => [a, b, c])]));
+      const totals = new Map(groups.map((g) => [g.reduce((n, r) => n + r.amountPaise, 0), g]));
+      if (!totals.size) continue;
+      const dates = list.map((r) => dayOf(r.date));
+      const mails = await this.mail.find({
+        userId: doc.userId, mailType: { $nin: NEVER_BILLS }, 'match.amounts': { $in: [...totals.keys()] },
+        date: { $gte: new Date(Math.min(...dates) - 35 * DAY), $lt: new Date(Math.max(...dates) + 11 * DAY) },
+      }, { projection: MAIL_PROJECTION, limit: 50 }).toArray() as MailLite[];
+      for (const m of mails) {
+        const total = this.billAmounts(m).find((a) => totals.has(a));
+        if (total === undefined || !merchantHit(merchant.split(' '), `${m.fromEmail} ${m.from} ${m.extract?.merchant ?? ''}`)) continue;
+        out.push({ mailId: m._id, subject: m.subject, from: m.from, rowIndexes: totals.get(total)!.map((r) => r.index), totalPaise: total });
+      }
+    }
+    return out;
+  }
+
   /** Matches every debit row of a statement and stores the coverage on the statement. */
   async matchStatement(doc: StatementDoc, options: { forceAi?: boolean } = {}) {
     const rows = await this.c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray() as MatchRow[];
     const keys = rowKeys(rows);
     const failures: string[] = [];
+    const plans = await this.plan(doc, rows, keys, failures);
     // Phase 1, no AI: every charge gets its candidates and scores saved at once, so nothing waits on the AI queue.
     // Phase 2: the AI checks rows with candidates. One row failing never stops the others.
     for (const skipAi of [true, false]) {
       if (!skipAi && !this.verifier) break;
       for (const [i, row] of rows.entries()) {
-        if (row.direction !== 'debit') continue;
+        const plan = plans.get(keys[i]);
+        if (!plan) continue;
         try {
           const fresh = skipAi ? row : (await this.c.rows.findOne({ _id: row._id }) as MatchRow | null) ?? row;
-          await this.matchRow(doc, fresh, rows, keys[i], { ...options, skipAi });
+          await this.matchRow(doc, fresh, rows, keys[i], { ...options, skipAi, plan });
         } catch (error) {
           const reason = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
           logger.warn({ event: 'statement_bill_row_failed', statementId: doc._id, row: row.index, reason });
@@ -446,19 +695,22 @@ export class BillMatcher {
       }
       if (skipAi) {
         // Coverage after the rules pass, shown while the AI checks run.
-        await this.c.documents.updateOne({ _id: doc._id }, { $set: { ...Object.fromEntries(Object.entries(await this.coverage(doc._id, rows, keys)).map(([k, v]) => [`billMatch.${k}`, v])), 'billMatch.updatedAt': new Date() } as never });
+        await this.c.documents.updateOne({ _id: doc._id }, { $set: { ...Object.fromEntries(Object.entries(await this.coverage(doc._id, await this.c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray(), keys)).map(([k, v]) => [`billMatch.${k}`, v])), 'billMatch.updatedAt': new Date() } as never });
       }
     }
     if (failures.length) throw new Error(`${failures.length} charge${failures.length === 1 ? '' : 's'} could not be matched (${failures[0]})`);
-    return this.coverage(doc._id, rows, keys);
+    return this.coverage(doc._id, await this.c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray(), keys);
   }
 
   async coverage(statementId: string, rows: StoredRow[], keys = rowKeys(rows)) {
-    const debitKeys = new Set(rows.flatMap((r, i) => (r.direction === 'debit' ? [keys[i]] : [])));
+    const debits = (rows as MatchRow[]).flatMap((r, i) => (r.direction === 'debit' ? [{ key: keys[i], noEmail: !!r.billMatch?.noEmail }] : []));
     const bills = await this.c.bills.find({ statementId, status: { $ne: 'rejected' }, score: { $gte: 0 } }, { projection: { rowKey: 1, status: 1, score: 1, decidedBy: 1 } }).toArray();
     const withBill = new Set(bills.filter((b) => b.status === 'confirmed').map((b) => b.rowKey));
     const withCandidates = new Set(bills.filter((b) => b.score >= SHOW_FROM || b.decidedBy === 'user').map((b) => b.rowKey));
+    // A charge no stored mail could cover is not a missing bill (unless the user found one anyway).
+    const debitKeys = new Set(debits.filter((d) => !d.noEmail || withBill.has(d.key)).map((d) => d.key));
     return {
+      noEmail: debits.length - debitKeys.size,
       debitRows: debitKeys.size,
       withBill: [...withBill].filter((k) => debitKeys.has(k)).length,
       withCandidates: [...withCandidates].filter((k) => debitKeys.has(k) && !withBill.has(k)).length,
@@ -469,11 +721,12 @@ export class BillMatcher {
    * Claims one statement that needs matching: never matched, asked for (recheck), or last matched
    * over 6 hours ago (new mail may have been read since). Returns false when there is nothing to do.
    */
-  async runOnce(): Promise<boolean> {
+  async runOnce(onlyUsers?: string[]): Promise<boolean> {
     const now = new Date();
     const doc = await this.c.documents.findOneAndUpdate(
       {
         saved: true,
+        ...(onlyUsers ? { userId: { $in: onlyUsers } } : {}),
         'extraction.status': { $in: ['verified', 'needs_review'] },
         $and: [
           { $or: [{ 'billMatch.claimUntil': null }, { 'billMatch.claimUntil': { $lte: now } }, { billMatch: { $exists: false } }] },

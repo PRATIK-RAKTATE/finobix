@@ -18,7 +18,7 @@ export type VerifyCandidate = {
   text: string;
 };
 export type VerifyInput = {
-  row: { date: string; narration: string; ref: string | null; amountRupees: string; cardLast4: string | null };
+  row: { date: string; narration: string; ref: string | null; amountRupees: string; foreignAmount?: string | null; cardLast4: string | null };
   candidates: VerifyCandidate[];
   /** Final round: every candidate already looked like this payment; mark exactly one (or none) as same_payment. */
   finalRound?: boolean;
@@ -49,8 +49,9 @@ const PROMPT = [
   '- verdict: "same_payment" only if the email is the invoice, receipt, order or alert for THIS charge (same amount, same merchant, date consistent);',
   '  "related" if it is from the same merchant or about the same purchase but not proof of this exact payment (a reminder, another month, a different amount);',
   '  "different" otherwise.',
-  '- proofKind, amountShown (the total in rupees as printed in the email, null if none), invoiceDate (YYYY-MM-DD), invoiceNo, gstin, seller,',
+  '- proofKind, amountShown (the total as printed in the email, in its own currency, null if none), invoiceDate (YYYY-MM-DD), invoiceNo, gstin, seller,',
   '  itrSection (80C, 80D, 80G, 80E, 80GG, 24b, 10(13A) or null) and a one-sentence reason.',
+  'When the charge has a foreignAmount, an invoice for exactly that foreign amount is the same amount.',
   'Statement descriptions abbreviate merchants and add payment gateways (RAZ*, PAYU*, EBZ*, CYBS, WWW): look through them.',
   'Several candidates can be "different"; at most one should normally be "same_payment". Never guess: prefer "related" when unsure.',
 ].join('\n');

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Filter, PlusCircle, RotateCcw, Search } from 'lucide-react';
 import { institutionName } from '@finobix/constants';
-import type { TransactionDirection, TransactionSource } from '@finobix/contracts';
+import type { TransactionDirection } from '@finobix/contracts';
 import { TransactionDrawer } from '../components/TransactionDrawer';
 import {
   AiChip,
@@ -19,7 +19,7 @@ import {
   SourceChip,
   StatusBadge,
 } from '../components/ui';
-import { api, ApiClientError, type ApiAccountOption, type ApiTransaction } from '../lib/api';
+import { api, ApiClientError, type ApiAccountOption, type ApiTransaction, type ApiTransactionSource } from '../lib/api';
 import { useCategoryList, SOURCE_LABELS } from '../lib/categories';
 import {
   formatIstDate,
@@ -30,7 +30,7 @@ import {
   getLastMonthRange,
   nextDayYmd,
 } from '../lib/date';
-import { formatSignedPaise } from '../lib/money';
+import { formatSignedTxAmount } from '../lib/money';
 import { queryKeys } from '../lib/queries';
 
 type PeriodPreset = 'this_month' | 'last_month' | 'last_3_months' | 'all' | 'custom';
@@ -54,7 +54,7 @@ export function TransactionsPage() {
   const [customTo, setCustomTo] = useState(() => getIstParts().ymd);
   const [direction, setDirection] = useState<'' | TransactionDirection>('');
   const [categoryId, setCategoryId] = useState('');
-  const [source, setSource] = useState<'' | TransactionSource>('');
+  const [source, setSource] = useState<'' | ApiTransactionSource>('');
   const [selectedAccountKey, setSelectedAccountKey] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -295,11 +295,11 @@ export function TransactionsPage() {
           <select
             aria-label="Filter by source"
             value={source}
-            onChange={(e) => setSource(e.target.value as '' | TransactionSource)}
+            onChange={(e) => setSource(e.target.value as '' | ApiTransactionSource)}
             className={`${FINOBIX_SELECT_CLASS} h-[38px] text-xs`}
           >
             <option value="">All sources</option>
-            {(Object.keys(SOURCE_LABELS) as TransactionSource[]).map((key) => (
+            {(Object.keys(SOURCE_LABELS) as ApiTransactionSource[]).map((key) => (
               <option key={key} value={key}>
                 {SOURCE_LABELS[key]}
               </option>
@@ -429,7 +429,7 @@ export function TransactionsPage() {
                                       : 'text-[var(--color-positive-text)]'
                                   }`}
                                 >
-                                  {formatSignedPaise(tx.amountPaise, tx.direction)}
+                                  {formatSignedTxAmount(tx)}
                                 </span>
                               </td>
 
@@ -504,7 +504,7 @@ export function TransactionsPage() {
                             : 'text-[var(--color-positive-text)]'
                         }`}
                       >
-                        {formatSignedPaise(tx.amountPaise, tx.direction)}
+                        {formatSignedTxAmount(tx)}
                       </span>
                     </button>
                   ))}

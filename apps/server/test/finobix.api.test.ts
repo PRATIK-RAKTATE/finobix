@@ -135,6 +135,26 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
   let token: string;
   const at = Date.parse('2026-11-20T10:30:00+05:30');
 
+  test('finance accounts: only the last 4 digits, private to the user, and exported without the password', async () => {
+    const [mine, theirs] = [await signIn('accounts-a@example.com'), await signIn('accounts-b@example.com')];
+    const body = { institution: 'HDFC Bank', kind: 'bank', last4: '2222' };
+    assert.equal((await call('POST', '/v1/finance-accounts', { token: mine, body: { ...body, last4: '50100012342222' } })).status, 422);
+    const made = await call('POST', '/v1/finance-accounts', { token: mine, body });
+    assert.equal(made.status, 201);
+    assert.equal(made.json.data.institution, 'HDFC');
+    const path = `/v1/finance-accounts/${made.json.data.id}`;
+    assert.equal((await call('PUT', `${path}/statement-password`, { token: mine, body: { password: 'secret-pdf' } })).json.data.hasStatementPassword, true);
+    assert.deepEqual((await call('GET', '/v1/finance-accounts', { token: theirs })).json.data, []);
+    for (const [method, url, b] of [['PATCH', path, { name: 'x' }], ['DELETE', path, undefined], ['PUT', `${path}/statement-password`, { password: 'x' }]] as const) {
+      assert.equal((await call(method, url, { token: theirs, body: b })).status, 404);
+    }
+    const exported = JSON.stringify((await call('GET', '/v1/me/export', { token: mine })).json);
+    assert.ok(exported.includes(made.json.data.id) && !exported.includes('secret-pdf') && !exported.includes('ciphertext'));
+    assert.equal((await call('GET', '/v1/finance-accounts/gaps', { token: mine })).status, 200);
+    assert.equal((await call('GET', '/v1/finance-accounts/suggestions', { token: mine })).status, 200);
+    assert.equal((await call('DELETE', path, { token: mine })).status, 204);
+  });
+
   test('live responses match the OpenAPI contract', async () => {
     const spec = parseYaml(await readFile(new URL('../../../docs/api/finobix.openapi.yaml', import.meta.url), 'utf8'));
     const validator = new Ajv2020({ strict: false, validateFormats: false });
@@ -663,7 +683,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
     const res = await call('GET', '/v1/me/export', { token });
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'emailAccounts', 'statementUploads', 'statementRows', 'statementRowBills']);
+    assert.deepEqual(Object.keys(res.json.data), ['user', 'categoryRules', 'transactions', 'balances', 'captures', 'aiCalls', 'financeAccounts', 'emailAccounts', 'statementUploads', 'statementRows', 'statementRowBills']);
     assert.equal(res.json.data.user.email, 'asha@example.com');
     assert.ok(res.json.data.transactions.length >= 4);
     assert.ok(res.json.data.balances.length >= 2);

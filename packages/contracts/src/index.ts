@@ -45,6 +45,8 @@ export const Transaction = z.object({
   accountKind: AccountKind,
   /** Last 4 digits of the account or card, when the message includes them. */
   accountLast4: z.string().nullable(),
+  /** The debit card used, when the message names both the card and its bank account. */
+  cardLast4: z.string().nullable().optional(),
   channel: PaymentChannel,
   /** Merchant, payee name or VPA, when the message includes it. */
   counterparty: z.string().nullable(),
@@ -53,6 +55,8 @@ export const Transaction = z.object({
   /** Available balance after this transaction, when the message reports it. */
   balancePaise: z.number().int().nullable(),
   categoryId: z.string(),
+  /** Money back for an earlier purchase, when the message says so. */
+  refund: z.boolean().optional(),
 });
 export type Transaction = z.infer<typeof Transaction>;
 
@@ -70,4 +74,5 @@ export type AccountBalance = z.infer<typeof AccountBalance>;
 
 export * from './itr.js';
 
+export * from './finance-account.js';
 export * from './statement-upload.js';

@@ -1,6 +1,7 @@
 import type { RequestHandler, Router } from 'express';
 import type { Db } from 'mongodb';
 import type { EmailInput } from '@finobix/parsers';
+import type { AccountsService } from '../accounts/service.js';
 import type { Brainer } from '../brainer/index.js';
 import type { AiCredits } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
@@ -50,6 +51,7 @@ export async function createFinanceModule(options: {
   rawMessageRetentionDays?: number;
   aiRate?: AiRate;
   mailboxSourceRefs?: boolean;
+  accounts?: AccountsService;
 }): Promise<FinanceModule> {
   const collections = await financeCollections(options.db);
   const migrated = await hasMailboxSourceRefs(options.db);
@@ -57,7 +59,7 @@ export async function createFinanceModule(options: {
   if (options.mailboxSourceRefs && !migrated) await migrateEmailSourceRefs(options.db, collections);
   const scoped = options.mailboxSourceRefs || migrated;
   const categoryRules = new CategoryRulesService(collections);
-  const transactions = new TransactionsService(collections, categoryRules);
+  const transactions = new TransactionsService(collections, categoryRules, options.accounts);
   const aiLog = new AiLogService(collections);
   const emailLog = new EmailLogService(collections);
   const aiSettings = new AiSettingsService(options.db);

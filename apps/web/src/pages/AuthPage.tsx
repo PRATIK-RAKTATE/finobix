@@ -65,7 +65,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   }, []);
 
   if (!isLoading && isAuthenticated) {
-    const from = (location.state as { from?: string } | null)?.from || '/';
+    const from = (location.state as { from?: string } | null)?.from || (mode === 'register' ? '/setup' : '/');
     return <Navigate to={from} replace />;
   }
 
@@ -101,7 +101,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           : await api.login({ email: email.trim(), password });
 
       applyAuthSession(auth);
-      const from = (location.state as { from?: string } | null)?.from || '/';
+      const from = (location.state as { from?: string } | null)?.from || (mode === 'register' ? '/setup' : '/');
       navigate(from, { replace: true });
     } catch (err) {
       if (err instanceof ApiClientError) {

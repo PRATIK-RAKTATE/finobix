@@ -852,6 +852,398 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
+  /finance-accounts:
+    get:
+      tags:
+        - Finance
+      operationId: listFinanceAccounts
+      summary: The user's saved bank accounts and cards, with suggested Gmail links
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/FinanceAccount" } }
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags:
+        - Finance
+      operationId: createFinanceAccount
+      summary: Save an account; institution, kind and last4 are required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FinanceAccountInput" }
+      responses:
+        "201":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FinanceAccount" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/suggestions:
+    get:
+      tags:
+        - Finance
+      operationId: suggestFinanceAccounts
+      summary: Accounts seen in messages and statements that are not saved yet
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/gaps:
+    get:
+      tags:
+        - Finance
+      operationId: listFinanceAccountGaps
+      summary: What is missing, each with the action that fixes it
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object, required: [type, action] } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/balance-gaps:
+    get:
+      tags:
+        - Finance
+      operationId: listBalanceGaps
+      summary: Balance changes that the recorded payments do not explain
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object, required: [financeAccountId, from, to, differencePaise] } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/{id}:
+    patch:
+      tags:
+        - Finance
+      operationId: updateFinanceAccount
+      summary: Edit an account
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FinanceAccountInput" }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FinanceAccount" }
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags:
+        - Finance
+      operationId: deleteFinanceAccount
+      summary: Remove a saved account; its transactions stay
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204":
+          description: No content
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/{id}/merge:
+    post:
+      tags:
+        - Finance
+      operationId: mergeFinanceAccounts
+      summary: Make another saved account part of this one
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [fromId], properties: { fromId: { type: string } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FinanceAccount" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/{id}/mailboxes/{mailboxId}:
+    put:
+      tags:
+        - Finance
+      operationId: decideFinanceAccountMailbox
+      summary: Confirm or reject a Gmail link; null clears the decision
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: mailboxId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [decision], properties: { decision: { type: [string, "null"], enum: [confirmed, rejected, null] } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FinanceAccount" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /finance-accounts/{id}/statement-password:
+    put:
+      tags:
+        - Finance
+      operationId: setStatementPassword
+      summary: Save the password of this account's PDFs (write only; null removes it)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [password], properties: { password: { type: [string, "null"] } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FinanceAccount" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /transactions/{id}/link:
+    delete:
+      tags:
+        - Finance
+      operationId: unlinkTransaction
+      summary: Remove a wrong transfer or reversal link from both records; it is not linked automatically again
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Transaction" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /transactions/{id}/refund-of:
+    put:
+      tags:
+        - Finance
+      operationId: setRefundOf
+      summary: Link a refund to its purchase; null removes the link
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [transactionId], properties: { transactionId: { type: [string, "null"] } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Transaction" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /statements/{id}/account:
+    put:
+      tags:
+        - Statements
+      operationId: chooseStatementAccount
+      summary: Which saved account the statement belongs to; null goes back to automatic
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [financeAccountId], properties: { financeAccountId: { type: [string, "null"] } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/StatementUpload" }
+        default:
+          $ref: "#/components/responses/Problem"
+  /statements/{id}/reconciliation:
+    get:
+      tags:
+        - Statements
+      operationId: getStatementReconciliation
+      summary: Statement rows against recorded transactions; null until it is verified and has an account
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: [object, "null"], properties: { rows: { type: integer }, matched: { type: integer }, missing: { type: array, items: { type: integer } }, notOnStatement: { type: array, items: { type: string } } } }
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      tags:
+        - Statements
+      operationId: addMissingStatementRows
+      summary: Add the rows that are not recorded yet (all, or rowIndexes)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { rowIndexes: { type: array, items: { type: integer } } } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: [object, "null"], properties: { rows: { type: integer }, matched: { type: integer }, missing: { type: array, items: { type: integer } }, notOnStatement: { type: array, items: { type: string } } } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /statements/{id}/split-suggestions:
+    get:
+      tags:
+        - Statements
+      operationId: suggestSplitBills
+      summary: Bills that several charges of one merchant add up to
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object, required: [mailId, subject, from, rowIndexes, totalPaise] } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /statements/{id}/split-bills:
+    post:
+      tags:
+        - Statements
+      operationId: confirmSplitBill
+      summary: One bill paid with several charges; they must add up
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [mailId, rowIndexes], properties: { mailId: { type: string }, rowIndexes: { type: array, items: { type: integer }, minItems: 2 } } }
+      responses:
+        "201":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
+  /statements/{id}/rows/{index}/combined-bills:
+    post:
+      tags:
+        - Statements
+      operationId: confirmCombinedBills
+      summary: One charge that paid several bills; they must add up
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [mailIds], properties: { mailIds: { type: array, items: { type: string }, minItems: 2 } } }
+      responses:
+        "201":
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementRowBill" } }
+        default:
+          $ref: "#/components/responses/Problem"
   /accounts:
     get:
       tags:
@@ -2892,10 +3284,42 @@ components:
           type:
             - string
             - "null"
+    FinanceAccountInput:
+      type: object
+      properties:
+        institution: { type: [string, "null"] }
+        kind: { type: string, enum: [bank, credit_card, debit_card] }
+        last4: { type: string, pattern: "^[0-9]{4}$", description: Never the full number }
+        name: { type: [string, "null"] }
+        parentAccountId: { type: [string, "null"], description: The bank account of a debit card }
+        olderLast4: { type: array, items: { type: string } }
+        upiIds: { type: array, items: { type: string } }
+    FinanceAccount:
+      allOf:
+        - $ref: "#/components/schemas/FinanceAccountInput"
+        - type: object
+          required: [id, hasStatementPassword, mailboxes]
+          properties:
+            id: { type: string }
+            hasStatementPassword: { type: boolean }
+            mailboxes:
+              type: array
+              items:
+                type: object
+                required: [mailboxId, email, status, reason]
+                properties:
+                  mailboxId: { type: string }
+                  email: { type: string }
+                  status: { type: string, enum: [suggested, confirmed, rejected] }
+                  reason: { type: [string, "null"], description: "e.g. 14 HDFC emails for ··1234 in abc@gmail.com" }
     StatementUpload:
       type: object
       required: [id, filename, sizeBytes, createdAt, extraction]
       properties:
+        billMatching: { type: boolean, description: Automatic bill matching is on for this user (BILL_MATCHING) }
+        account:
+          type: [object, "null"]
+          description: "state linked {financeAccountId, decidedBy} / new {proposed} / choose {options: account ids}; null until the statement is read"
         id:
           type: string
           pattern: '^[0-9a-f]{64}$'
@@ -2955,11 +3379,14 @@ components:
         status: { type: string, enum: [candidate, confirmed, rejected] }
         decidedBy: { type: string, enum: [rules, ai, user] }
         source: { type: string, enum: [match, search] }
+        group: { type: [string, "null"], enum: [split, combined, null], description: "split: one bill, several charges; combined: several bills, one charge" }
         ai: { type: [object, "null"], description: "AI verdict (same_payment / related / different), proof kind, invoice details, and the checks its answer failed" }
     StatementRow:
       type: object
       required: [index, page, date, narration, ref, direction, amountPaise, balancePaise, flags, bill]
       properties:
+        foreignAmount: { type: [object, "null"], description: "currency, amountMinor and decimals of a foreign-currency charge, when printed" }
+        cardLast4: { type: [string, "null"], description: The add-on card of the row, when the statement covers several cards }
         index: { type: integer, minimum: 0 }
         page: { type: integer, minimum: 1 }
         date: { type: string, format: date }
@@ -2971,7 +3398,7 @@ components:
         flags: { type: array, items: { type: string }, description: Checks this row did not pass; empty when confirmed }
         bill:
           type: [object, "null"]
-          description: "Debits only: state found / possible / none / not_checked, the best bill, candidate count, the Pass A funnel and any pending AI error"
+          description: "Debits only: state found / possible / none / not_checked / no_email (with noEmailReason; not counted as missing), the best bill, candidate count, the Pass A funnel and any pending AI error"
 
     StatementUploadResponse:
       type: object
@@ -3157,6 +3584,18 @@ components:
         - createdAt
         - updatedAt
       properties:
+        cardLast4: { type: [string, "null"], description: Debit card used, when the message names the card and its bank account }
+        financeAccountId: { type: [string, "null"], description: The user's saved account (FinanceAccount); null when none or several fit }
+        link:
+          type: [object, "null"]
+          description: The other side of the same money
+          properties:
+            transactionId: { type: string }
+            kind: { type: string, enum: [self_transfer, possible_reversal] }
+        refundOf: { type: [string, "null"], description: Id of the purchase this credit pays back }
+        confirmedBy: { type: [string, "null"], enum: [sources, statement, null], description: "Confirmed automatically; PATCH status needs_review takes it back" }
+        onStatement: { type: boolean, description: Proven by a verified statement }
+        notOnStatement: { type: boolean, description: A verified statement of its account and period does not have it }
         id:
           type: string
         source:
@@ -3168,6 +3607,7 @@ components:
             - manual
             - text
             - image
+            - statement
         direction:
           type: string
           enum:
@@ -3354,7 +3794,9 @@ components:
             - "null"
           maxLength: 500
         status:
-          const: confirmed
+          type: string
+          enum: [confirmed, needs_review]
+          description: needs_review only takes back an automatic confirmation (confirmedBy).
       additionalProperties: false
       minProperties: 1
     TextCapture:
@@ -3516,6 +3958,10 @@ components:
         - byCategory
         - foreign
       properties:
+        refundedPaise: { type: integer, description: Refunds linked to purchases; already taken off spentPaise }
+        transferredPaise: { type: integer, description: "Between the user's own accounts, card bill payments included; not in spentPaise or receivedPaise" }
+        waitingPaise: { type: integer, description: Debits waiting for review; not in spentPaise }
+        waitingCount: { type: integer }
         spentPaise:
           type: integer
           description: Amount in integer paise.

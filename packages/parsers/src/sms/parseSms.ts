@@ -85,11 +85,15 @@ function detectDirection(text: string): TransactionDirection | null {
   return d < c ? 'debit' : 'credit';
 }
 
-function detectAccount(body: string): { kind: AccountKind; last4: string | null } {
+function detectAccount(body: string): { kind: AccountKind; last4: string | null; cardLast4?: string } {
   const card = /(?:credit|debit)?\s*card\s*(?:no\.?)?\s*(?:ending\s*(?:with|in)?)?\s*[x*.\s]*(\d{4})\b/i.exec(body);
-  if (card) return { kind: 'card', last4: card[1]! };
   const acct =
     /(?:a\/c|acct|account|ac)\s*(?:no\.?)?\s*(?:ending\s*(?:with|in)?)?\s*[x*.\s]*(\d{3,6})\b/i.exec(body);
+  // "Debit Card XX1111 linked to A/c XX2222": the money leaves the bank account; the card belongs to it.
+  if (card && acct && /\bdebit\s+card\b|\blinked to\b/i.test(body) && !/\bcredit\s+card\b/i.test(body)) {
+    return { kind: 'bank', last4: acct[1]!.slice(-4), cardLast4: card[1]! };
+  }
+  if (card) return { kind: 'card', last4: card[1]! };
   if (acct) return { kind: 'bank', last4: acct[1]!.slice(-4) };
   const masked = /\b[x*]{2,}(\d{3,6})\b/i.exec(body);
   if (masked) return { kind: /card/i.test(body) ? 'card' : 'bank', last4: masked[1]!.slice(-4) };
@@ -128,9 +132,10 @@ function detectCounterparty(body: string): string | null {
   return null;
 }
 
+/** A reference always has a digit: "UPI txn successful" and "Txn details" name no reference. */
 function detectReference(body: string): string | null {
   const m =
-    /(?:upi\s*ref(?:erence)?|ref(?:erence)?|rrn|txn\s*(?:id|no)?|utr)\.?\s*(?:no\.?|number|id)?\s*[:#-]?\s*([A-Za-z0-9]{6,})/i.exec(
+    /(?:upi\s*ref(?:erence)?|ref(?:erence)?|rrn|txn\s*(?:id|no)?|utr)\.?\s*(?:no\.?|number|id)?\s*[:#-]?\s*((?=[A-Za-z]*\d)[A-Za-z0-9]{6,})/i.exec(
       body,
     );
   return m ? m[1]! : null;
@@ -193,11 +198,13 @@ export function parseTransactionText(input: TextParseInput): ParsedSms | null {
       institution,
       accountKind: account.kind,
       accountLast4: account.last4,
+      ...(account.cardLast4 ? { cardLast4: account.cardLast4 } : {}),
       channel,
       counterparty,
       reference: detectReference(body),
       balancePaise,
       categoryId: categorize({ direction, channel, counterparty, text: body }),
+      ...(direction === 'credit' && /\brefund(?:ed)?\b|\brevers(?:al|ed)\b/i.test(body) ? { refund: true } : {}),
     };
   }
 

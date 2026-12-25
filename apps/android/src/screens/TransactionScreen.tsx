@@ -191,13 +191,19 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
             </View>
           </Pressable>
           {tx.foreignAmount ? <Detail label="Original amount" value={formatForeign(tx.foreignAmount)} /> : null}
-          <Detail label="Source" value={SOURCE_LABELS[tx.source]} />
+          <Detail label="Source" value={SOURCE_LABELS[tx.source] ?? 'Statement'} />
           {account ? <Detail label="Account" value={account} /> : null}
           {tx.channel !== 'other' ? <Detail label="Paid via" value={tx.channel.toUpperCase()} /> : null}
           {tx.reference ? <Detail label="Reference" value={tx.reference} /> : null}
           {tx.balancePaise !== null ? <Detail label="Balance after" value={formatINR(tx.balancePaise)} /> : null}
-          <Detail label="Status" value={tx.status === 'needs_review' ? 'Needs review' : 'Confirmed'} last />
+          {tx.link ? <Detail label="Linked" value={tx.link.kind === 'self_transfer' ? 'Transfer between your accounts' : 'Seems reversed'} /> : null}
+          {tx.refundOf ? <Detail label="Linked" value="Refund of a purchase" /> : null}
+          {tx.notOnStatement ? <Detail label="Please check" value="Not on your bank statement" /> : null}
+          <Detail label="Status" value={tx.status === 'needs_review' ? 'Needs review' : tx.confirmedBy ? 'Confirmed automatically' : 'Confirmed'} last />
         </Card>
+        {tx.confirmedBy ? (
+          <Button label="Undo automatic confirmation" tone="secondary" onPress={() => void run('confirm', { status: 'needs_review' })} disabled={!!saving} />
+        ) : null}
 
         <Text style={styles.section}>EDIT</Text>
         <Card>

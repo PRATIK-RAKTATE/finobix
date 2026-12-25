@@ -14,6 +14,7 @@ import {
   Trash2,
   Unplug,
 } from 'lucide-react';
+import { AccountsSection } from '../components/accounts/AccountsSection';
 import { useToast } from '../components/Toast';
 import {
   CategoryBadge,
@@ -297,8 +298,10 @@ export function SettingsPage() {
         subtitle="Manage your Gmail sync, account security, appearance, and privacy"
       />
 
+      <AccountsSection />
+
       {/* Gmail Section */}
-      <section className="finobix-card p-6">
+      <section id="gmail" className="finobix-card p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--color-ink-primary)]">

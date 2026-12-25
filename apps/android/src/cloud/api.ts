@@ -182,6 +182,12 @@ export interface ApiTransaction {
   status: 'confirmed' | 'needs_review';
   note: string | null;
   captureId: string | null;
+  /** Absent on older servers, like the fields below. */
+  link?: { transactionId: string; kind: 'self_transfer' | 'possible_reversal' } | null;
+  refundOf?: string | null;
+  /** Confirmed without the user; can be taken back. */
+  confirmedBy?: 'sources' | 'statement' | null;
+  notOnStatement?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -227,7 +233,8 @@ export interface TransactionPatch {
   direction?: TransactionDirection;
   amountPaise?: number;
   occurredAt?: string;
-  status?: 'confirmed';
+  /** needs_review only takes back an automatic confirmation. */
+  status?: 'confirmed' | 'needs_review';
 }
 
 export interface ApiBalance {

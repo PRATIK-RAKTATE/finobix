@@ -2,13 +2,29 @@ import type { AccountBalance, Transaction } from '@finobix/contracts';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
-type DedupeFields = Pick<Transaction, 'amountPaise' | 'direction' | 'accountLast4' | 'reference' | 'occurredAt'>;
+type DedupeFields = Pick<Transaction, 'amountPaise' | 'direction' | 'accountLast4' | 'cardLast4' | 'reference' | 'occurredAt'>;
+
+/** One of them names no account, or both name the same account or card. */
+const accountsAgree = (a: DedupeFields, b: DedupeFields) => a.accountLast4 === null || b.accountLast4 === null
+  || [a.accountLast4, a.cardLast4].some((d) => !!d && (d === b.accountLast4 || d === b.cardLast4));
+
+/** 12-digit UPI reference / RRN: every bank message about one payment carries the same one. */
+const isUpiReference = (reference: string) => /^\d{12}$/.test(reference);
+
+/**
+ * True when two references prove two different payments: both are UPI/RRN numbers and they differ. Other kinds
+ * are not compared, because an SMS (UTR) and a receipt (order number) of one payment carry different references.
+ */
+export function referencesConflict(a: string | null, b: string | null): boolean {
+  return !!a && !!b && a !== b && isUpiReference(a) && isUpiReference(b);
+}
 
 /**
  * Removes the same transaction reported twice (e.g. bank SMS plus a UPI app
  * SMS, or later the same spend from SMS and email). Two records are treated
- * as duplicates when they share a reference number, or when amount,
- * direction and account match within a 10 minute window.
+ * as duplicates when they share a reference number and direction (both sides of a
+ * self-transfer share one reference), or when amount, direction and account match
+ * within a 10 minute window and their references do not conflict.
  * Input order does not matter; output is newest first.
  */
 export function dedupeTransactions<T extends DedupeFields>(transactions: readonly T[]): T[] {
@@ -17,17 +33,19 @@ export function dedupeTransactions<T extends DedupeFields>(transactions: readonl
   const seenRefs = new Set<string>();
 
   for (const tx of sorted) {
-    if (tx.reference && seenRefs.has(tx.reference)) continue;
+    const refKey = tx.reference && `${tx.direction}:${tx.reference}`;
+    if (refKey && seenRefs.has(refKey)) continue;
     const time = Date.parse(tx.occurredAt);
     const near = kept.some(
       (k) =>
         k.amountPaise === tx.amountPaise &&
         k.direction === tx.direction &&
-        (k.accountLast4 === null || tx.accountLast4 === null || k.accountLast4 === tx.accountLast4) &&
+        !referencesConflict(k.reference, tx.reference) &&
+        accountsAgree(k, tx) &&
         Math.abs(Date.parse(k.occurredAt) - time) <= DUPLICATE_WINDOW_MS,
     );
     if (near) continue;
-    if (tx.reference) seenRefs.add(tx.reference);
+    if (refKey) seenRefs.add(refKey);
     kept.push(tx);
   }
   return kept;

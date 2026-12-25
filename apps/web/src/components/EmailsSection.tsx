@@ -13,7 +13,7 @@ import {
   type EmailStatus,
 } from '../lib/api';
 import { formatIstDateTime, formatRelativeTime } from '../lib/date';
-import { formatSignedPaise } from '../lib/money';
+import { formatSignedTxAmount } from '../lib/money';
 import { queryKeys } from '../lib/queries';
 import {
   CategoryBadge,
@@ -174,7 +174,7 @@ function EmailResultCell({ email }: { email: ApiEmail }) {
               : 'text-[var(--color-positive-text)]'
           }`}
         >
-          {formatSignedPaise(email.transaction.amountPaise, email.transaction.direction)}
+          {formatSignedTxAmount(email.transaction)}
         </span>
         {email.transaction.counterparty ? (
           <span className="ml-1.5 text-xs text-[var(--color-ink-secondary)]">
@@ -320,7 +320,7 @@ function EmailDrawer({
                               : 'text-[var(--color-positive-text)]'
                           }`}
                         >
-                          {formatSignedPaise(d.transaction.amountPaise, d.transaction.direction)}
+                          {formatSignedTxAmount(d.transaction)}
                         </span>
                         {d.transaction.counterparty ? (
                           <span className="text-[var(--color-ink-secondary)]">

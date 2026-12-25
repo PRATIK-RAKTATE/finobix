@@ -25,7 +25,8 @@ import { MailStore } from '../src/mail/store.service.js';
 import { createBlobStore, type BlobStore } from '../src/shared/blob-store.js';
 import { financeCollections, type TransactionDoc } from '../src/finance/models.js';
 import { TransactionsService, type NewTransaction } from '../src/finance/transactions.service.js';
-import { MailPoster, transactionSkipReason } from '../src/mail/post.service.js';
+import { MailMatchIndexer } from '../src/mail/match-index.js';
+import { MailPoster, toNewTransaction, transactionSkipReason } from '../src/mail/post.service.js';
 import { buildPdf } from './itr/pdf.js';
 import { loadConfig } from '../src/shared/config.js';
 import { connectDatabase, type Database } from '../src/shared/db.js';
@@ -511,6 +512,19 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     const noPasswords = new MailPipeline(c, store, ai, categories, 1000);
     assert.deepEqual((await noPasswords.sourceText(locked)).locked, ['policy.pdf']);
 
+    // The matching index opens it with the same password; without one the mail is marked and retried when a password is saved (B8).
+    const shut = await new MailMatchIndexer(c, store).keys(locked);
+    assert.equal(shut.locked, true);
+    assert.ok(!shut.attachmentAmounts.length);
+    const index = new MailMatchIndexer(c, store, async () => ['secret1']);
+    await c.messages.updateOne({ _id: locked._id }, { $set: { match: shut } });
+    assert.equal(await index.retryLocked('someone-else'), 0);
+    assert.equal(await index.retryLocked('u5'), 1);
+    assert.equal((await get('locked')).match?.v, 0, 'queued for indexing');
+    const open = await index.keys(await get('locked'));
+    assert.equal(open.locked, false);
+    assert.deepEqual(open.attachmentAmounts.map((a) => a.amounts), [[310000]]);
+
     const scan = await get('scan');
     assert.equal(ai.imageCalls.length, 1, 'the scan went to the vision model');
     assert.equal(ai.imageCalls[0].length, 1, 'the logo did not');
@@ -736,4 +750,13 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     assert.equal(deleted.status, 204, JSON.stringify(deleted.json));
     assert.equal(await mail.collections.messages.countDocuments({ userId: me.userId }), 0);
   });
+});
+
+test('an AI-read bank alert keeps its bank from the sender; a receipt names no bank (B7)', () => {
+  const doc = (mailType: string, fromEmail: string) => ({
+    accountId: 'a', gmailId: 'g', mailType, fromEmail, subject: 'x', date: new Date('2026-12-01T10:00:00Z'), categoryId: null,
+    extract: { title: 't', direction: 'debit', amountPaise: 10000, foreignAmount: null, txnDate: '2026-12-01', merchant: null, reference: null, accountLast4: '1234', upiVpa: null },
+  }) as unknown as Parameters<typeof toNewTransaction>[0];
+  assert.equal(toNewTransaction(doc('bank_alert', 'alerts@hdfcbank.net')).institution, 'HDFC');
+  assert.equal(toNewTransaction(doc('receipt', 'orders@shop.in')).institution, null);
 });

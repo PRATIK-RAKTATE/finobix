@@ -1,0 +1,726 @@
+{
+ "note": "Made-up starter set, not real user data. Real anonymized charges replace or extend it once the owner approves a source (A1).",
+ "cardLast4": "1111",
+ "charges": [
+  {
+   "kind": "utility",
+   "date": "2026-07-12",
+   "narration": "AUTO/BSNLLANDLI/631710376799 UTILITIES",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 58900,
+   "bill": "bsnl1"
+  },
+  {
+   "kind": "utility",
+   "date": "2026-08-12",
+   "narration": "AUTO/BSNLLANDLI/631710376799 UTILITIES",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 58900,
+   "bill": "bsnl2"
+  },
+  {
+   "kind": "utility",
+   "date": "2026-09-12",
+   "narration": "AUTO/BSNLLANDLI/631710376799 UTILITIES",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 64350,
+   "bill": "bsnl3"
+  },
+  {
+   "kind": "utility",
+   "date": "2026-10-12",
+   "narration": "AUTO/BSNLLANDLI/631710376799 UTILITIES",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 58900,
+   "bill": "bsnl4"
+  },
+  {
+   "kind": "utility_missing_bill",
+   "date": "2026-11-20",
+   "narration": "AUTO/BSNLLANDLI/631710376799 UTILITIES",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 71000,
+   "bill": null
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-10",
+   "narration": "UPI-GREENGROCER-greengrocer@ybl-628709910000",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 23450,
+   "bill": "upi0"
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-11",
+   "narration": "UPI-BOOKBARN-bookbarn@ybl-628709910137",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 89900,
+   "bill": "upi1"
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-12",
+   "narration": "UPI-PETPALACE-petpalace@ybl-628709910274",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 45600,
+   "bill": "upi2"
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-13",
+   "narration": "UPI-TEAHOUSE-teahouse@ybl-628709910411",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 12000,
+   "bill": "upi3"
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-14",
+   "narration": "UPI-CYCLEHUB-cyclehub@ybl-628709910548",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 310000,
+   "bill": "upi4"
+  },
+  {
+   "kind": "upi_reference",
+   "date": "2026-10-15",
+   "narration": "UPI-PLANTSHOP-plantshop@ybl-628709910685",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 67500,
+   "bill": "upi5"
+  },
+  {
+   "kind": "upi_mobile_number",
+   "date": "2026-10-03",
+   "narration": "UPI-RAMESH-9876543210@ybl-PAYMENT",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 20000,
+   "bill": null
+  },
+  {
+   "kind": "upi_mobile_number",
+   "date": "2026-10-04",
+   "narration": "UPI-RAMESH-9876543211@ybl-PAYMENT",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 20100,
+   "bill": null
+  },
+  {
+   "kind": "upi_mobile_number",
+   "date": "2026-10-05",
+   "narration": "UPI-RAMESH-9876543212@ybl-PAYMENT",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 20200,
+   "bill": null
+  },
+  {
+   "kind": "upi_mobile_number",
+   "date": "2026-10-06",
+   "narration": "UPI-RAMESH-9876543213@ybl-PAYMENT",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 20300,
+   "bill": null
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-08",
+   "narration": "RAZ*SAMPLESHOP MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 271300,
+   "bill": "card0"
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-09",
+   "narration": "RAZ*GOODSTORE MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 100000,
+   "bill": "card1"
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-10",
+   "narration": "RAZ*HASHLABS MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 354000,
+   "bill": "card2"
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-11",
+   "narration": "RAZ*HOMENEEDS MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 149900,
+   "bill": "card3"
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-12",
+   "narration": "RAZ*FASHIONHUT MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 249900,
+   "bill": "card4"
+  },
+  {
+   "kind": "card",
+   "date": "2026-09-13",
+   "narration": "RAZ*GADGETZONE MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 1899900,
+   "bill": "card5"
+  },
+  {
+   "kind": "subscription",
+   "date": "2026-07-05",
+   "narration": "STREAMBOX MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 19900,
+   "bill": "sub7"
+  },
+  {
+   "kind": "subscription",
+   "date": "2026-08-05",
+   "narration": "STREAMBOX MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 19900,
+   "bill": "sub8"
+  },
+  {
+   "kind": "subscription",
+   "date": "2026-09-05",
+   "narration": "STREAMBOX MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 19900,
+   "bill": "sub9"
+  },
+  {
+   "kind": "subscription",
+   "date": "2026-10-05",
+   "narration": "STREAMBOX MUMBAI",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 19900,
+   "bill": "sub10"
+  },
+  {
+   "kind": "repeated_equal",
+   "date": "2026-10-20",
+   "narration": "PARKEASY PUNE",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 15000,
+   "bill": "twice0"
+  },
+  {
+   "kind": "repeated_equal",
+   "date": "2026-10-27",
+   "narration": "PARKEASY PUNE",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 15000,
+   "bill": "twice1"
+  },
+  {
+   "kind": "foreign",
+   "date": "2026-08-14",
+   "narration": "CLOUDHOST SAN FRANCISCO",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 55712,
+   "bill": "fx0",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 645,
+    "decimals": 2
+   }
+  },
+  {
+   "kind": "foreign",
+   "date": "2026-08-15",
+   "narration": "DESIGNKIT SAN FRANCISCO",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 200148,
+   "bill": "fx1",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 2000,
+    "decimals": 2
+   }
+  },
+  {
+   "kind": "foreign",
+   "date": "2026-08-16",
+   "narration": "CODETOOLS SAN FRANCISCO",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 87650,
+   "bill": "fx2",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 1000,
+    "decimals": 2
+   }
+  },
+  {
+   "kind": "foreign",
+   "date": "2026-08-17",
+   "narration": "FONTLIBRARY SAN FRANCISCO",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 425075,
+   "bill": "fx3",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 4900,
+    "decimals": 2
+   }
+  },
+  {
+   "kind": "foreign_same_digits",
+   "date": "2026-08-22",
+   "narration": "CORNER CAFE 628700112233",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 50000,
+   "bill": null
+  },
+  {
+   "kind": "no_bill",
+   "date": "2026-10-11",
+   "narration": "ATM WDL MG ROAD",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 500000,
+   "bill": null
+  },
+  {
+   "kind": "no_bill",
+   "date": "2026-10-13",
+   "narration": "LOCAL KIRANA STORE",
+   "ref": null,
+   "direction": "debit",
+   "amountPaise": 34000,
+   "bill": null
+  },
+  {
+   "kind": "no_bill",
+   "date": "2026-10-17",
+   "narration": "UPI-SURESH-suresh@okaxis-628799990001",
+   "ref": "628799990001",
+   "direction": "debit",
+   "amountPaise": 250000,
+   "bill": null
+  },
+  {
+   "kind": "refund",
+   "date": "2026-10-15",
+   "narration": "REFUND GOODSTORE",
+   "ref": null,
+   "direction": "credit",
+   "amountPaise": 30000,
+   "bill": null
+  }
+ ],
+ "mails": [
+  {
+   "key": "bsnl0",
+   "date": "2026-06-04",
+   "from": "ebill@bsnl.co.in",
+   "subject": "Your BSNL bill 2026-06",
+   "type": "bill",
+   "text": "Account 631710376799. Bill amount Rs 612.00"
+  },
+  {
+   "key": "bsnl1",
+   "date": "2026-07-04",
+   "from": "ebill@bsnl.co.in",
+   "subject": "Your BSNL bill 2026-07",
+   "type": "bill",
+   "text": "Account 631710376799. Bill amount Rs 589.00"
+  },
+  {
+   "key": "bsnl2",
+   "date": "2026-08-04",
+   "from": "ebill@bsnl.co.in",
+   "subject": "Your BSNL bill 2026-08",
+   "type": "bill",
+   "text": "Account 631710376799. Bill amount Rs 589.00"
+  },
+  {
+   "key": "bsnl3",
+   "date": "2026-09-04",
+   "from": "ebill@bsnl.co.in",
+   "subject": "Your BSNL bill 2026-09",
+   "type": "bill",
+   "text": "Account 631710376799. Bill amount Rs 643.50"
+  },
+  {
+   "key": "bsnl4",
+   "date": "2026-10-04",
+   "from": "ebill@bsnl.co.in",
+   "subject": "Your BSNL bill 2026-10",
+   "type": "bill",
+   "text": "Account 631710376799. Bill amount Rs 589.00"
+  },
+  {
+   "key": "upi0",
+   "date": "2026-10-10",
+   "from": "orders@greengrocer.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 234.50. UPI Ref 628709910000",
+   "pdfText": "Total 234.50"
+  },
+  {
+   "key": "upi1",
+   "date": "2026-10-11",
+   "from": "orders@bookbarn.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 899.00. UPI Ref 628709910137",
+   "pdfText": "Total 899.00"
+  },
+  {
+   "key": "upi2",
+   "date": "2026-10-12",
+   "from": "orders@petpalace.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 456.00. UPI Ref 628709910274",
+   "pdfText": "Total 456.00"
+  },
+  {
+   "key": "upi3",
+   "date": "2026-10-13",
+   "from": "orders@teahouse.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 120.00. UPI Ref 628709910411",
+   "pdfText": "Total 120.00"
+  },
+  {
+   "key": "upi4",
+   "date": "2026-10-14",
+   "from": "orders@cyclehub.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 3100.00. UPI Ref 628709910548",
+   "pdfText": "Total 3100.00"
+  },
+  {
+   "key": "upi5",
+   "date": "2026-10-15",
+   "from": "orders@plantshop.in",
+   "subject": "Payment receipt",
+   "type": "receipt",
+   "text": "Paid Rs 675.00. UPI Ref 628709910685",
+   "pdfText": "Total 675.00"
+  },
+  {
+   "key": "mob0",
+   "date": "2026-10-02",
+   "from": "hello@localservice0.in",
+   "subject": "Invoice",
+   "type": "invoice",
+   "text": "Call us on 9876543210. Total Rs 500.00"
+  },
+  {
+   "key": "mob1",
+   "date": "2026-10-03",
+   "from": "hello@localservice1.in",
+   "subject": "Invoice",
+   "type": "invoice",
+   "text": "Call us on 9876543211. Total Rs 510.00"
+  },
+  {
+   "key": "mob2",
+   "date": "2026-10-04",
+   "from": "hello@localservice2.in",
+   "subject": "Invoice",
+   "type": "invoice",
+   "text": "Call us on 9876543212. Total Rs 520.00"
+  },
+  {
+   "key": "mob3",
+   "date": "2026-10-05",
+   "from": "hello@localservice3.in",
+   "subject": "Invoice",
+   "type": "invoice",
+   "text": "Call us on 9876543213. Total Rs 530.00"
+  },
+  {
+   "key": "card0",
+   "date": "2026-09-08",
+   "from": "orders@sampleshop.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 2713.00",
+   "pdfText": "Grand total 2713.00"
+  },
+  {
+   "key": "card1",
+   "date": "2026-09-09",
+   "from": "orders@goodstore.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 1000.00",
+   "pdfText": "Grand total 1000.00"
+  },
+  {
+   "key": "card2",
+   "date": "2026-09-10",
+   "from": "orders@hashlabs.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 3540.00",
+   "pdfText": "Grand total 3540.00"
+  },
+  {
+   "key": "card3",
+   "date": "2026-09-11",
+   "from": "orders@homeneeds.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 1499.00",
+   "pdfText": "Grand total 1499.00"
+  },
+  {
+   "key": "card4",
+   "date": "2026-09-12",
+   "from": "orders@fashionhut.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 2499.00",
+   "pdfText": "Grand total 2499.00"
+  },
+  {
+   "key": "card5",
+   "date": "2026-09-13",
+   "from": "orders@gadgetzone.in",
+   "subject": "Tax invoice",
+   "type": "invoice",
+   "text": "Thanks for your order. Card ending 1111. Registered mobile XXXXXX4321. Total Rs 18999.00",
+   "pdfText": "Grand total 18999.00"
+  },
+  {
+   "key": "sub7",
+   "date": "2026-07-05",
+   "from": "billing@streambox.com",
+   "subject": "Your receipt",
+   "type": "subscription",
+   "text": "Streambox monthly plan. Rs 199.00. Receipt no SB20260777"
+  },
+  {
+   "key": "sub8",
+   "date": "2026-08-05",
+   "from": "billing@streambox.com",
+   "subject": "Your receipt",
+   "type": "subscription",
+   "text": "Streambox monthly plan. Rs 199.00. Receipt no SB20260877"
+  },
+  {
+   "key": "sub9",
+   "date": "2026-09-05",
+   "from": "billing@streambox.com",
+   "subject": "Your receipt",
+   "type": "subscription",
+   "text": "Streambox monthly plan. Rs 199.00. Receipt no SB20260977"
+  },
+  {
+   "key": "sub10",
+   "date": "2026-10-05",
+   "from": "billing@streambox.com",
+   "subject": "Your receipt",
+   "type": "subscription",
+   "text": "Streambox monthly plan. Rs 199.00. Receipt no SB20261077"
+  },
+  {
+   "key": "twice0",
+   "date": "2026-10-20",
+   "from": "receipts@parkeasy.in",
+   "subject": "Parking receipt",
+   "type": "receipt",
+   "text": "ParkEasy. Rs 150.00 on 2026-10-20"
+  },
+  {
+   "key": "twice1",
+   "date": "2026-10-27",
+   "from": "receipts@parkeasy.in",
+   "subject": "Parking receipt",
+   "type": "receipt",
+   "text": "ParkEasy. Rs 150.00 on 2026-10-27"
+  },
+  {
+   "key": "fx0",
+   "date": "2026-08-14",
+   "from": "billing@cloudhost.io",
+   "subject": "Invoice from cloudhost",
+   "type": "invoice",
+   "text": "Total $6.45 USD",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 645,
+    "decimals": 2
+   }
+  },
+  {
+   "key": "fx1",
+   "date": "2026-08-15",
+   "from": "billing@designkit.io",
+   "subject": "Invoice from designkit",
+   "type": "invoice",
+   "text": "Total $20.00 USD",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 2000,
+    "decimals": 2
+   }
+  },
+  {
+   "key": "fx2",
+   "date": "2026-08-16",
+   "from": "billing@codetools.io",
+   "subject": "Invoice from codetools",
+   "type": "invoice",
+   "text": "Total $10.00 USD",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 1000,
+    "decimals": 2
+   }
+  },
+  {
+   "key": "fx3",
+   "date": "2026-08-17",
+   "from": "billing@fontlibrary.io",
+   "subject": "Invoice from fontlibrary",
+   "type": "invoice",
+   "text": "Total $49.00 USD",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 4900,
+    "decimals": 2
+   }
+  },
+  {
+   "key": "fxsame",
+   "date": "2026-08-22",
+   "from": "billing@bigsoft.io",
+   "subject": "Invoice",
+   "type": "invoice",
+   "text": "Total $500.00 USD. Ref 628700112233",
+   "foreign": {
+    "currency": "USD",
+    "amountMinor": 50000,
+    "decimals": 2
+   }
+  }
+ ],
+ "messages": [
+  {
+   "payment": "p1",
+   "source": "sms",
+   "at": "2026-11-20T10:00:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.100.00 debited from A/c XX4321 to SHOP. UPI Ref 111111111111"
+  },
+  {
+   "payment": "p2",
+   "source": "sms",
+   "at": "2026-11-20T10:04:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.100.00 debited from A/c XX4321 to SHOP. UPI Ref 222222222222"
+  },
+  {
+   "payment": "p2",
+   "source": "email",
+   "at": "2026-11-20T10:05:00+05:30",
+   "sender": "alerts@hdfcbank.net",
+   "body": "Rs.100.00 debited from A/c XX4321 to SHOP. UPI Ref 222222222222",
+   "subject": "Account alert"
+  },
+  {
+   "payment": "p3out",
+   "source": "sms",
+   "at": "2026-11-20T11:00:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.5000.00 debited from A/c XX4321 to self. UPI Ref 333333333333"
+  },
+  {
+   "payment": "p3in",
+   "source": "sms",
+   "at": "2026-11-20T11:00:20+05:30",
+   "sender": "JD-SBIUPI",
+   "body": "Rs.5000.00 credited to A/c XX9999. UPI Ref 333333333333"
+  },
+  {
+   "payment": "p4",
+   "source": "sms",
+   "at": "2026-11-20T12:00:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.70.00 debited from A/c XX4321 to CAFE. UPI txn successful"
+  },
+  {
+   "payment": "p5",
+   "source": "sms",
+   "at": "2026-11-20T18:00:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.80.00 debited from A/c XX4321 to BOOKS. UPI txn successful"
+  },
+  {
+   "payment": "p6",
+   "source": "sms",
+   "at": "2026-11-20T19:00:00+05:30",
+   "sender": "VM-HDFCBK",
+   "body": "Rs.640.00 spent on Card XX1111 at PETROL PUMP"
+  },
+  {
+   "payment": "p6",
+   "source": "email",
+   "at": "2026-11-20T19:01:00+05:30",
+   "sender": "alerts@hdfcbank.net",
+   "body": "Rs.640.00 spent on Card XX1111 at PETROL PUMP",
+   "subject": "Card alert"
+  },
+  {
+   "payment": "p7",
+   "source": "sms",
+   "at": "2026-11-20T20:00:00+05:30",
+   "sender": "AX-ICICIT-S",
+   "body": "Rs.900.00 debited from A/c XX5678 to RENT. UPI Ref 444444444444"
+  },
+  {
+   "payment": "p7",
+   "source": "sms",
+   "at": "2026-11-20T20:02:00+05:30",
+   "sender": "AX-ICICIT-S",
+   "body": "Rs.900.00 debited from A/c XX5678. UPI Ref 444444444444"
+  }
+ ]
+}

@@ -7,10 +7,11 @@ import type { TransactionDirection } from '@finobix/contracts';
 import { api, ApiClientError, type ApiCategoryRule, type ApiTransaction } from '../lib/api';
 import { CHANNEL_LABELS, categoryLabel, useCategoryList } from '../lib/categories';
 import { formatIstDateTime, isoToIstInputs, istInputsToIso } from '../lib/date';
-import { formatPaise, formatSignedPaise, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
+import { formatPaise, formatForeign, formatSignedTxAmount, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
 import { invalidateFinanceQueries, queryKeys } from '../lib/queries';
 import { CaptureImage } from './CaptureImage';
 import { useToast } from './Toast';
+import { TransactionLinks } from './TransactionLinks';
 import {
   AiChip,
   CategoryBadge,
@@ -95,7 +96,7 @@ export function TransactionDrawer({
     setCounterparty(transaction.counterparty ?? '');
     setNote(transaction.note ?? '');
     setDirection(transaction.direction);
-    setAmountInput(paiseToRupeeInput(transaction.amountPaise));
+    setAmountInput(transaction.amountPaise ? paiseToRupeeInput(transaction.amountPaise) : '');
     const ist = isoToIstInputs(transaction.occurredAt);
     setDateInput(ist.date);
     setTimeInput(ist.time);
@@ -170,9 +171,8 @@ export function TransactionDrawer({
   const canEditCore = Boolean(
     transaction &&
       (transaction.source === 'manual' ||
-        transaction.source === 'text' ||
-        transaction.source === 'image' ||
-        transaction.status === 'needs_review'),
+        transaction.status === 'needs_review' ||
+        transaction.foreignAmount),
   );
 
   const patchMutation = useMutation({
@@ -359,8 +359,10 @@ export function TransactionDrawer({
     };
 
     if (canEditCore) {
-      const parsed = parseRupeesToPaise(amountInput);
-      if (!parsed.ok) {
+      // A foreign payment may stay without its rupee amount.
+      const noRupees = !!transaction.foreignAmount && transaction.amountPaise === 0 && !amountInput.trim();
+      const parsed = noRupees ? null : parseRupeesToPaise(amountInput);
+      if (parsed && !parsed.ok) {
         setFieldErrors({ amountPaise: parsed.error });
         return;
       }
@@ -369,7 +371,7 @@ export function TransactionDrawer({
         return;
       }
       patch.direction = direction;
-      patch.amountPaise = parsed.paise;
+      if (parsed) patch.amountPaise = parsed.paise;
       patch.occurredAt = istInputsToIso(dateInput, timeInput);
     }
 
@@ -438,8 +440,11 @@ export function TransactionDrawer({
                     : 'text-[var(--color-positive-text)]'
                 }`}
               >
-                {formatSignedPaise(transaction.amountPaise, transaction.direction)}
+                {formatSignedTxAmount(transaction)}
               </p>
+              {transaction.foreignAmount && transaction.amountPaise > 0 ? (
+                <p className="text-xs text-[var(--color-ink-secondary)]">{formatForeign(transaction.foreignAmount)}</p>
+              ) : null}
             </div>
             <button
               type="button"
@@ -461,6 +466,8 @@ export function TransactionDrawer({
                 <CaptureImage captureId={transaction.captureId} />
               </div>
             ) : null}
+
+            <TransactionLinks key={transaction.id} transaction={transaction} onUpdated={onUpdated} />
 
             <form id="drawer-edit-form" onSubmit={(e) => handleSaveDetails(e, false)} className="space-y-4">
               {formError ? (
@@ -640,7 +647,7 @@ export function TransactionDrawer({
                         className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]"
                         htmlFor="drawer-amount"
                       >
-                        Amount (₹)
+                        {transaction.foreignAmount ? 'Rupees charged by your bank (₹)' : 'Amount (₹)'}
                       </label>
                       <input
                         id="drawer-amount"

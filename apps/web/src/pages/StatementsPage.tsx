@@ -1,14 +1,14 @@
-import { useRef, useState } from 'react';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { CheckCircle2, ChevronRight, Download, FileText, Upload } from 'lucide-react';
-import { MAX_STATEMENT_BYTES } from '@finobix/constants';
+import { CheckCircle2, ChevronRight, Download, FileText } from 'lucide-react';
 import type { StatementUpload } from '@finobix/contracts';
+import { StatementUploader } from '../components/statements/StatementUploader';
 import { useToast } from '../components/Toast';
 import {
   EmptyState, ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton,
 } from '../components/ui';
-import { getToken, request, requestBlob } from '../lib/api';
+import { request, requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatIstDateTime } from '../lib/date';
 import { formatBytes } from '../lib/mail';
@@ -17,12 +17,7 @@ import { statementsApi } from '../lib/statements';
 export function StatementsPage() {
   const { user } = useAuth();
   const { toast } = useToast();
-  const fileInput = useRef<HTMLInputElement>(null);
-  const uploading = useRef(false);
-  const queryClient = useQueryClient();
   const queryKey = ['statement-uploads', user?.id] as const;
-  const [progress, setProgress] = useState<{ completed: number; total: number } | null>(null);
-  const [feedback, setFeedback] = useState<{ saved: number; errors: string[] } | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
 
   const list = useInfiniteQuery({
@@ -54,39 +49,6 @@ export function StatementsPage() {
     }
   }
 
-  async function uploadFiles(files: File[]) {
-    if (!files.length || uploading.current) return;
-    uploading.current = true;
-    const token = getToken();
-    const errors: string[] = [];
-    let saved = 0;
-    setFeedback(null);
-    setProgress({ completed: 0, total: files.length });
-    try {
-      for (const [index, file] of files.entries()) {
-        if (getToken() !== token) break;
-        try {
-          if (file.size > MAX_STATEMENT_BYTES) throw new Error('The file exceeds 25 MB.');
-          const form = new FormData();
-          form.append('filename', file.name);
-          form.append('file', file);
-          await request<StatementUpload>('/v1/statements', { method: 'POST', body: form });
-          saved++;
-        } catch (error) {
-          errors.push(`${file.name} · ${error instanceof Error ? error.message : 'Upload failed.'}`);
-        }
-        setProgress({ completed: index + 1, total: files.length });
-      }
-      if (getToken() === token) {
-        setFeedback({ saved, errors });
-        if (saved) await queryClient.invalidateQueries({ queryKey });
-      }
-    } finally {
-      uploading.current = false;
-      setProgress(null);
-    }
-  }
-
   async function download(statement: StatementUpload) {
     setDownloading(statement.id);
     try {
@@ -113,56 +75,7 @@ export function StatementsPage() {
         subtitle="Upload all your statements here. Each statement is read row by row, and every charge is matched to its bill in your mail."
       />
 
-      <section
-        aria-label="Upload PDF statements"
-        className="finobix-card flex flex-col items-center gap-3 border-dashed px-5 py-8 text-center"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          void uploadFiles(Array.from(event.dataTransfer.files));
-        }}
-      >
-        <div className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--color-surface-subtle)] text-[var(--color-ink-secondary)]">
-          <Upload className="h-5 w-5" aria-hidden="true" />
-        </div>
-        <p className="text-sm font-semibold">Choose PDFs or drop them here</p>
-        <p className="text-xs text-[var(--color-ink-secondary)]">Up to 25 MB per PDF</p>
-        <input
-          ref={fileInput}
-          type="file"
-          accept=".pdf,application/pdf"
-          multiple
-          hidden
-          onChange={(event) => {
-            void uploadFiles(Array.from(event.currentTarget.files ?? []));
-            event.currentTarget.value = '';
-          }}
-        />
-        <button
-          type="button"
-          className={FINOBIX_PRIMARY_BTN_CLASS}
-          disabled={!!progress}
-          onClick={() => fileInput.current?.click()}
-        >
-          {progress ? 'Uploading…' : 'Choose PDFs'}
-        </button>
-        {progress ? (
-          <p role="status" className="text-xs text-[var(--color-ink-secondary)]">
-            Checked {progress.completed} of {progress.total} files
-          </p>
-        ) : null}
-      </section>
-
-      {feedback ? (
-        <div aria-live="polite" className="space-y-2 text-sm">
-          {feedback.saved ? <p>{feedback.saved} {feedback.saved === 1 ? 'PDF saved' : 'PDFs saved'}.</p> : null}
-          {feedback.errors.length > 0 ? (
-            <ul className="space-y-1 break-words text-[var(--color-danger-text)]">
-              {feedback.errors.map((error, index) => <li key={index}>{error}</li>)}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+      <StatementUploader />
 
       {report.data ? (
         <section aria-labelledby="report-title" className="finobix-card flex flex-wrap items-center gap-4 p-5">

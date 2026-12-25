@@ -6,7 +6,7 @@ import { isPdfPasswordError, renderPdfPage } from '../email/services/document.se
 import type { BlobStore } from '../shared/blob-store.js';
 import { isTransientAi, type ChunkInput, type StatementAi } from './ai.js';
 import {
-  checkTotals, chunkPages, disagreements, mergeMeta, normaliseRows, readingProblems, rupees,
+  checkTotals, chunkPages, disagreements, mergeMeta, normaliseRows, groundForeign, readingProblems, rupees,
   type ChunkRead, type Row, type StatementMeta, type Totals,
 } from './reader.js';
 
@@ -44,6 +44,8 @@ export interface StatementDoc {
   /** Password that opened the PDF, encrypted; set when the user typed it. */
   password?: { iv: string; tag: string; ciphertext: string } | null;
   extraction?: Extraction;
+  /** The saved account the user chose; without it the account is matched from what the statement prints. */
+  financeAccountId?: string | null;
 }
 
 export type StoredRow = Row & {
@@ -115,6 +117,8 @@ export class StatementExtractor {
     private readonly blobs: BlobStore,
     private readonly ai: StatementAi,
     private readonly passwords: (userId: string, doc: StatementDoc) => Promise<string[]>,
+    /** Called once a statement has been read, with its final state. */
+    private readonly onRead: (doc: StatementDoc) => Promise<void> = async () => undefined,
   ) {}
 
   /** Opens a PDF with no password, then each candidate. undefined: still locked. */
@@ -252,6 +256,9 @@ export class StatementExtractor {
       rowCount: stored.length, flaggedRows: stored.filter((r) => r.flags.length).length,
       claimToken: null, claimUntil: null, finishedAt: new Date(), error: null,
     });
+    const finished = await this.c.documents.findOne({ _id: doc._id });
+    // The reading is saved: a failure in what follows must not mark it as failed.
+    if (finished) await this.onRead(finished).catch((error: unknown) => logger.warn({ event: 'statement_after_read_failed', statementId: doc._id, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }));
   }
 
   /** One AI call; transient service errors become Wait, anything else a failed reading with its reason. */
@@ -259,7 +266,7 @@ export class StatementExtractor {
     try {
       const read = await this.ai.readChunk(doc.userId, doc._id, input);
       const { rows, problems } = normaliseRows(read, input.pages);
-      return { read, rows, problems: [...problems, ...readingProblems(rows, pageTexts)] };
+      return { read, rows: groundForeign(rows, pageTexts), problems: [...problems, ...readingProblems(rows, pageTexts)] };
     } catch (error) {
       if (isTransientAi(error)) throw new Wait(error instanceof Error ? error.message.slice(0, 200) : 'unavailable');
       return { read: null, rows: [], problems: [`Reading pages ${input.pages.join(', ')} failed: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}`] };

@@ -23,7 +23,7 @@ import {
 import { api, ApiClientError, type ApiTransaction } from '../lib/api';
 import { useCategoryList, CHANNEL_LABELS } from '../lib/categories';
 import { formatIstDateTime, isoToIstInputs, istInputsToIso } from '../lib/date';
-import { formatSignedPaise, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
+import { formatSignedTxAmount, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
 import { invalidateFinanceQueries, useNeedsReviewTransactions } from '../lib/queries';
 
 function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
@@ -38,7 +38,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
   const [categoryId, setCategoryId] = useState(tx.categoryId);
   const [counterparty, setCounterparty] = useState(tx.counterparty ?? '');
   const [direction, setDirection] = useState<TransactionDirection>(tx.direction);
-  const [amountInput, setAmountInput] = useState(paiseToRupeeInput(tx.amountPaise));
+  const [amountInput, setAmountInput] = useState(tx.amountPaise ? paiseToRupeeInput(tx.amountPaise) : '');
   const ist = isoToIstInputs(tx.occurredAt);
   const [dateInput, setDateInput] = useState(ist.date);
   const [timeInput, setTimeInput] = useState(ist.time);
@@ -92,8 +92,9 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
       return;
     }
 
-    const parsed = parseRupeesToPaise(amountInput);
-    if (!parsed.ok) {
+    // A foreign payment may stay without its rupee amount.
+    const parsed = tx.foreignAmount && tx.amountPaise === 0 && !amountInput.trim() ? null : parseRupeesToPaise(amountInput);
+    if (parsed && !parsed.ok) {
       setFieldErrors({ amountPaise: parsed.error });
       return;
     }
@@ -106,7 +107,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
       categoryId,
       counterparty: counterparty.trim() ? counterparty.trim() : null,
       direction,
-      amountPaise: parsed.paise,
+      ...(parsed ? { amountPaise: parsed.paise } : {}),
       occurredAt: istInputsToIso(dateInput, timeInput),
       note: note.trim() ? note.trim() : null,
       ...(confirmAfterSave ? { status: 'confirmed' as const } : {}),
@@ -148,7 +149,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
                     : 'text-[var(--color-positive-text)]'
                 }`}
               >
-                {formatSignedPaise(tx.amountPaise, tx.direction)}
+                {formatSignedTxAmount(tx)}
               </p>
             </div>
 
@@ -233,7 +234,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
                       htmlFor={`${baseId}-amount`}
                       className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]"
                     >
-                      Amount (₹)
+                      {tx.foreignAmount ? 'Rupees charged (₹)' : 'Amount (₹)'}
                     </label>
                     <input
                       id={`${baseId}-amount`}

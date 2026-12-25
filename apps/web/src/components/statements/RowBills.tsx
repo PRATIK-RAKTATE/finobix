@@ -18,6 +18,12 @@ const PROOF: Record<StatementRowBill['proof'], string> = {
 };
 const btn = `${FINOBIX_SECONDARY_BTN_CLASS} !px-2 !py-1 text-xs`;
 
+const NO_EMAIL_LABELS = {
+  before_history: 'This charge is from before your email history starts',
+  no_mailbox: 'No Gmail is connected',
+  still_downloading: 'Your email is still being downloaded',
+} as const;
+
 /** The Bill cell of a debit row: download / link / "n possible" / "—". */
 export function BillCell({ row, onOpen }: { row: StatementRow; onOpen: () => void }) {
   const { toast } = useToast();
@@ -41,7 +47,8 @@ export function BillCell({ row, onOpen }: { row: StatementRow; onOpen: () => voi
         {found ? <><FileText className="h-3.5 w-3.5" aria-hidden="true" /> Bill</>
           : b.state === 'possible' ? `${b.candidates} possible`
             : b.state === 'none' ? <><Search className="h-3.5 w-3.5" aria-hidden="true" /> Find</>
-              : <><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Checking</>}
+              : b.state === 'no_email' ? <span title={b.noEmailReason ? NO_EMAIL_LABELS[b.noEmailReason] : undefined}>No email</span>
+                : <><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Checking</>}
       </button>
     </div>
   );
@@ -60,6 +67,18 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
   const [to, setTo] = useState(shift(10));
   const [anyAmount, setAnyAmount] = useState(false);
   const [hits, setHits] = useState<BillSearchHit[] | null>(null);
+  const [together, setTogether] = useState<string[]>([]);
+  const splitKey = ['statement-split-suggestions', statementId] as const;
+  const splits = useQuery({ queryKey: splitKey, queryFn: () => statementsApi.splitSuggestions(statementId) });
+  const toggle = (mailId: string) => setTogether((ids) => (ids.includes(mailId) ? ids.filter((x) => x !== mailId) : [...ids, mailId]));
+
+  /** Saves a group, then reads this charge's bills again. */
+  const saveGroup = (save: () => Promise<void>) => act('group', async () => {
+    await save();
+    setTogether([]);
+    await queryClient.invalidateQueries({ queryKey: splitKey });
+    return statementsApi.bills(statementId, row.index);
+  }, 'Saved as the bill.');
 
   async function act(name: string, run: () => Promise<StatementRowBill[]>, done?: string) {
     setBusy(name);
@@ -121,6 +140,16 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
               </ul>
             )}
 
+        {(splits.data ?? []).filter((x) => x.rowIndexes.includes(row.index)).map((x) => (
+          <div key={x.mailId} className="finobix-card mt-3 p-3 text-sm">
+            <p className="break-words font-semibold">{x.subject || '(no subject)'}</p>
+            <p className="mt-1 text-xs">One bill of {formatPaise(x.totalPaise)} that rows {x.rowIndexes.map((i) => i + 1).join(' + ')} add up to. Were they all for this bill?</p>
+            <button type="button" className={`${btn} mt-2`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmSplit(statementId, x.rowIndexes, x.mailId))}>
+              <Check className="h-3.5 w-3.5" aria-hidden="true" /> Yes, link all {x.rowIndexes.length} charges
+            </button>
+          </div>
+        ))}
+
         <form onSubmit={(ev) => void search(ev)} className="mt-6 space-y-2" aria-label="Search mail for this charge">
           <h3 className="text-sm font-semibold">Search mail</h3>
           <input className={FINOBIX_INPUT_CLASS} value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Words: merchant, order number, invoice…" aria-label="Words to search for" />
@@ -146,11 +175,17 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
                         <Check className="h-3.5 w-3.5" aria-hidden="true" /> This is the bill
                       </button>
                     )}
+                    <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={together.includes(h.mailId)} onChange={() => toggle(h.mailId)} /> One of several bills</label>
                   </div>
                 </li>
               ))}
             </ul>
           ) : <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Nothing found. Widen the dates, change the words, or tick "Any amount".</p>
+        ) : null}
+        {together.length > 1 ? (
+          <button type="button" className={`${btn} mt-3`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmCombined(statementId, row.index, together))}>
+            <Check className="h-3.5 w-3.5" aria-hidden="true" /> These {together.length} bills together are for this charge
+          </button>
         ) : null}
       </div>
     </div>
@@ -178,6 +213,7 @@ function Candidate({ bill, busy, onDecide }: { bill: StatementRowBill; busy: boo
     <li className={`finobix-card p-3 text-sm ${faded ? 'opacity-60' : ''}`}>
       <div className="flex flex-wrap items-center gap-2">
         {bill.status === 'confirmed' ? <span className="text-xs font-semibold text-[var(--color-positive-text)]">✓ Bill · {bill.decidedBy === 'user' ? 'chosen by you' : bill.decidedBy === 'ai' ? 'checked by AI' : 'same reference'}</span> : null}
+        {bill.group ? <span className="text-xs text-[var(--color-ink-secondary)]">{bill.group === 'split' ? 'One bill for several charges' : 'One of several bills for this charge'}</span> : null}
         {bill.status === 'rejected' ? <span className="text-xs font-semibold">Not this · {bill.decidedBy === 'user' ? 'you' : 'auto'}</span> : null}
       </div>
       <MailLine bill={bill} />
