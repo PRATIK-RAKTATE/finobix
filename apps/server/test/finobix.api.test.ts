@@ -13,6 +13,7 @@ import { createBrainer } from '../src/brainer/index.js';
 import { BrainerExtractor, type Extracted, type Extractor } from '../src/finance/extraction.service.js';
 import type { Brainer } from '../src/brainer/index.js';
 import { AiSettingsService } from '../src/finance/ai-settings.service.js';
+import { FREE_MODELS, FreeAi } from '../src/shared/free-ai.js';
 import { IngestService } from '../src/finance/ingest.service.js';
 import { financeCollections } from '../src/finance/models.js';
 import { RetentionService } from '../src/finance/retention.service.js';
@@ -26,6 +27,9 @@ import { buildPdf } from './itr/pdf.js';
  * Run: FINOBIX_TEST_MONGODB_URI=mongodb://127.0.0.1:27027 pnpm --filter @finobix/server test
  */
 const uri = process.env.FINOBIX_TEST_MONGODB_URI;
+const freeModels = [...new Set(Object.values(FREE_MODELS).flat().map((m) => m.id))];
+let freePrice = '0';
+let freeNow = Date.now();
 
 /** Deterministic stand-in for Brainer so tests don't call a model. */
 class FakeExtractor implements Extractor {
@@ -90,6 +94,15 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
       blobs,
       extractor,
       billVerifier: null,
+      freeAi: new FreeAi({
+        key: undefined,
+        fetcher: (async (url: string) => Response.json({
+          data: url.endsWith('/endpoints/zdr')
+            ? freeModels.map((model_id) => ({ model_id }))
+            : freeModels.map((id) => ({ id, pricing: { prompt: freePrice, completion: '0' }, endpoints: [id.startsWith('perplexity/') ? '/api/v1/decisions' : '/api/v1/chat/completions'] })),
+        })) as unknown as typeof fetch,
+        now: () => freeNow,
+      }),
     });
     const server = finobix.app.listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
@@ -1018,7 +1031,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(history.json.data[0].updatedBy, 'boss@example.com');
   });
 
-  test('free models switch: admins only, and locked until the models pass their test', async () => {
+  test('free models switch: admins only, and refused while no free model is offered', async () => {
     const boss = await signIn('boss@example.com');
     const user = await register('mode-user@example.com');
     const path = '/v1/admin/ai-settings/mode';
@@ -1028,12 +1041,16 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(view.status, 200);
     assert.equal(view.json.data.mode, 'paid');
     assert.equal(typeof view.json.data.waiting, 'number');
-    if (!view.json.data.free.ready) assert.equal((await call('PUT', path, { token: boss, body: { mode: 'free' } })).status, 409);
+    const on = await call('PUT', path, { token: boss, body: { mode: 'free' } });
+    assert.equal(on.status, 200);
+    assert.equal(on.json.data.mode, 'free');
     const settings = new AiSettingsService(database.db);
-    assert.equal((await settings.setMode('free', 'boss@example.com')).aiMode, 'free');
     assert.equal(await new AiSettingsService(database.db).mode(), 'free');
     assert.equal((await call('PUT', path, { token: boss, body: { mode: 'paid' } })).json.data.mode, 'paid');
     assert.equal((await settings.listHistory())[0]!.aiMode, 'paid');
+    freePrice = '0.000001';
+    freeNow += 25 * 60 * 60_000; // the model list is read once a day
+    assert.equal((await call('PUT', path, { token: boss, body: { mode: 'free' } })).status, 409);
   });
 
   test('AI categorization is off by default; turning it on needs an admin and the cost acknowledgement', async () => {

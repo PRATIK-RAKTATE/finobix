@@ -12,12 +12,12 @@ import { CaptureStorage } from '../src/brainer/storage.js';
 import { BrainerMailAi } from '../src/mail/ai.service.js';
 import { AiCredits, AiPausedError } from '../src/shared/ai-credits.js';
 import { AiMode, type AiModeName } from '../src/shared/ai-mode.js';
-import { FREE_MODELS, FreeAi, type FreeJob, type FreeModel } from '../src/shared/free-ai.js';
+import { FreeAi, type FreeJob, type FreeModel } from '../src/shared/free-ai.js';
 import { BrainerBillVerifier } from '../src/statements/bill-verify.js';
 
 const MODELS: Record<FreeJob, FreeModel[]> = {
-  decision: [{ id: 'a/decider:free', asks: 'questions', passed: true }, { id: 'b/chat:free', asks: 'chat', passed: true }],
-  text: [{ id: 'b/chat:free', asks: 'chat', passed: true }, { id: 'c/chat:free', asks: 'chat', passed: true }],
+  decision: [{ id: 'a/decider:free', asks: 'questions', tested: true }, { id: 'b/chat:free', asks: 'chat', tested: true }],
+  text: [{ id: 'b/chat:free', asks: 'chat', tested: true }, { id: 'c/chat:free', asks: 'chat', tested: true }],
   vision: [],
 };
 type Sent = { requestId: string; freeModel?: string; input: Record<string, unknown> };
@@ -137,13 +137,14 @@ describe('Free AI mode', () => {
     assert.ok('messages' in t.sent[0]!.input);
   });
 
-  it('models without a passed test get no user data', async () => {
-    const { t, free, brainer } = setup({ models: FREE_MODELS });
-    const untested = Object.values(FREE_MODELS).flat().every((m) => !m.passed);
-    if (!untested) return;
-    await assert.rejects(read(brainer('waiting')), AiPausedError);
-    assert.equal((await free.status()).ready, false);
-    assert.equal(t.sent.length, 0);
+  it('uses a model whose accuracy is not tested yet, and says so', async () => {
+    const untested = { ...MODELS, text: MODELS.text.map((m) => ({ ...m, tested: false })) };
+    const { t, free, brainer } = setup({ models: untested });
+    t.answer = () => ({ n: 1 });
+    assert.deepEqual((await read(brainer('waiting'))).output.decision, { n: 1 });
+    const status = await free.status();
+    assert.equal(status.ready, true);
+    assert.ok(status.models.filter((m) => m.job === 'text').every((m) => m.state === 'not_tested'));
   });
 });
 

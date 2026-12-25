@@ -1,6 +1,6 @@
 # Free AI usage: one switch that runs every AI operation on free models
 
-Status: **built and locked**, 25 Dec 2026. Step 0 (the accuracy test) has not run, so the switch cannot be turned on yet. See `docs/decisions/free-ai-models.md`.
+Status: **built**, 25 Dec 2026. Step 0 (the accuracy test) has not run; the owner chose to allow the switch without it. See `docs/decisions/free-ai-models.md`.
 
 Owner request: Brainer gets its own "models" that choose the best free model for each job and move to the next one when it fails. A button on the AI activity page switches the whole app to free models.
 

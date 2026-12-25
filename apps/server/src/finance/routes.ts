@@ -403,7 +403,7 @@ export function createFinanceRouter(deps: {
   router.put('/admin/ai-settings/mode', deps.requireAdmin, json('1kb'), async (req, res) => {
     const { mode } = parse(z.object({ mode: z.enum(['paid', 'free']) }).strict(), req.body);
     if (mode === 'free' && !(await deps.aiMode.free.status()).ready) {
-      throw new ApiError('RESOURCE_CONFLICT', 'Free models cannot be used yet: they must pass the accuracy test first.');
+      throw new ApiError('RESOURCE_CONFLICT', 'No free model is available right now. Try again later.');
     }
     await aiSettings.setMode(mode, res.locals.user!.email);
     ok(res, await modeView());

@@ -10,7 +10,7 @@ const JOB_LABELS: Record<FreeAiJob, string> = {
   vision: 'Reading images and scans',
 };
 const JOBS = Object.keys(JOB_LABELS) as FreeAiJob[];
-const STATE_LABELS = { ready: 'ready', not_tested: 'not tested', unavailable: 'not available now' } as const;
+const STATE_LABELS = { ready: 'ready', not_tested: 'accuracy not tested', unavailable: 'not available now' } as const;
 const num = new Intl.NumberFormat('en-IN');
 
 /** Admins only: switches every AI call, for every user, between paid and free models. */
@@ -35,7 +35,7 @@ export function FreeModelsSwitch() {
 
   const { mode, waiting, free } = q.data;
   const on = mode === 'free';
-  const locked = !on && !free.ready;
+  const unavailable = !on && !free.ready;
   const usedUp = on && free.requestsLeftToday === 0;
 
   return (
@@ -44,8 +44,8 @@ export function FreeModelsSwitch() {
         <div>
           <h2 id="free-models-title" className="text-base font-semibold">Free models</h2>
           <p id="free-models-hint" className="mt-1 text-xs text-[var(--color-ink-secondary)]">
-            {locked
-              ? 'Locked: the free models must pass the accuracy test before they can be used.'
+            {unavailable
+              ? 'No free model is available right now, so this cannot be turned on.'
               : on
                 ? 'Every AI call, for every user, uses free models only. Nothing is charged.'
                 : 'Switch every AI call, for every user, to free models.'}
@@ -57,7 +57,7 @@ export function FreeModelsSwitch() {
           aria-checked={on}
           aria-label="Free models"
           aria-describedby="free-models-hint"
-          disabled={locked || change.isPending}
+          disabled={unavailable || change.isPending}
           className={FINOBIX_SECONDARY_BTN_CLASS}
           onClick={() => (on ? change.mutate('paid') : setAsking(true))}
         >
@@ -101,7 +101,7 @@ export function FreeModelsSwitch() {
       <ConfirmDialog
         open={asking}
         title="Switch to free models?"
-        description="Slower, up to 1,000 requests a day for all users, and results may be less accurate. Images and scanned statements wait until you switch back."
+        description="Slower, up to 1,000 requests a day for all users, and these models have not been tested for accuracy, so check amounts and dates. Images and scanned statements wait until you switch back."
         confirmLabel="Switch to free models"
         isPending={change.isPending}
         onConfirm={() => change.mutate('free')}

@@ -92,7 +92,7 @@ export interface AiModeView {
   /** AI work not done yet, for all users. */
   waiting: number;
   free: {
-    /** False until free models have passed the accuracy test. */
+    /** False while no free, private model is offered for sorting or for reading. */
     ready: boolean;
     requestsLeftToday: number | null;
     requestsPerDay: number | null;

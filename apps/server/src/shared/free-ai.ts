@@ -27,21 +27,21 @@ export interface FreeModel {
   id: string;
   /** questions: the model answers through the decisions endpoint. chat: it gets the same request as the paid models. */
   asks: 'questions' | 'chat';
-  /** Passed the accuracy test in docs/decisions/free-ai-models.md. Without it the model never gets user data. */
-  passed: boolean;
+  /** Passed the accuracy test in docs/decisions/free-ai-models.md. Shown to admins; the model is used either way. */
+  tested: boolean;
 }
 
 /**
  * Best first. Every model here kept no data (zero retention) on 25 Dec 2026; that and the price are checked again
- * while running. Set `passed` only from the results of scripts/test-free-models.ts.
+ * while running. Set `tested` only from the results of scripts/test-free-models.ts.
  */
 export const FREE_MODELS: Record<FreeJob, FreeModel[]> = {
   decision: [
-    { id: 'perplexity/pplx-decider-v1.3:free', asks: 'questions', passed: false },
-    { id: 'perplexity/pplx-decider-flash-v1.3:free', asks: 'questions', passed: false },
-    { id: 'z-ai/glm-5.3:free', asks: 'chat', passed: false },
+    { id: 'perplexity/pplx-decider-v1.3:free', asks: 'questions', tested: false },
+    { id: 'perplexity/pplx-decider-flash-v1.3:free', asks: 'questions', tested: false },
+    { id: 'z-ai/glm-5.3:free', asks: 'chat', tested: false },
   ],
-  text: [{ id: 'z-ai/glm-5.3:free', asks: 'chat', passed: false }],
+  text: [{ id: 'z-ai/glm-5.3:free', asks: 'chat', tested: false }],
   // No free model that keeps no data can read scans yet: images wait for the paid models.
   vision: [],
 };
@@ -65,14 +65,14 @@ type Quota = { limit: number; remaining: number };
 type Listed = { id: string; free: boolean; keepsNoData: boolean; decides: boolean };
 
 export interface FreeAiStatus {
-  /** Sorting and reading each have a tested model that is still free and private. */
+  /** Sorting and reading each have a model that is free and private right now. */
   ready: boolean;
   requestsLeftToday: number | null;
   requestsPerDay: number | null;
   models: { job: FreeJob; id: string; state: 'ready' | 'not_tested' | 'unavailable' }[];
   /** Jobs whose models all failed a moment ago, with the provider's last error. */
   resting: { job: FreeJob; reason: string }[];
-  /** Free, private models Finobix does not use: they need the accuracy test first. */
+  /** Free, private models Finobix does not use yet. */
   availableToTest: string[];
 }
 
@@ -170,22 +170,22 @@ export class FreeAi {
       requestsLeftToday: this.left() ?? null,
       requestsPerDay: this.quota?.limit ?? null,
       models: jobs.flatMap((job) => this.models[job].map((m) => ({
-        job, id: m.id, state: !this.offered(m) ? 'unavailable' as const : m.passed ? 'ready' as const : 'not_tested' as const,
+        job, id: m.id, state: !this.offered(m) ? 'unavailable' as const : m.tested ? 'ready' as const : 'not_tested' as const,
       }))),
       resting: jobs.flatMap((job) => { const r = this.resting(job); return r ? [{ job, reason: r.reason }] : []; }),
       availableToTest: [...this.catalog?.values() ?? []].filter((m) => m.free && m.keepsNoData && !used.has(m.id)).map((m) => m.id).sort(),
     };
   }
 
-  /** Tested models that are free and private right now, best first; ones that keep failing go last. */
+  /** Models that are free and private right now, best first; ones that keep failing go last. */
   private async usable(job: FreeJob): Promise<FreeModel[]> {
-    if (!this.models[job].some((m) => m.passed)) return [];
+    if (!this.models[job].length) return [];
     await this.refreshCatalog();
     const failing = (m: FreeModel) => {
       const seen = this.recent.get(`${job}/${m.id}`) ?? [];
       return seen.length >= 20 && seen.filter(Boolean).length < 18 ? 1 : 0;
     };
-    return this.models[job].filter((m) => m.passed && this.offered(m)).sort((a, b) => failing(a) - failing(b));
+    return this.models[job].filter((m) => this.offered(m)).sort((a, b) => failing(a) - failing(b));
   }
 
   private offered(model: FreeModel): boolean {

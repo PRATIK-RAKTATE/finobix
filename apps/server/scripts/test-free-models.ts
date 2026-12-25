@@ -1,7 +1,7 @@
 /**
  * Accuracy test for the free AI models, with made-up data only. Nothing is read from or written to a database.
  * Sends the app's own prompts to every model in FREE_MODELS and to today's paid model, and prints a score table for
- * docs/decisions/free-ai-models.md. A model that passes every row of a job can get `passed: true` in src/shared/free-ai.ts.
+ * docs/decisions/free-ai-models.md. A model that passes every row of a job can get `tested: true` in src/shared/free-ai.ts.
  *
  * Uses about 125 of the day's 1,000 free requests, and a few cents of paid calls (skip those with --no-paid).
  * Takes about 7 minutes: the provider allows 20 free requests a minute.
@@ -164,7 +164,7 @@ const cachedFetch = (async (url: string, init?: RequestInit) => {
 
 /** The app's own free path, with only this model in it. New for every call, so one provider error does not rest the others. */
 function only(job: FreeJob, model: FreeModel): Brainer {
-  const models: Record<FreeJob, FreeModel[]> = { decision: [], text: [], vision: [], [job]: [{ ...model, passed: true }] };
+  const models: Record<FreeJob, FreeModel[]> = { decision: [], text: [], vision: [], [job]: [model] };
   const fresh = () => new AiMode(async () => 'free', new AiCredits(undefined), new FreeAi({ key, models, rate, fetcher: cachedFetch })).brainer(sdk, 'waiting');
   return new Proxy(sdk, { get: (_, capability) => Reflect.get(fresh(), capability) });
 }

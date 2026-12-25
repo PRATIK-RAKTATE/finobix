@@ -2514,7 +2514,7 @@ paths:
       summary: Switch every AI call, for every user, between paid and free models
       description: >-
         In free mode no paid model is ever called; work no free model can do waits. Refused with 409 while no
-        free model has passed the accuracy test (`free.ready` is false).
+        free model is available (`free.ready` is false).
       requestBody:
         required: true
         content:
@@ -4474,7 +4474,7 @@ components:
           properties:
             ready:
               type: boolean
-              description: False until free models for sorting and reading have passed the accuracy test.
+              description: False while no free, private model is offered for sorting or for reading.
             requestsLeftToday:
               type: [integer, "null"]
             requestsPerDay:
