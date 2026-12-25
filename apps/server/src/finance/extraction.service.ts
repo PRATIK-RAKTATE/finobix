@@ -87,7 +87,7 @@ export interface Extractor {
 }
 
 /** The amount in its own currency, or null for rupees. Throws if the code isn't a currency. */
-export function foreignAmount(e: Extracted): ForeignAmount | null {
+export function foreignAmount(e: Pick<Extracted, 'currency' | 'amount'>): ForeignAmount | null {
   if (e.currency === 'INR') return null;
   const decimals = new Intl.NumberFormat('en', { style: 'currency', currency: e.currency }).resolvedOptions().maximumFractionDigits ?? 2;
   return { currency: e.currency, amountMinor: Math.round(e.amount * 10 ** decimals), decimals };

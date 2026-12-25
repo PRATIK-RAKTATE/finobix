@@ -1,3 +1,4 @@
+import { formatForeign } from './money';
 import { request, requestBlob, type PaginationMeta } from './api';
 
 /** Full-mailbox store (`/v1/mail`): every email downloaded, summarized and, for finance mail, read for its payment. */
@@ -234,12 +235,7 @@ export function formatMailAmount(e: MailExtract): string | null {
     return `₹${(e.amountPaise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   if (e.foreignAmount) {
-    const { currency, amountMinor, decimals } = e.foreignAmount;
-    try {
-      return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amountMinor / 10 ** decimals);
-    } catch {
-      return `${currency} ${(amountMinor / 10 ** decimals).toFixed(decimals)}`;
-    }
+    return formatForeign(e.foreignAmount);
   }
   return null;
 }

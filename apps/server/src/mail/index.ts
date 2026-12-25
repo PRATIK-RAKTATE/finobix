@@ -38,6 +38,7 @@ export interface MailModule {
   poster: MailPoster;
   store: MailStore;
   collections: MailCollections;
+  matchIndex: MailMatchIndexer;
   resumeAi(userId: string): Promise<{ requeued: number; processing: boolean }>;
   startWorkers(): void;
   close(): Promise<void>;
@@ -137,7 +138,7 @@ export async function createMailModule(options: {
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
   const store = new MailStore(c, options.blobs, options.gmail);
-  const matchIndex = new MailMatchIndexer(c, store);
+  const matchIndex = new MailMatchIndexer(c, store, options.passwords);
   const fetch = new MailFetchService(options.accounts, c, options.gmail, store, options.fetchOptions);
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
@@ -435,6 +436,7 @@ export async function createMailModule(options: {
     search,
     poster,
     store,
+    matchIndex,
     collections: c,
     async resumeAi(userId) {
       if (stopping.signal.aborted) throw new ApiError('SERVICE_UNAVAILABLE');

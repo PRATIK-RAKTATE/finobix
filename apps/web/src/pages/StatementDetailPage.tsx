@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowLeft, CheckCircle2, Download, RotateCcw } from 'lucide-react';
 import type { StatementExtraction, StatementRow } from '@finobix/contracts';
+import { StatementReconciliation } from '../components/statements/StatementReconciliation';
+import { StatementAccount } from '../components/statements/StatementAccount';
 import { StatementStatus, formatDay, statementSummary } from '../components/statements/StatementStatus';
 import { useToast } from '../components/Toast';
 import {
@@ -12,6 +14,7 @@ import { requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatPaise } from '../lib/money';
 import { isInProgress, statementsApi } from '../lib/statements';
+import { BillCell, RowBillsPanel } from '../components/statements/RowBills';
 
 const POLL_MS = 4_000;
 
@@ -20,24 +23,29 @@ export function StatementDetailPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<'all' | 'flagged'>('all');
+  const [filter, setFilter] = useState<'all' | 'flagged' | 'has_bill' | 'missing_bill'>('all');
+  const [openRow, setOpenRow] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
   const statement = useQuery({
     queryKey: ['statement', user?.id, id],
     queryFn: () => statementsApi.get(id),
-    // Polls while the statement is being read.
-    refetchInterval: (q) => (q.state.data && isInProgress(q.state.data.extraction.status) ? POLL_MS : false),
+    // Polls while the statement is being read or its bills are being matched.
+    refetchInterval: (q) => (q.state.data && (isInProgress(q.state.data.extraction.status) || (q.state.data.billMatching && q.state.data.bills && q.state.data.bills.status !== 'done')) ? POLL_MS : false),
   });
   const extraction = statement.data?.extraction;
+  const bills = statement.data?.billMatching ? statement.data.bills : null;
   // Rows are reloaded whenever the extraction changes (a re-read replaces them).
   const rows = useQuery({
-    queryKey: ['statement-rows', user?.id, id, extraction?.status, extraction?.rowCount, extraction?.updatedAt],
+    queryKey: ['statement-rows', user?.id, id, extraction?.status, extraction?.rowCount, extraction?.updatedAt, bills?.status, bills?.finishedAt, bills?.withBill, bills?.withCandidates],
     queryFn: ({ signal }) => statementsApi.rows(id, signal),
     enabled: !!extraction && extraction.rowCount > 0,
   });
   const allRows = useMemo(() => rows.data ?? [], [rows.data]);
-  const shown = allRows.filter((r) => filter === 'all' || r.flags.length > 0);
+  const shown = allRows.filter((r) => filter === 'all' || (filter === 'flagged' ? r.flags.length > 0
+    : filter === 'has_bill' ? r.bill?.state === 'found' : r.bill !== null && r.bill.state !== 'found' && r.bill.state !== 'no_email'));
+  const showBills = !!statement.data?.billMatching && allRows.some((r) => r.bill);
+  const opened = openRow === null ? null : allRows.find((r) => r.index === openRow) ?? null;
 
   async function act(run: () => Promise<unknown>, done: string) {
     setBusy(true);
@@ -121,6 +129,9 @@ export function StatementDetailPage() {
         ) : null}
       </section>
 
+      <StatementAccount statement={s} />
+      <StatementReconciliation statement={s} />
+
       {e.rowCount > 0 ? <Totals e={e} /> : null}
 
       <section aria-labelledby="rows-title" className="space-y-3">
@@ -133,11 +144,20 @@ export function StatementDetailPage() {
               Show
               <select className="rounded border border-[var(--color-border)] bg-transparent px-2 py-1" value={filter} onChange={(ev) => setFilter(ev.currentTarget.value as typeof filter)}>
                 <option value="all">All rows</option>
+                {showBills ? <option value="has_bill">Charges with a bill</option> : null}
+                {showBills ? <option value="missing_bill">Charges without a bill</option> : null}
                 {e.flaggedRows > 0 ? <option value="flagged">Rows to check ({e.flaggedRows})</option> : null}
               </select>
             </label>
           </div>
         </div>
+        {showBills && bills ? (
+          <p className="text-sm text-[var(--color-ink-secondary)]">
+            Bills in mail: <span className="font-semibold text-[var(--color-ink-primary)]">{bills.withBill} of {bills.debitRows} charges</span>
+            {bills.withCandidates ? ` · ${bills.withCandidates} with possible bills to confirm` : ''}
+            {bills.noEmail ? ` · ${bills.noEmail} with no email to search, not counted` : ''}
+          </p>
+        ) : null}
         {e.rowCount === 0 ? (
           <EmptyState
             icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}
@@ -149,9 +169,10 @@ export function StatementDetailPage() {
         ) : rows.isError ? (
           <ErrorBanner title="Could not load the transactions" message={rows.error.message} onRetry={() => void rows.refetch()} />
         ) : (
-          <RowsTable rows={shown} showBalance={allRows.some((r) => r.balancePaise !== null)} />
+          <RowsTable rows={shown} showBalance={allRows.some((r) => r.balancePaise !== null)} onOpenBill={showBills ? setOpenRow : null} />
         )}
       </section>
+      {opened ? <RowBillsPanel statementId={id} row={opened} onClose={() => setOpenRow(null)} /> : null}
     </div>
   );
 }
@@ -206,7 +227,7 @@ function Totals({ e }: { e: StatementExtraction }) {
   );
 }
 
-function RowsTable({ rows, showBalance }: { rows: StatementRow[]; showBalance: boolean }) {
+function RowsTable({ rows, showBalance, onOpenBill }: { rows: StatementRow[]; showBalance: boolean; onOpenBill: ((index: number) => void) | null }) {
   if (!rows.length) return <p className="text-sm text-[var(--color-ink-secondary)]">No rows to show.</p>;
   return (
     <div className="finobix-card overflow-x-auto">
@@ -219,6 +240,7 @@ function RowsTable({ rows, showBalance }: { rows: StatementRow[]; showBalance: b
             <th scope="col" className="px-3 py-2 text-right font-semibold">Debit</th>
             <th scope="col" className="px-3 py-2 text-right font-semibold">Credit</th>
             {showBalance ? <th scope="col" className="px-3 py-2 text-right font-semibold">Balance</th> : null}
+            {onOpenBill ? <th scope="col" className="px-3 py-2 text-right font-semibold">Bill</th> : null}
             <th scope="col" className="px-3 py-2 font-semibold"><span className="sr-only">Check</span></th>
           </tr>
         </thead>
@@ -237,6 +259,7 @@ function RowsTable({ rows, showBalance }: { rows: StatementRow[]; showBalance: b
               <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.direction === 'debit' ? formatPaise(r.amountPaise) : ''}</td>
               <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-[var(--color-positive-text)]">{r.direction === 'credit' ? formatPaise(r.amountPaise) : ''}</td>
               {showBalance ? <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.balancePaise === null ? '' : formatPaise(r.balancePaise)}</td> : null}
+              {onOpenBill ? <td className="px-3 py-2"><BillCell row={r} onOpen={() => onOpenBill(r.index)} /></td> : null}
               <td className="px-3 py-2">
                 {r.flags.length
                   ? <AlertTriangle className="h-4 w-4 text-[var(--color-warning-text)]" aria-label="Needs checking" />

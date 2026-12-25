@@ -49,6 +49,7 @@ export class FinanceUserData {
       this.c.balances.deleteMany({ userId }),
       this.c.aiCalls.deleteMany({ userId }),
       this.c.categoryRules.deleteMany({ userId }),
+      this.c.repairBackups.deleteMany({ userId }),
     ]);
   }
 }

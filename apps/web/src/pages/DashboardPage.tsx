@@ -51,7 +51,8 @@ import {
   getCurrentMonthRange,
   isStaleTimestamp,
 } from '../lib/date';
-import { formatPaise, formatSignedPaise } from '../lib/money';
+import { formatPaise, formatSignedTxAmount, formatForeign } from '../lib/money';
+import { useAccountGaps, useBalanceGaps } from '../lib/accounts';
 import { queryKeys, useNeedsReviewTransactions } from '../lib/queries';
 
 function formatIstGreetingHeadline(): string {
@@ -92,6 +93,12 @@ export function DashboardPage() {
   const reviewHasMore = reviewQuery.data?.pagination.hasMore ?? false;
 
   const summary = summaryQuery.data;
+  const missing = (useAccountGaps().data?.length ?? 0) + (useBalanceGaps().data?.length ?? 0);
+  const extraTotals = summary ? [
+    ...(summary.transferredPaise ? [`${formatPaise(summary.transferredPaise)} moved between your accounts, not counted`] : []),
+    ...(summary.refundedPaise ? [`${formatPaise(summary.refundedPaise)} refunded, already taken off`] : []),
+    ...summary.foreign.map((f) => `${f.direction === 'debit' ? '−' : '+'} ${formatForeign(f)} in foreign payments, not counted`),
+  ] : [];
   const netPaise = summary ? summary.receivedPaise - summary.spentPaise : 0;
 
   const balances = balancesQuery.data ?? [];
@@ -186,6 +193,13 @@ export function DashboardPage() {
           </Link>
         ) : null}
 
+        {missing > 0 ? (
+          <Link to="/settings#accounts" className="finobix-card flex items-center justify-between gap-3 px-5 py-3.5 text-sm">
+            <span>{missing === 1 ? '1 thing is' : `${missing} things are`} missing for complete totals</span>
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold uppercase tracking-[0.04em]">Show <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /></span>
+          </Link>
+        ) : null}
+
         {/* First-run Empty Onboarding */}
         {isFirstRunEmpty ? (
           <section className="finobix-card-elevated p-6">
@@ -200,7 +214,7 @@ export function DashboardPage() {
             </p>
             <div className="mt-5 grid gap-4 md:grid-cols-3">
               <Link
-                to="/settings"
+                to="/setup"
                 className="group rounded-[12px] border border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] p-4 transition hover:border-[var(--color-border-focus)]"
               >
                 <div className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-[var(--color-border-faded)] bg-[var(--color-surface)] text-[#42C251]">
@@ -480,6 +494,17 @@ export function DashboardPage() {
                         NET
                       </span>
                     </div>
+
+                    {extraTotals.length ? (
+                      <ul className="space-y-1 text-xs text-[var(--color-ink-secondary)]">
+                        {extraTotals.map((text) => <li key={text}>{text}</li>)}
+                      </ul>
+                    ) : null}
+                    {summary?.waitingCount ? (
+                      <Link to="/review" className="block text-xs font-semibold text-[var(--color-warning-text)] underline">
+                        {summary.waitingPaise ? formatPaise(summary.waitingPaise) : `${summary.waitingCount} foreign payment${summary.waitingCount === 1 ? '' : 's'}`} waiting for review, not counted yet
+                      </Link>
+                    ) : null}
                   </div>
                 </div>
 
@@ -777,7 +802,7 @@ export function DashboardPage() {
                         : 'text-[var(--color-positive-text)]'
                     }`}
                   >
-                    {formatSignedPaise(tx.amountPaise, tx.direction)}
+                    {formatSignedTxAmount(tx)}
                   </span>
 
                   <div className="flex flex-wrap items-center justify-end gap-1.5">

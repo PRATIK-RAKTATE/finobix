@@ -1,5 +1,9 @@
 import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
 
+/** statement: a payment the user added from a bank statement. */
+export type ApiTransactionSource = TransactionSource | 'statement';
+export interface ForeignAmount { currency: string; amountMinor: number; decimals: number }
+
 const DEFAULT_API_URL = 'http://localhost:4000';
 const TOKEN_STORAGE_KEY = 'finobix_access_token';
 
@@ -74,6 +78,7 @@ export interface AiSettings {
   version: number;
   prompts: AiPrompts;
   categories: AiCategorySetting[];
+  aiCategorization: boolean;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -83,6 +88,7 @@ export interface AiSettingsView {
   defaults: { prompts: AiPrompts; categories: AiCategorySetting[] };
   placeholder: string;
   rendered: AiPrompts;
+  aiCategorizationWarning: string;
 }
 
 export interface AuthResponse {
@@ -94,7 +100,7 @@ export interface AuthResponse {
 
 export interface ApiTransaction {
   id: string;
-  source: TransactionSource;
+  source: ApiTransactionSource;
   direction: TransactionDirection;
   amountPaise: number;
   currency: 'INR';
@@ -111,6 +117,16 @@ export interface ApiTransaction {
   status: 'confirmed' | 'needs_review';
   note: string | null;
   captureId: string | null;
+  /** Set for foreign payments; `amountPaise` is 0 until the rupee amount is known. */
+  foreignAmount: ForeignAmount | null;
+  /** The other side of the same money. */
+  link: { transactionId: string; kind: 'self_transfer' | 'possible_reversal' } | null;
+  /** The purchase this credit pays back. */
+  refundOf: string | null;
+  /** Confirmed without the user; can be taken back. */
+  confirmedBy: 'sources' | 'statement' | null;
+  onStatement: boolean;
+  notOnStatement: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -135,6 +151,15 @@ export interface ApiSummary {
   receivedPaise: number;
   count: number;
   byCategory: { categoryId: string; spentPaise: number; count: number }[];
+  /** Already taken off spentPaise. */
+  refundedPaise: number;
+  /** Between the user's own accounts; in neither total. */
+  transferredPaise: number;
+  /** Debits waiting for review; not in spentPaise. */
+  waitingPaise: number;
+  waitingCount: number;
+  /** Foreign payments without a rupee amount; in no rupee total. */
+  foreign: (ForeignAmount & { direction: TransactionDirection; count: number })[];
 }
 
 export type CaptureStatus = 'pending' | 'processing' | 'done' | 'no_transaction' | 'failed';
@@ -192,6 +217,7 @@ export interface ApiEmailTransaction {
   direction: TransactionDirection;
   amountPaise: number;
   currency: 'INR';
+  foreignAmount: ForeignAmount | null;
   counterparty: string | null;
   categoryId: string;
   status: 'confirmed' | 'needs_review';
@@ -482,7 +508,7 @@ export const api = {
     to?: string;
     direction?: TransactionDirection;
     categoryId?: string;
-    source?: TransactionSource;
+    source?: ApiTransactionSource;
     status?: 'confirmed' | 'needs_review';
     search?: string;
     institution?: string;
@@ -546,7 +572,8 @@ export const api = {
       direction?: TransactionDirection;
       amountPaise?: number;
       occurredAt?: string;
-      status?: 'confirmed';
+      /** needs_review only takes back an automatic confirmation. */
+      status?: 'confirmed' | 'needs_review';
     },
   ): Promise<ApiTransaction> {
     const res = await request<ApiTransaction>(`/v1/transactions/${encodeURIComponent(id)}`, {
@@ -554,6 +581,16 @@ export const api = {
       body: JSON.stringify(patch),
     });
     return res.data;
+  },
+
+  /** Not a transfer or reversal after all. */
+  async unlinkTransaction(id: string): Promise<ApiTransaction> {
+    return (await request<ApiTransaction>(`/v1/transactions/${encodeURIComponent(id)}/link`, { method: 'DELETE' })).data;
+  },
+
+  /** Which purchase a refund pays back; null removes the link. */
+  async setRefundOf(id: string, transactionId: string | null): Promise<ApiTransaction> {
+    return (await request<ApiTransaction>(`/v1/transactions/${encodeURIComponent(id)}/refund-of`, { method: 'PUT', body: JSON.stringify({ transactionId }) })).data;
   },
 
   async deleteTransaction(id: string): Promise<void> {
@@ -697,6 +734,11 @@ export const api = {
   }): Promise<AiSettings> {
     const res = await request<AiSettings>('/v1/admin/ai-settings', { method: 'PUT', body: JSON.stringify(input) });
     return res.data;
+  },
+
+  /** Turning it on costs money, so the server wants the warning acknowledged. */
+  async setAiCategorization(enabled: boolean): Promise<AiSettings> {
+    return (await request<AiSettings>('/v1/admin/ai-settings/categorization', { method: 'PUT', body: JSON.stringify(enabled ? { enabled, acknowledgeCost: true } : { enabled }) })).data;
   },
 
   async getAiSettingsHistory(): Promise<(Omit<AiSettings, 'updatedAt' | 'updatedBy'> & { updatedAt: string; updatedBy: string })[]> {

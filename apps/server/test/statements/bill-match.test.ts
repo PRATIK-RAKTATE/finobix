@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { MongoClient, type Db } from 'mongodb';
 import { amountsIn, invoiceLinks, last4In, MATCH_VERSION, refsIn, senderDomain } from '../../src/mail/match-index.js';
-import { BillMatcher, billCollections, merchantHit, merchantTokens, rowKeys, rowRefs, type BillCollections } from '../../src/statements/bill-matcher.js';
+import { BillMatcher, billCollections, merchantKeyOf, rowKeys, rowRefs, type BillCollections } from '../../src/statements/bill-matcher.js';
+import { AccountsService } from '../../src/accounts/service.js';
+import { CryptoService } from '../../src/email/services/crypto.service.js';
+import { merchantHit, merchantTokens } from '../../src/shared/merchant.js';
+import { assignBills } from '../../src/statements/assign.js';
 import type { BillVerifier, VerifyAnswer, VerifyInput } from '../../src/statements/bill-verify.js';
 import { freshExtraction, statementCollections, type StatementCollections, type StatementDoc, type StoredRow } from '../../src/statements/extractor.js';
 
@@ -17,6 +21,15 @@ test('mail keys: amounts, references, card digits, sender domain, invoice links'
   assert.equal(senderDomain('noreply@alerts.hdfcbank.net'), 'hdfcbank.net');
   assert.equal(senderDomain('auto-confirm@mail.amazon.co.in'), 'amazon.co.in');
   assert.deepEqual(invoiceLinks('<a href="https://x.in/inv/1?a=1&amp;b=2">Download invoice</a> <a href="https://x.in/home">Home</a>', ''), ['https://x.in/inv/1?a=1&b=2']);
+});
+
+test('card digits: masked phone and customer numbers are not cards; common account formats are read (B5)', () => {
+  assert.deepEqual(last4In('Registered mobile XXXXXX4321'), []);
+  assert.deepEqual(last4In('Customer ID: XXXX9999, consumer no. ****8888, phone no XXXXXX7777'), []);
+  assert.deepEqual(last4In('Registered mobile XXXXXX4321. Paid with card ending 1111'), ['1111']);
+  assert.deepEqual(last4In('A/c X9876 debited'), ['9876']);
+  assert.deepEqual(last4In('A/c no. 1234 debited'), ['1234']);
+  assert.deepEqual(last4In('your account ...1234 was debited'), ['1234']);
 });
 
 test('row helpers: merchant words without gateways, refs from narration, stable keys for identical rows', () => {
@@ -194,4 +207,155 @@ test('many candidates: rounds of 5, then a final round picks exactly one; the re
   assert.deepEqual(confirmed.map((b) => b.mail.subject), ['Order 7']);
   assert.equal(confirmed[0].attachmentId !== null, true, 'the bill PDF is the download');
   assert.ok(bills.filter((b) => b.mail.subject !== 'Order 7').every((b) => b.ai && b.ai.verdict !== 'same_payment'));
+});
+
+test('phone numbers are not references; a payment reference still is (B4)', () => {
+  const refs = (narration: string) => rowRefs({ ref: null, narration });
+  assert.deepEqual(refs('UPI-SHOP-9876543210@ybl-628709907888'), ['628709907888']);
+  assert.deepEqual(refs('UPI/919876543210@okaxis/PAYMENT'), []);
+  assert.deepEqual(refs('PAID TO 9876543210'), []);
+});
+
+test('rules confirm only when reference, amount and date agree; the wrong month never confirms (B4)', { skip }, async () => {
+  const row = { date: '2026-10-14', narration: 'BSNL 631710376799 UTILITIES', ref: null, direction: 'debit' as const, amountPaise: 58900 };
+  const old = (u: string) => mail(u, { date: at('2026-10-14', -117), from: 'ebill@bsnl.co.in', subject: 'BSNL June bill', type: 'bill', body: 'Account 631710376799 Rs 612.00' });
+  // Only the old bill exists: it stays a suggestion.
+  const only = await statement('b4a', [row]);
+  await db.collection('mail_messages').insertOne(old('b4a') as never);
+  await new BillMatcher(db, c, null).matchStatement(only);
+  assert.ok((await billsOf(only._id)).every((b) => b.status === 'candidate'));
+  // With this month's bill of the right amount, that one is confirmed and the old one is not offered.
+  const both = await statement('b4b', [row]);
+  await db.collection('mail_messages').insertMany([
+    old('b4b'), mail('b4b', { date: at('2026-10-14', -6), from: 'ebill@bsnl.co.in', subject: 'BSNL October bill', type: 'bill', body: 'Account 631710376799 Rs 589.00' }),
+  ] as never[]);
+  await new BillMatcher(db, c, null).matchStatement(both);
+  assert.deepEqual((await billsOf(both._id)).map((b) => [b.mail.subject, b.status, b.decidedBy]), [['BSNL October bill', 'confirmed', 'rules']]);
+});
+
+test('a dollar charge confirms against its dollar invoice, and a dollar bill never counts as the same rupees (B9)', { skip }, async () => {
+  const usd = (amountMinor: number) => ({ currency: 'USD', amountMinor, decimals: 2 });
+  const doc = await statement('b9', [
+    { date: '2026-10-05', narration: 'CLOUDHOST SAN FRANCISCO', ref: null, direction: 'debit', amountPaise: 55712, foreignAmount: usd(645) },
+    { date: '2026-10-05', narration: 'CLOUDHOST ADDON', ref: null, direction: 'debit', amountPaise: 50000 },
+  ]);
+  const invoice = (subject: string, amount: number) => ({
+    ...mail('b9', { date: at('2026-10-05'), from: 'billing@cloudhost.io', subject, type: 'invoice', body: `Total $${(amount / 100).toFixed(2)}`, pdfAmounts: [amount] }),
+    extract: { amountPaise: null, foreignAmount: usd(amount), reference: null, invoiceNo: null, merchant: 'Cloudhost' },
+  });
+  await db.collection('mail_messages').insertMany([invoice('Invoice 6.45', 645), invoice('Invoice 7.45', 745), invoice('Invoice 500', 50000)] as never[]);
+  const verifier = new FakeVerifier((input) => input.candidates.map((x) => ({ verdict: 'same_payment', proofKind: 'invoice', amountShown: Number(x.subject.split(' ')[1]) })));
+  await new BillMatcher(db, c, verifier).matchStatement(doc);
+  const bills = await billsOf(doc._id);
+  assert.deepEqual(bills.filter((b) => b.status === 'confirmed').map((b) => [b.rowIndex, b.mail.subject]), [[0, 'Invoice 6.45']]);
+  assert.ok(!bills.some((b) => b.rowIndex === 1 && b.reasons.some((r) => r.startsWith('Same amount'))), 'USD 500.00 is not Rs 500.00');
+  assert.equal(verifier.calls[0].row.foreignAmount, 'USD 6.45');
+});
+
+test('assignment: the best total for the whole statement; near-equal swaps are left open (D2)', () => {
+  const greedy = assignBills([{ row: 'a', mail: '1', score: 80 }, { row: 'a', mail: '2', score: 75 }, { row: 'b', mail: '1', score: 78 }]);
+  assert.deepEqual([...greedy.assigned].sort(), [['a', '2'], ['b', '1']]);
+  assert.equal(greedy.contested.size, 0);
+  const tie = assignBills([{ row: 'a', mail: '1', score: 50 }, { row: 'a', mail: '2', score: 50 }, { row: 'b', mail: '1', score: 50 }, { row: 'b', mail: '2', score: 50 }]);
+  assert.deepEqual([...tie.contested.get('a')!].sort(), ['1', '2']);
+  // Same answer as trying every combination.
+  let seed = 7;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let round = 0; round < 200; round++) {
+    const rows = ['a', 'b', 'c', 'd'].slice(0, 1 + Math.floor(random() * 4));
+    const mails = ['1', '2', '3', '4'].slice(0, 1 + Math.floor(random() * 4));
+    const edges = rows.flatMap((row) => mails.filter(() => random() < 0.7).map((m) => ({ row, mail: m, score: 30 + Math.floor(random() * 70) })));
+    const score = (row: string, m: string) => edges.find((e) => e.row === row && e.mail === m)!.score;
+    const best = (i: number, free: string[]): number => (i === rows.length ? 0 : Math.max(best(i + 1, free),
+      ...edges.filter((e) => e.row === rows[i] && free.includes(e.mail)).map((e) => e.score + best(i + 1, free.filter((m) => m !== e.mail)))));
+    const { assigned } = assignBills(edges);
+    assert.equal(new Set(assigned.values()).size, assigned.size);
+    assert.equal([...assigned].reduce((sum, [r, m]) => sum + score(r, m), 0), best(0, mails));
+  }
+});
+
+const sameForAll = new FakeVerifier((input) => input.candidates.map(() => ({ verdict: 'same_payment', proofKind: 'receipt', amountShown: Number(input.row.amountRupees) })));
+
+test('two equal charges in one month each get their own bill, in any row order (D2)', { skip }, async () => {
+  const rows = [{ date: '2026-10-04', narration: 'STREAMBOX', ref: null, direction: 'debit' as const, amountPaise: 19900 }, { date: '2026-10-08', narration: 'STREAMBOX', ref: null, direction: 'debit' as const, amountPaise: 19900 }];
+  for (const [user, order] of [['d2a', rows], ['d2b', [...rows].reverse()]] as const) {
+    const doc = await statement(user, [...order]);
+    await db.collection('mail_messages').insertMany(['2026-10-04', '2026-10-08'].map((d) => mail(user, { date: at(d), from: 'billing@streambox.com', subject: `Receipt ${d}`, type: 'receipt', body: 'Paid Rs 199.00' })) as never[]);
+    await new BillMatcher(db, c, sameForAll).matchStatement(doc);
+    const confirmed = (await billsOf(doc._id)).filter((b) => b.status === 'confirmed').map((b) => [order[b.rowIndex].date, b.mail.subject]).sort();
+    assert.deepEqual(confirmed, [['2026-10-04', 'Receipt 2026-10-04'], ['2026-10-08', 'Receipt 2026-10-08']]);
+  }
+  // On the same day nothing tells them apart: both stay suggestions.
+  const twin = await statement('d2c', [rows[0], rows[0]]);
+  await db.collection('mail_messages').insertMany(['A', 'B'].map((x) => mail('d2c', { date: at('2026-10-04'), from: 'billing@streambox.com', subject: x, type: 'receipt', body: 'Paid Rs 199.00' })) as never[]);
+  await new BillMatcher(db, c, sameForAll).matchStatement(twin);
+  assert.ok((await billsOf(twin._id)).length && (await billsOf(twin._id)).every((b) => b.status === 'candidate'));
+});
+
+test('a linked mailbox and account add points but never confirm or exclude (D1)', { skip }, async () => {
+  const accounts = await AccountsService.create(db, new CryptoService('0123456789abcdef0123456789abcdef'));
+  await db.collection('email_accounts').insertOne({ _id: 'box1', userId: 'd1', email: 'a@example.com', status: 'connected' } as never);
+  const saved = await accounts.create('d1', { institution: 'HDFC', kind: 'credit_card', last4: '1111', name: null, parentAccountId: null, olderLast4: ['1000'], upiIds: [] });
+  await accounts.decideMailbox('d1', saved._id, 'box1', 'confirmed');
+  const doc = await statement('d1', [{ date: '2026-10-05', narration: 'GOODSTORE', ref: null, direction: 'debit', amountPaise: 90000 }]);
+  await accounts.chooseForStatement('d1', doc._id, saved._id);
+  const linked = (await c.documents.findOne({ _id: doc._id }))!;
+  const m = (subject: string, accountId: string, body: string) => ({ ...mail('d1', { date: at('2026-10-05'), from: 'shop@goodstore.in', subject, type: 'receipt', body }), accountId });
+  await db.collection('mail_messages').insertMany([m('linked', 'box1', 'Rs 900.00 card ending 1000'), m('other', 'box2', 'Rs 900.00 card ending 1000')] as never[]);
+  await new BillMatcher(db, c, null, accounts).matchStatement(linked);
+  const [first, second] = await billsOf(doc._id);
+  assert.deepEqual([first.mail.subject, second.mail.subject, first.score - second.score], ['linked', 'other', 5]);
+  assert.ok(second.reasons.includes('Mentions card ··1000'), 'a replaced card is not a different card');
+  assert.ok([first, second].every((b) => b.status === 'candidate'));
+});
+
+test('a confirmed sender is remembered for that merchant and user; a rejection undoes it (D4)', { skip }, async () => {
+  const row = (date: string) => ({ date, narration: 'RAZ*Hashlabs', ref: null, direction: 'debit' as const, amountPaise: 354000 });
+  const key = merchantKeyOf('RAZ*Hashlabs')!;
+  const decision = (id: string, userId: string, status: 'confirmed' | 'rejected') => ({ _id: id, userId, statementId: 'old', rowKey: id, merchantKey: key, decidedBy: 'user', status, mailId: id, mail: { fromEmail: 'Pay@Ledgerly.io' } });
+  const run = async (user: string) => {
+    const doc = await statement(user, [row('2026-10-05')]);
+    await db.collection('mail_messages').insertMany([
+      mail(user, { date: at('2026-10-05'), from: 'news@other.in', subject: 'other', type: 'receipt', body: 'Rs 3,540.00' }),
+      mail(user, { date: at('2026-10-06'), from: 'pay@ledgerly.io', subject: 'learned', type: 'receipt', body: 'Rs 3,540.00' }),
+    ] as never[]);
+    await new BillMatcher(db, c, null).matchStatement(doc);
+    return billsOf(doc._id);
+  };
+  await c.bills.insertMany([decision('l1', 'd4a', 'confirmed'), decision('l2', 'd4c', 'confirmed'), decision('l3', 'd4c', 'rejected')] as never[]);
+  const [first] = await run('d4a');
+  assert.equal(first.mail.subject, 'learned');
+  assert.equal(first.status, 'candidate', 'never confirmed on this alone');
+  const reason = 'You confirmed this sender for this merchant before';
+  for (const user of ['d4b', 'd4c']) assert.ok(!(await run(user)).some((b) => b.reasons.includes(reason)), user);
+});
+
+test('one bill for two charges, and two bills for one charge, only when the amounts add up (D6)', { skip }, async () => {
+  const pay = (date: string, amountPaise: number) => ({ date, narration: 'HOMENEEDS', ref: null, direction: 'debit' as const, amountPaise });
+  const doc = await statement('d6', [pay('2026-10-05', 100000), pay('2026-10-09', 200000), pay('2026-10-12', 50000)]);
+  const m = (subject: string, body: string) => mail('d6', { date: at('2026-10-04'), from: 'bills@homeneeds.in', subject, type: 'bill', body });
+  const [big, a, b] = [m('big', 'Total Rs 3,000.00'), m('a', 'Rs 200.00'), m('b', 'Rs 300.00')];
+  await db.collection('mail_messages').insertMany([big, a, b] as never[]);
+  const matcher = new BillMatcher(db, c, null);
+  const rows = await c.rows.find({ statementId: doc._id }).sort({ index: 1 }).toArray();
+  assert.deepEqual((await matcher.splitSuggestions(doc, rows)).map((x) => [x.mailId, x.rowIndexes]), [[big._id, [0, 1]]]);
+  await assert.rejects(matcher.confirmSplit(doc, rows, [0, 2], big._id as string), /do not add up/);
+  await matcher.confirmSplit(doc, rows, [0, 1], big._id as string);
+  await assert.rejects(matcher.confirmCombined(doc, rows[0], rowKeys(rows)[0], [a._id, b._id] as string[]), /do not add up/);
+  await matcher.confirmCombined(doc, rows[2], rowKeys(rows)[2], [a._id, b._id] as string[]);
+  // Matching again keeps the user's groups.
+  await matcher.matchStatement(doc);
+  const confirmed = (await billsOf(doc._id)).filter((x) => x.status === 'confirmed');
+  assert.deepEqual(confirmed.map((x) => [x.rowIndex, x.mail.subject, x.group]).sort(), [[0, 'big', 'split'], [1, 'big', 'split'], [2, 'a', 'combined'], [2, 'b', 'combined']]);
+});
+
+test('charges no stored mail can cover are left out of the coverage (E6)', { skip }, async () => {
+  const row = (date: string) => ({ date, narration: 'GOODSTORE', ref: null, direction: 'debit' as const, amountPaise: 90000 });
+  const doc = await statement('e6', [row('2026-01-10'), row('2026-10-05')]);
+  await db.collection('mail_messages').insertOne(mail('e6', { date: at('2026-10-05'), from: 'shop@goodstore.in', subject: 's', type: 'receipt', body: 'Rs 900.00' }) as never);
+  const matcher = new BillMatcher(db, c, null);
+  const cov = await matcher.matchStatement(doc);
+  assert.deepEqual([cov.debitRows, cov.noEmail], [1, 1]);
+  const none = await matcher.matchStatement(await statement('e6-nobody', [row('2026-10-05')]));
+  assert.deepEqual([none.debitRows, none.noEmail], [0, 1]);
 });

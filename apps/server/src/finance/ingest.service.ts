@@ -250,6 +250,8 @@ export class IngestService {
           institution: fresh.institution,
           accountKind: fresh.accountKind,
           accountLast4: fresh.accountLast4,
+          cardLast4: fresh.cardLast4 ?? null,
+          financeAccountId: await this.transactions.financeAccountId(raw.userId, fresh),
           channel: fresh.channel,
           counterparty: fresh.counterparty,
           reference: fresh.reference,

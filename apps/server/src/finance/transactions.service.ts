@@ -1,13 +1,18 @@
 import { INSTITUTIONS } from '@finobix/constants';
-import { dedupeTransactions } from '@finobix/parsers';
+import { referencesConflict } from '@finobix/parsers';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import type { AccountBalance, AccountKind, Transaction } from '@finobix/contracts';
 import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
 import { CategoryRulesService } from './category-rules.service.js';
-import type { BalanceDoc, FinanceCollections, TransactionDoc } from './models.js';
+import type { AccountsService } from '../accounts/service.js';
+import { merchantHit, merchantTokens } from '../shared/merchant.js';
+import type { BalanceDoc, FinanceCollections, TransactionDoc, TransactionLink } from './models.js';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+const DAY = 86_400_000;
+/** A refund is looked for among purchases this far back. */
+const REFUND_DAYS = 180;
 
 export function institutionKey(value: string): string {
   const normalized = value.trim().toUpperCase();
@@ -31,6 +36,8 @@ export function toApi(doc: TransactionDoc) {
     institution: doc.institution,
     accountKind: doc.accountKind,
     accountLast4: doc.accountLast4,
+    cardLast4: doc.cardLast4 ?? null,
+    financeAccountId: doc.financeAccountId ?? null,
     channel: doc.channel,
     counterparty: doc.counterparty,
     reference: doc.reference,
@@ -40,6 +47,11 @@ export function toApi(doc: TransactionDoc) {
     status: doc.status,
     note: doc.note,
     captureId: doc.captureId,
+    link: doc.link ?? null,
+    refundOf: doc.refundOf ?? null,
+    confirmedBy: doc.confirmedBy ?? null,
+    onStatement: !!doc.statement,
+    notOnStatement: !!doc.notOnStatement,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -76,10 +88,12 @@ export function fromParsed(tx: Transaction, sourceRef: string): NewTransaction {
     institution: tx.institution,
     accountKind: tx.accountKind,
     accountLast4: tx.accountLast4,
+    cardLast4: tx.cardLast4 ?? null,
     channel: tx.channel,
     counterparty: tx.counterparty,
     reference: tx.reference,
     balancePaise: tx.balancePaise,
+    ...(tx.refund ? { refund: true } : {}),
     categoryId: tx.categoryId,
     categorySource: 'rule',
     status: 'confirmed',
@@ -104,7 +118,16 @@ export interface ListQuery {
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export class TransactionsService {
-  constructor(private readonly c: FinanceCollections, private readonly rules = new CategoryRulesService(c)) {}
+  constructor(
+    private readonly c: FinanceCollections,
+    private readonly rules = new CategoryRulesService(c),
+    private readonly accountsService?: AccountsService,
+  ) {}
+
+  /** The saved account these details belong to; null when unclear. */
+  async financeAccountId(userId: string, tx: Pick<TransactionDoc, 'institution' | 'accountKind' | 'accountLast4' | 'cardLast4'>): Promise<string | null> {
+    return await this.accountsService?.forTransaction(userId, tx) ?? null;
+  }
 
   matchCategoryRule(userId: string, counterparty: string | null) {
     return this.rules.match(userId, counterparty);
@@ -112,11 +135,12 @@ export class TransactionsService {
 
   /**
    * The same spend often arrives twice: bank SMS + UPI app SMS, or SMS + email.
-   * Matches on reference number, or on amount + direction + account within 10 minutes.
+   * Matches on reference number + direction, or on amount + direction + account within 10 minutes
+   * unless the two references prove different payments.
    */
-  async findDuplicate(userId: string, tx: NewTransaction): Promise<TransactionDoc | null> {
+  async findDuplicate(userId: string, tx: NewTransaction, differs: (t: TransactionDoc) => boolean = () => false): Promise<TransactionDoc | null> {
     if (tx.reference) {
-      const byRef = await this.c.transactions.findOne({ userId, reference: tx.reference, deletedAt: null });
+      const byRef = await this.c.transactions.findOne({ userId, reference: tx.reference, direction: tx.direction, deletedAt: null });
       if (byRef) return byRef;
     }
     const filter: Filter<TransactionDoc> = {
@@ -131,29 +155,138 @@ export class TransactionsService {
         $lte: new Date(tx.occurredAt.getTime() + DUPLICATE_WINDOW_MS),
       },
     };
-    if (tx.accountLast4) filter.accountLast4 = { $in: [tx.accountLast4, null] };
-    return this.c.transactions.findOne(filter);
+    if (tx.accountLast4) {
+      const digits = [tx.accountLast4, ...(tx.cardLast4 ? [tx.cardLast4] : [])];
+      filter.$or = [{ accountLast4: { $in: [...digits, null] } }, { cardLast4: { $in: digits } }];
+    }
+    const near = await this.c.transactions.find(filter).sort({ occurredAt: 1, _id: 1 }).toArray();
+    return near.find((t) => !referencesConflict(t.reference, tx.reference) && !differs(t)) ?? this.findFromStatement(userId, tx);
   }
 
-  /** Statement rows carry a date rather than a timestamp, so require a matching account or reference. */
-  async findStatementDuplicate(userId: string, tx: NewTransaction): Promise<TransactionDoc | null> {
-    if (tx.reference) {
-      const exact = await this.c.transactions.findOne({ userId, deletedAt: null, direction: tx.direction, reference: tx.reference });
-      if (exact) return exact;
-    }
-    if (!tx.accountLast4 || !tx.institution) return null;
-    const candidates = await this.c.transactions.find({
-      userId, deletedAt: null, source: { $in: ['sms', 'email', 'manual'] },
-      amountPaise: tx.amountPaise, direction: tx.direction, accountLast4: tx.accountLast4,
-      occurredAt: { $gte: tx.occurredAt, $lt: new Date(tx.occurredAt.getTime() + 86_400_000) },
-      ...(tx.balancePaise === null ? {} : { balancePaise: { $in: [tx.balancePaise, null] } }),
+  /** A message about a payment that a statement already added: same account and amount, posted up to 3 days later. */
+  private async findFromStatement(userId: string, tx: NewTransaction): Promise<TransactionDoc | null> {
+    if (!tx.accountLast4 || tx.source === 'statement') return null;
+    const at = tx.occurredAt.getTime();
+    const rows = await this.c.transactions.find({
+      userId, source: 'statement', deletedAt: null, 'statement.seen': { $ne: true }, amountPaise: tx.amountPaise, direction: tx.direction, accountLast4: tx.accountLast4,
+      occurredAt: { $gte: new Date(at - DAY), $lte: new Date(at + 4 * DAY) },
     }).toArray();
-    const institution = institutionKey(tx.institution);
-    const day = tx.occurredAt.toISOString();
-    // A statement row supplies the date without a time. Compare both records at that date.
-    return candidates.find(candidate => candidate.institution && institutionKey(candidate.institution) === institution
-      && (!tx.reference || !candidate.reference || tx.reference === candidate.reference)
-      && dedupeTransactions([{ ...candidate, occurredAt: day }, { ...tx, occurredAt: day }]).length === 1) ?? null;
+    return rows.filter((r) => !referencesConflict(r.reference, tx.reference)).sort((a, b) => Math.abs(a.occurredAt.getTime() - at) - Math.abs(b.occurredAt.getTime() - at))[0] ?? null;
+  }
+
+  /** Finds the other side of a transaction: a transfer between the user's accounts, a reversal, or the refunded purchase. */
+  private async relate(doc: TransactionDoc): Promise<TransactionDoc> {
+    if (doc.link || doc.refundOf || doc.relationByUser || doc.deletedAt) return doc;
+    const opposite = doc.direction === 'debit' ? 'credit' : 'debit';
+    const link = async (other: TransactionDoc, kind: TransactionLink['kind']) => {
+      const claimed = await this.c.transactions.updateOne({ _id: other._id, link: null, relationByUser: { $ne: true } }, { $set: { link: { transactionId: doc._id, kind }, updatedAt: new Date() } });
+      if (!claimed.modifiedCount) return doc;
+      const own = { link: { transactionId: other._id, kind } };
+      await this.c.transactions.updateOne({ _id: doc._id }, { $set: own });
+      return { ...doc, ...own };
+    };
+    if (doc.reference) {
+      const other = await this.c.transactions.findOne({ userId: doc.userId, deletedAt: null, reference: doc.reference, amountPaise: doc.amountPaise, direction: opposite, link: null, relationByUser: { $ne: true } });
+      if (other) {
+        const known = !!doc.accountLast4 && !!other.accountLast4;
+        const sameBank = !other.institution || !doc.institution || institutionKey(other.institution) === institutionKey(doc.institution);
+        const same = doc.financeAccountId && other.financeAccountId ? doc.financeAccountId === other.financeAccountId : other.accountLast4 === doc.accountLast4 && sameBank;
+        const linked = await link(other, known && !same ? 'self_transfer' : 'possible_reversal');
+        // The same reference came back to the same account: the payment was undone.
+        return known && same ? await this.payBack(linked, other) : linked;
+      }
+    }
+    const transfer = await this.otherAccountSide(doc, opposite);
+    if (transfer) return link(transfer, 'self_transfer');
+    const purchase = doc.direction === 'credit' && doc.refund ? await this.refundedPurchase(doc) : null;
+    return purchase ? this.setRefundOf(doc, purchase) : doc;
+  }
+
+  private payBack(doc: TransactionDoc, other: TransactionDoc) {
+    return doc.direction === 'credit' ? this.setRefundOf(doc, other) : this.setRefundOf(other, doc).then(() => doc);
+  }
+
+  private async setRefundOf(credit: TransactionDoc, purchase: TransactionDoc): Promise<TransactionDoc> {
+    const set: Partial<TransactionDoc> = { refundOf: purchase._id, ...(credit.categorySource === 'user' ? {} : { categoryId: purchase.categoryId }) };
+    await this.c.transactions.updateOne({ _id: credit._id }, { $set: { ...set, updatedAt: new Date() } });
+    return { ...credit, ...set };
+  }
+
+  /**
+   * The other side of a transfer that carries no shared reference: a card bill payment (credit on a saved credit card),
+   * or a payment to one of the user's own UPI IDs. Same amount within 3 days, and only when exactly one fits.
+   */
+  private async otherAccountSide(doc: TransactionDoc, opposite: 'debit' | 'credit'): Promise<TransactionDoc | null> {
+    if (!doc.financeAccountId || !this.accountsService || doc.refund || !doc.amountPaise) return null;
+    const accounts = new Map((await this.accountsService.list(doc.userId)).map((a) => [a._id, a]));
+    const ownUpi = new Set([...accounts.values()].flatMap((a) => a.upiIds));
+    const at = doc.occurredAt.getTime();
+    const near = await this.c.transactions.find({
+      userId: doc.userId, deletedAt: null, direction: opposite, amountPaise: doc.amountPaise, link: null, relationByUser: { $ne: true }, refund: { $ne: true },
+      financeAccountId: { $type: 'string', $ne: doc.financeAccountId }, occurredAt: { $gte: new Date(at - 3 * DAY), $lte: new Date(at + 3 * DAY) },
+    }).toArray();
+    const fits = near.filter((other) => {
+      const [debit, credit] = doc.direction === 'debit' ? [doc, other] : [other, doc];
+      return accounts.get(credit.financeAccountId!)?.kind === 'credit_card' || (!!debit.counterparty && ownUpi.has(debit.counterparty.toLowerCase()));
+    });
+    return fits.length === 1 ? fits[0] : null;
+  }
+
+  /** What is left of a purchase after the refunds already linked to it. */
+  private async unrefunded(purchase: TransactionDoc, exceptId?: string): Promise<number> {
+    const refunds = await this.c.transactions.find({ userId: purchase.userId, refundOf: purchase._id, deletedAt: null, _id: { $ne: exceptId ?? '' } }, { projection: { amountPaise: 1 } }).toArray();
+    return purchase.amountPaise - refunds.reduce((n, r) => n + r.amountPaise, 0);
+  }
+
+  /** The earlier purchase from the same merchant and account; null unless one clearly fits. */
+  private async refundedPurchase(credit: TransactionDoc): Promise<TransactionDoc | null> {
+    const words = merchantTokens(credit.counterparty ?? '');
+    if (!credit.reference && !words.length) return null;
+    const earlier = await this.c.transactions.find({
+      userId: credit.userId, deletedAt: null, direction: 'debit', amountPaise: { $gte: credit.amountPaise }, link: null,
+      occurredAt: { $gte: new Date(credit.occurredAt.getTime() - REFUND_DAYS * DAY), $lte: credit.occurredAt },
+    }).toArray();
+    const sameAccount = (p: TransactionDoc) => (credit.financeAccountId && p.financeAccountId ? credit.financeAccountId === p.financeAccountId
+      : !credit.accountLast4 || !p.accountLast4 || credit.accountLast4 === p.accountLast4);
+    const fits: { purchase: TransactionDoc; left: number }[] = [];
+    for (const purchase of earlier) {
+      const sameReference = !!credit.reference && credit.reference === purchase.reference;
+      if (!sameAccount(purchase) || (!sameReference && !merchantHit(words, purchase.counterparty ?? ''))) continue;
+      const left = await this.unrefunded(purchase);
+      if (sameReference && left >= credit.amountPaise) return purchase;
+      if (left >= credit.amountPaise) fits.push({ purchase, left });
+    }
+    const full = fits.filter((f) => f.left === credit.amountPaise);
+    return (full.length === 1 ? full[0] : fits.length === 1 ? fits[0] : null)?.purchase ?? null;
+  }
+
+  /** The user says which purchase a credit pays back; null removes the link. */
+  async chooseRefund(userId: string, id: string, purchaseId: string | null): Promise<TransactionDoc> {
+    const credit = await this.get(userId, id);
+    if (!purchaseId) return this.update(userId, id, { refundOf: null, relationByUser: true });
+    const purchase = await this.get(userId, purchaseId);
+    if (credit.direction !== 'credit' || purchase.direction !== 'debit') throw new ApiError('VALIDATION_ERROR', 'Link a credit to the purchase it pays back.');
+    if (credit.link?.kind === 'self_transfer' || purchase.link?.kind === 'self_transfer') throw new ApiError('VALIDATION_ERROR', 'A transfer between your accounts is not a refund.');
+    if (await this.unrefunded(purchase, credit._id) < credit.amountPaise) throw new ApiError('VALIDATION_ERROR', 'The refunds would be more than the purchase.');
+    await this.setRefundOf(credit, purchase);
+    return this.update(userId, id, { relationByUser: true });
+  }
+
+  /** The user says that a payment and its linked record do not belong together. */
+  async unlink(userId: string, id: string): Promise<TransactionDoc> {
+    const doc = await this.get(userId, id);
+    if (doc.link) {
+      const pair = [doc._id, doc.link.transactionId];
+      await this.c.transactions.updateMany({ userId, _id: { $in: pair } }, { $set: { link: null, relationByUser: true, updatedAt: new Date() } });
+      // A reversal also counted as a refund of the other side.
+      await this.c.transactions.updateMany({ userId, _id: { $in: pair }, refundOf: { $in: pair } }, { $set: { refundOf: null } });
+    }
+    return this.get(userId, id);
+  }
+
+  /** Looks again for transfers and refunds, after the user's accounts changed. */
+  async relateAll(userId: string): Promise<void> {
+    for await (const doc of this.c.transactions.find({ userId, deletedAt: null, direction: 'credit', link: null, refundOf: null })) await this.relate(doc);
   }
 
   /**
@@ -163,21 +296,32 @@ export class TransactionsService {
   async insert(
     userId: string,
     tx: NewTransaction,
-    options: { checkDuplicates: boolean },
+    /** `differs`: what else shows that a payment of the same amount and time is another one. */
+    options: { checkDuplicates: boolean; differs?: (t: TransactionDoc) => boolean },
   ): Promise<{ doc: TransactionDoc; created: boolean; duplicateOf?: string }> {
     const existing = await this.c.transactions.findOne({ userId, source: tx.source, sourceRef: tx.sourceRef });
     if (existing) return { doc: existing, created: false };
     if (options.checkDuplicates) {
-      const dup = await this.findDuplicate(userId, tx);
+      const dup = await this.findDuplicate(userId, tx, options.differs);
       if (dup) {
         // Keep the richer record: fill fields the first message didn't have.
         const fill: Partial<TransactionDoc> = {};
         if (!dup.counterparty && tx.counterparty) fill.counterparty = tx.counterparty;
         if (!dup.reference && tx.reference) fill.reference = tx.reference;
         if (dup.balancePaise === null && tx.balancePaise !== null) fill.balancePaise = tx.balancePaise;
-        if (!dup.accountLast4 && tx.accountLast4) fill.accountLast4 = tx.accountLast4;
+        if (!dup.accountLast4 && tx.accountLast4) Object.assign(fill, { accountLast4: tx.accountLast4, accountKind: tx.accountKind });
+        if (!dup.institution && tx.institution) fill.institution = tx.institution;
+        // The card message named only the card; this one names its bank account too.
+        if (!dup.cardLast4 && tx.cardLast4) Object.assign(fill, { accountLast4: tx.accountLast4, accountKind: tx.accountKind, cardLast4: tx.cardLast4 });
+        if (fill.accountLast4 || fill.institution) fill.financeAccountId = await this.financeAccountId(userId, { ...dup, ...fill });
+        if (dup.source === 'statement' && dup.statement) fill.statement = { ...dup.statement, seen: true };
+        // Read by AI from an email, and now a bank message reports the same payment on the same account.
+        if (dup.status === 'needs_review' && !dup.keepInReview && tx.status === 'confirmed' && tx.source !== dup.source
+          && tx.amountPaise === dup.amountPaise && !!tx.accountLast4 && tx.accountLast4 === dup.accountLast4) {
+          Object.assign(fill, { status: 'confirmed', confirmedBy: 'sources' });
+        }
         if (Object.keys(fill).length) await this.c.transactions.updateOne({ _id: dup._id }, { $set: { ...fill, updatedAt: new Date() } });
-        return { doc: dup, created: false, duplicateOf: dup._id };
+        return { doc: { ...dup, ...fill }, created: false, duplicateOf: dup._id };
       }
     }
     const now = new Date();
@@ -187,6 +331,7 @@ export class TransactionsService {
       captureId: null,
       requestHash: null,
       ...tx,
+      financeAccountId: tx.financeAccountId ?? await this.financeAccountId(userId, tx),
       ...(rule && { categoryId: rule.categoryId, categorySource: 'rule', categoryRuleId: rule._id }),
       _id: randomUUID(),
       userId,
@@ -197,7 +342,7 @@ export class TransactionsService {
     };
     try {
       await this.c.transactions.insertOne(doc);
-      return { doc, created: true };
+      return { doc: await this.relate(doc), created: true };
     } catch (error) {
       if ((error as { code?: number }).code !== 11000) throw error;
       // Lost a race with a concurrent insert of the same source item.
@@ -278,11 +423,20 @@ export class TransactionsService {
   async softDelete(userId: string, id: string): Promise<void> {
     const res = await this.c.transactions.updateOne({ _id: id, userId, deletedAt: null }, { $set: { deletedAt: new Date() } });
     if (res.matchedCount === 0) throw new ApiError('RESOURCE_NOT_FOUND', 'Transaction not found.');
+    // Nothing may point at a deleted record.
+    await this.c.transactions.updateMany({ userId, 'link.transactionId': id }, { $set: { link: null } });
+    await this.c.transactions.updateMany({ userId, refundOf: id }, { $set: { refundOf: null } });
   }
 
+  /**
+   * Totals of confirmed transactions. Transfers between the user's own accounts (card bill payments too) are neither
+   * spending nor income and are reported apart; a refund lowers the spending of its purchase's category.
+   */
   async summary(userId: string, from?: Date, to?: Date) {
-    const match: Filter<TransactionDoc> = { userId, deletedAt: null, status: 'confirmed' };
-    if (from || to) match.occurredAt = { ...(from ? { $gte: from } : {}), ...(to ? { $lt: to } : {}) };
+    const period: Filter<TransactionDoc> = { userId, deletedAt: null };
+    if (from || to) period.occurredAt = { ...(from ? { $gte: from } : {}), ...(to ? { $lt: to } : {}) };
+    const all: Filter<TransactionDoc> = { ...period, status: 'confirmed' };
+    const match: Filter<TransactionDoc> = { ...all, 'link.kind': { $ne: 'self_transfer' } };
     // Foreign payments without a rupee amount are reported separately, per currency, never added to rupee totals.
     const unconverted: Filter<TransactionDoc> = { amountPaise: 0, foreignAmount: { $type: 'object' } };
     const foreignRows = await this.c.transactions
@@ -299,25 +453,39 @@ export class TransactionsService {
       ])
       .toArray();
     const rows = await this.c.transactions
-      .aggregate<{ _id: { direction: string; categoryId: string }; totalPaise: number; count: number }>([
+      .aggregate<{ _id: { direction: string; categoryId: string; refund: boolean }; totalPaise: number; count: number }>([
         { $match: { ...match, $nor: [unconverted] } },
-        { $group: { _id: { direction: '$direction', categoryId: '$categoryId' }, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } },
+        { $group: { _id: { direction: '$direction', categoryId: '$categoryId', refund: { $eq: [{ $type: '$refundOf' }, 'string'] } }, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } },
       ])
       .toArray();
     let spentPaise = 0;
     let receivedPaise = 0;
     let count = 0;
-    const byCategory: { categoryId: string; spentPaise: number; count: number }[] = [];
+    let refundedPaise = 0;
+    const categories = new Map<string, { categoryId: string; spentPaise: number; count: number }>();
     for (const r of rows) {
       count += r.count;
-      if (r._id.direction === 'debit') {
-        spentPaise += r.totalPaise;
-        byCategory.push({ categoryId: r._id.categoryId, spentPaise: r.totalPaise, count: r.count });
-      } else receivedPaise += r.totalPaise;
+      const refund = r._id.direction === 'credit' && r._id.refund;
+      if (r._id.direction === 'credit' && !refund) { receivedPaise += r.totalPaise; continue; }
+      const spent = refund ? -r.totalPaise : r.totalPaise;
+      if (refund) refundedPaise += r.totalPaise;
+      spentPaise += spent;
+      const c = categories.get(r._id.categoryId) ?? { categoryId: r._id.categoryId, spentPaise: 0, count: 0 };
+      categories.set(r._id.categoryId, { ...c, spentPaise: c.spentPaise + spent, count: c.count + (refund ? 0 : r.count) });
     }
+    const byCategory = [...categories.values()];
+    const sum = async (filter: Filter<TransactionDoc>) =>
+      (await this.c.transactions.aggregate<{ totalPaise: number; count: number }>([{ $match: filter }, { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }]).toArray())[0] ?? { totalPaise: 0, count: 0 };
+    const [transfers, waiting] = await Promise.all([
+      sum({ ...all, direction: 'debit', 'link.kind': 'self_transfer' }),
+      sum({ ...period, status: 'needs_review', direction: 'debit' }),
+    ]);
     byCategory.sort((a, b) => b.spentPaise - a.spentPaise);
     const foreign = foreignRows.map((r) => ({ ...r._id, amountMinor: r.amountMinor, count: r.count }));
-    return { spentPaise, receivedPaise, count, byCategory, foreign };
+    return {
+      spentPaise, receivedPaise, count, byCategory, foreign, refundedPaise, transferredPaise: transfers.totalPaise,
+      waitingPaise: waiting.totalPaise, waitingCount: waiting.count,
+    };
   }
 
   /** Latest reported balance per account. */

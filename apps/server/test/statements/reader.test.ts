@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  amountsInText, checkTotals, disagreements, normaliseRows, readingProblems, transactionLikeLines, type ChunkRead, type Row, type StatementMeta,
+  amountsInText, checkTotals, disagreements, groundForeign, normaliseRows, readingProblems, transactionLikeLines, type ChunkRead, type Row, type StatementMeta,
 } from '../../src/statements/reader.js';
 
 // Made-up rows in the layouts of real Indian card statements (HDFC, Axis, AMEX).
@@ -93,4 +93,17 @@ test('two readings that disagree name the row', () => {
   const found = disagreements(a, b);
   assert.equal(found.length, 1);
   assert.match(found[0], /₹2,713\.00/);
+});
+
+test('a foreign amount is kept only when its currency is known and it is printed on the page (B9)', () => {
+  const r = { page: 1, date: '2026-09-30', narration: 'SAMPLE SUB', ref: null, debit: 2001.48, credit: null, balance: null };
+  const read = (foreignCurrency: string | null, foreignAmount: number | null): ChunkRead => ({
+    institution: null, accountLast4: null, kind: 'credit_card', periodFrom: null, periodTo: null, openingBalance: null, closingBalance: null, rows: [{ ...r, foreignCurrency, foreignAmount }],
+  });
+  const foreign = (currency: string | null, amount: number | null) => groundForeign(normaliseRows(read(currency, amount), [1]).rows, new Map([[1, AMEX]]))[0].foreignAmount;
+  assert.deepEqual(foreign('usd', 20), { currency: 'USD', amountMinor: 2000, decimals: 2 });
+  assert.equal(foreign('USD', 21), null, 'not printed');
+  assert.equal(foreign('INR', 2001.48), null);
+  assert.equal(foreign('dollars', 20), null);
+  assert.equal(foreign(null, null), null);
 });

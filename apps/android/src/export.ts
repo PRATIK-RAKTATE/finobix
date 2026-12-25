@@ -33,7 +33,7 @@ function istDateTime(iso: string): { date: string; time: string } {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
-const SOURCE: Record<string, string> = { sms: 'SMS', email: 'Email', manual: 'Manual', text: 'Pasted text', image: 'Receipt', csv: 'CSV' };
+const SOURCE: Record<string, string> = { statement: 'Statement', sms: 'SMS', email: 'Email', manual: 'Manual', text: 'Pasted text', image: 'Receipt', csv: 'CSV' };
 
 export function transactionsToCsv(items: ApiTransaction[], categories: ApiCategory[]): string {
   const label = (id: string) => categories.find((c) => c.id === id)?.label ?? id;

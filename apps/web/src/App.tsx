@@ -13,6 +13,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { MailsPage } from './pages/MailsPage';
 import { PrivacyPage, TermsPage } from './pages/legal/LegalPages';
 import { ReviewPage } from './pages/ReviewPage';
+import { SetupPage } from './pages/SetupPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StatementDetailPage } from './pages/StatementDetailPage';
 import { StatementsPage } from './pages/StatementsPage';
@@ -72,6 +73,7 @@ export function App() {
                     <Route path="/statements" element={<StatementsPage />} />
                     <Route path="/statements/:id" element={<StatementDetailPage />} />
                     <Route path="/ai" element={<AiActivityPage />} />
+                    <Route path="/setup" element={<SetupPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     {/* Reached by URL only: no link in the navigation. */}
                     <Route path="/advanced_scanning" element={<AdvancedScanningPage />} />

@@ -522,7 +522,7 @@ export function MailsPage() {
         onClose={() => setOpenAiCallId(null)}
         onOpenTransaction={(txId) => void openTransaction(txId)}
       />
-      <TransactionDrawer transaction={openTx} onClose={() => setOpenTx(null)} />
+      <TransactionDrawer transaction={openTx} onClose={() => setOpenTx(null)} onUpdated={setOpenTx} />
     </div>
   );
 }

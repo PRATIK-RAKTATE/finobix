@@ -12,6 +12,7 @@ import {
   FINOBIX_SECONDARY_BTN_CLASS,
   FINOBIX_TEXTAREA_CLASS,
   Skeleton,
+  ConfirmDialog,
 } from './ui';
 
 type DraftCategory = Omit<AiCategorySetting, 'builtIn'> & { builtIn: boolean; isNew?: boolean };
@@ -98,6 +99,18 @@ export function AiSettingsPanel() {
     },
   });
 
+  const [askCost, setAskCost] = useState(false);
+  const categorization = useMutation({
+    mutationFn: (enabled: boolean) => api.setAiCategorization(enabled),
+    onSuccess: async (saved) => {
+      setAskCost(false);
+      await queryClient.invalidateQueries({ queryKey: ['ai-settings'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai-settings-history'] });
+      toast({ title: `AI categorization is ${saved.aiCategorization ? 'on' : 'off'}`, variant: 'success' });
+    },
+    onError: (e) => { setAskCost(false); toast({ title: 'Could not change AI categorization', description: e.message, variant: 'error' }); },
+  });
+
   if (q.isLoading || !draft) {
     return q.isError ? (
       <ErrorBanner
@@ -142,6 +155,24 @@ export function AiSettingsPanel() {
 
   return (
     <div className="space-y-6">
+      <section className="finobix-card flex flex-wrap items-center justify-between gap-3 p-5">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-semibold">AI categorization</h2>
+          <p className="mt-1 text-xs text-[var(--color-ink-secondary)]">Lets AI choose categories. Off by default; no feature depends on it.</p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={view.current.aiCategorization}
+          aria-label="AI categorization"
+          disabled={categorization.isPending}
+          className={FINOBIX_SECONDARY_BTN_CLASS}
+          onClick={() => (view.current.aiCategorization ? categorization.mutate(false) : setAskCost(true))}
+        >
+          {view.current.aiCategorization ? 'On' : 'Off'}
+        </button>
+        <ConfirmDialog open={askCost} title="Turn on AI categorization?" description={view.aiCategorizationWarning} confirmLabel="Turn on" isPending={categorization.isPending} onConfirm={() => categorization.mutate(true)} onCancel={() => setAskCost(false)} />
+      </section>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-4 text-sm text-[var(--color-warning-text)]">
         <p className="flex items-start gap-2">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

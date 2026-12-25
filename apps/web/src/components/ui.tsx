@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Sparkles } from 'lucide-react';
-import type { TransactionSource } from '@finobix/contracts';
+import type { ApiTransactionSource } from '../lib/api';
 import { getCategoryMeta, SOURCE_LABELS } from '../lib/categories';
 
 export const FINOBIX_INPUT_CLASS =
@@ -50,7 +50,7 @@ export function PageHeader({
   );
 }
 
-export function SourceChip({ source }: { source: TransactionSource }) {
+export function SourceChip({ source }: { source: ApiTransactionSource }) {
   return (
     <span className="inline-flex items-center rounded-[4px] border border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--color-ink-secondary)]">
       {SOURCE_LABELS[source] ?? source}

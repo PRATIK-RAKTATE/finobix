@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import express, { type Express, type RequestHandler } from 'express';
+import { createAccountsRouter } from './accounts/routes.js';
+import { AccountsService } from './accounts/service.js';
 import { createAccountViewRouter } from './admin/account-view.js';
 import { createAdminModule } from './admin/index.js';
 import { createAuthModule } from './auth/index.js';
@@ -75,8 +77,10 @@ export async function createApp(options: {
     webAppUrl: config.webAppUrl,
   });
   const rate = new AiRate(database.db.collection('ai_rate'), config.aiGlobalRpm);
+  const accounts = await AccountsService.create(database.db, new CryptoService(config.encryptionSecret));
   const finance = await createFinanceModule({
     db: database.db,
+    accounts,
     brainer: options.brainer,
     blobs: options.blobs,
     requireUser: auth.requireUser,
@@ -87,6 +91,7 @@ export async function createApp(options: {
     aiRate: config.legacyItrFinance ? rate : undefined,
     mailboxSourceRefs: config.legacyItrFinance,
   });
+  accounts.onAttached = (userId) => finance.transactions.relateAll(userId);
   // The retired module created itr_bills before it could write any user data.
   const hasItrData = await database.db.listCollections({ name: 'itr_bills' }, { nameOnly: true }).hasNext();
   const legacyItr = hasItrData
@@ -101,6 +106,9 @@ export async function createApp(options: {
     sink: finance.ingestEmails,
   });
   const statements = await createStatementsModule({
+    accounts,
+    billMatching: config.billMatching,
+    transactions: finance.transactions,
     db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
     ai: options.statementAi ?? new BrainerStatementAi(options.brainer, finance.recordAiCall, rate),
     otherPasswords: legacyItr?.pdfPasswords,
@@ -117,6 +125,7 @@ export async function createApp(options: {
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
     passwords: async (userId) => [...await statements.passwords(userId), ...(await legacyItr?.pdfPasswords(userId) ?? [])],
   }) : undefined;
+  if (mail) accounts.onPasswordSaved = (userId) => mail.matchIndex.retryLocked(userId);
   if (config.mail.enabled && mail) {
     // The full download already reads every message: the finance-only sync waits until it is done.
     email.pauseSync(() => mail.fetch.backfilling());
@@ -126,6 +135,7 @@ export async function createApp(options: {
     ? await createAdvancedScanModule({ db: database.db, requireUser: auth.requireUser, mail, statements })
     : undefined;
   auth.addUserDataProvider(finance.userData);
+  auth.addUserDataProvider(accounts.userData);
   if (mail) auth.addUserDataProvider(mail.userData);
   if (legacyItr) auth.addUserDataProvider(legacyItr.userData);
   auth.addUserDataProvider(email.userData);
@@ -182,6 +192,7 @@ export async function createApp(options: {
   v1.use('/statements', statements.router);
   if (config.mail.enabled && mail) v1.use('/mail', mail.router);
   if (scan) v1.use('/advanced-scanning', scan.router);
+  v1.use('/finance-accounts', createAccountsRouter(accounts, auth.requireUser));
   v1.use(finance.router);
   app.use('/v1', v1);
   if (config.accountAccess) app.use(createAccountViewRouter(config.webAppUrl));

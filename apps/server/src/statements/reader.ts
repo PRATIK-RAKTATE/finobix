@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { foreignAmount } from '../finance/extraction.service.js';
+import type { ForeignAmount } from '../finance/models.js';
 
 /**
  * Reading a statement into rows, and the checks that decide whether a reading can be trusted.
@@ -19,6 +21,10 @@ export const readRowSchema = z.object({
   debit: money.nullable(),
   credit: money.nullable(),
   balance: z.number().finite().max(1e11).min(-1e11).nullable(),
+  /** Missing on readings saved before foreign amounts were read. */
+  foreignCurrency: z.string().max(10).nullish(),
+  foreignAmount: money.nullish(),
+  cardLast4: z.string().max(20).nullish(),
 });
 
 export const chunkReadSchema = z.object({
@@ -53,7 +59,7 @@ export const CHUNK_JSON_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['page', 'date', 'narration', 'ref', 'debit', 'credit', 'balance'],
+        required: ['page', 'date', 'narration', 'ref', 'debit', 'credit', 'balance', 'foreignCurrency', 'foreignAmount', 'cardLast4'],
         properties: {
           page: { type: 'integer', description: 'Page number from the "--- page N ---" marker the row is under' },
           date: { type: 'string', description: 'Transaction date, YYYY-MM-DD' },
@@ -62,6 +68,9 @@ export const CHUNK_JSON_SCHEMA = {
           debit: nullable('number', 'Money out (bank) or charge (card), as printed, positive'),
           credit: nullable('number', 'Money in (bank) or payment / refund / reversal (card), as printed, positive'),
           balance: nullable('number', 'Running balance printed on the row, else null'),
+          foreignCurrency: nullable('string', 'ISO code (USD, EUR, ...) when the row also prints a foreign-currency amount, else null'),
+          foreignAmount: nullable('number', 'That foreign amount exactly as printed, else null'),
+          cardLast4: nullable('string', 'Last 4 digits of the card whose section the row is under, only when the statement lists several cards'),
         },
       },
     },
@@ -82,7 +91,8 @@ export const READ_PROMPT = [
   '  (a December row in a January statement belongs to the previous year).',
   '- HDFC-style rows: "C" before an amount is the rupee sign and a trailing "l" is decoration; "+ 115" between the description',
   '  and the amount is reward points (ignore), while "+" directly before "C <amount>" marks a credit.',
-  '- Foreign-currency rows: debit/credit is the INR amount (the last amount on the row), not the foreign amount.',
+  '- Foreign-currency rows: debit/credit is the INR amount (the last amount on the row), not the foreign amount;',
+  '  put the foreign amount and its currency in foreignAmount/foreignCurrency (only when both are clear from the statement).',
   '- Never invent rows or amounts. If a page has no transactions, return no rows for it.',
   '- openingBalance/closingBalance/period/institution/accountLast4: only when printed on these pages, else null.',
 ].join('\n');
@@ -107,8 +117,25 @@ export type Row = {
   ref: string | null;
   direction: 'debit' | 'credit';
   amountPaise: number;
+  /** The charge in its own currency, when printed. */
+  foreignAmount?: ForeignAmount | null;
+  /** The card of its section, when the statement covers several cards. */
+  cardLast4?: string | null;
   balancePaise: number | null;
 };
+
+function rowForeign(r: ReadRow): ForeignAmount | null {
+  const currency = r.foreignCurrency?.trim().toUpperCase();
+  if (!r.foreignAmount || !currency || !/^[A-Z]{3}$/.test(currency)) return null;
+  try { return foreignAmount({ currency, amount: r.foreignAmount }); } catch { return null; }
+}
+
+/** Drops foreign amounts that are not printed on the page: they only help matching, so they never fail a reading. */
+export function groundForeign(rows: Row[], pageTexts: Map<number, string> | null): Row[] {
+  if (!pageTexts) return rows;
+  const numbers = new Set([...pageTexts.values()].join('\n').match(/\d[\d,]*(?:\.\d+)?/g)?.map((n) => Number(n.replace(/,/g, ''))));
+  return rows.map((r) => (r.foreignAmount && !numbers.has(r.foreignAmount.amountMinor / 10 ** r.foreignAmount.decimals) ? { ...r, foreignAmount: null } : r));
+}
 
 /** Normalises a reading's rows; rows without an amount are reported, never silently dropped. */
 export function normaliseRows(read: ChunkRead, pages: number[]): { rows: Row[]; problems: string[] } {
@@ -130,6 +157,8 @@ export function normaliseRows(read: ChunkRead, pages: number[]): { rows: Row[]; 
       ref: r.ref?.trim() || null,
       direction: debit ? 'debit' : 'credit',
       amountPaise: debit || credit,
+      foreignAmount: rowForeign(r),
+      cardLast4: r.cardLast4?.replace(/\D/g, '').match(/\d{4}$/)?.[0] ?? null,
       balancePaise: r.balance === null ? null : toPaise(r.balance),
     });
   }

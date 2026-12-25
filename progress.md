@@ -4,11 +4,24 @@ for now dont do this Infra / CI/CD / monitoring / backups	🔴 Not started	Only 
 QA / UAT	🔴 Not started	
 Google Play & Google OAuth approvals	🔴 Not started	These are the critical-path external dependencies
 
-Last updated: 11 Dec 2026
+Last updated: 23 Dec 2026
 
 **Scope source of truth:** [`docs/SOW/sow.md`](docs/SOW/sow.md) v1.1.0 (draft). Stage 1 gets its data from **bank SMS on Android**, **Gmail on the web dashboard**, **manual entries**, and **receipt images or text that users drop in**. The Account Aggregator / bank API route is moved to Stage 2.
 
 **Legend:** `[x]` done and verified · `[~]` partly done or unverified · `[ ]` not started
+
+## Accuracy: accounts, matching and totals · 23 Dec 2026 (branch `feat/accuracy`, not deployed)
+
+- [x] Duplicates and references (`finance/transactions.service.ts`): equal payments with different bank references stay apart; both sides of a transfer are kept and linked.
+- [x] My accounts (`accounts/`): saved accounts, suggested Gmail links, statement passwords per account; every clear transaction is attached to one.
+- [x] Bill matching (`statements/bill-matcher.ts`, `assign.ts`): whole-statement assignment, learned senders, split and combined bills. Off by default (`BILL_MATCHING`); `hidden` runs it without showing users anything; the Bill column follows the switch.
+- [x] Statements against transactions (`statements/reconcile.ts`): confirms and completes; missing payments are added only when the user agrees.
+- [x] Totals: transfers and card bill payments are not spending; refunds lower it.
+- [x] Screens: `/setup` after sign-up, Settings → My accounts, what is missing, transfers, refunds and automatic confirmations (with Undo) in the transaction drawer, foreign payments in their own currency, AI categorization switch. Android shows the same facts and the Undo.
+- [~] `scripts/repair-accuracy.ts` for older records: not run on production.
+- Verification: 186 server tests (185 pass, 1 skipped), 60 parser tests, four typechecks, web build, and 32 checks of the new screens in a browser with made-up data. The Android change is typechecked only. Not tested on real user data or with the real AI.
+
+---
 
 ## Mail → bill accuracy fixes and advanced scanning · 11 Dec 2026
 

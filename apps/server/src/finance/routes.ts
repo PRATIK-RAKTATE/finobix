@@ -65,6 +65,8 @@ const manualCreate = z
   .strict();
 
 /** Fields every transaction allows editing; amount/date/direction only for manual or AI-read ones. */
+const refundBody = z.object({ transactionId: z.string().min(1).max(64).nullable() }).strict();
+
 const patchBody = z
   .object({
     categoryId: CategoryId.optional(),
@@ -73,8 +75,8 @@ const patchBody = z
     direction: TransactionDirection.optional(),
     amountPaise: z.number().int().positive().max(1e12).optional(),
     occurredAt: isoDateTime.optional(),
-    /** Confirm an AI-extracted transaction after review. */
-    status: z.literal('confirmed').optional(),
+    /** Confirm an AI-extracted transaction after review, or take an automatic confirmation back. */
+    status: z.enum(['confirmed', 'needs_review']).optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0, 'Provide at least one field to update');
@@ -87,7 +89,7 @@ const listQuery = z
     to: dateOrDateTime.optional(),
     direction: TransactionDirection.optional(),
     categoryId: CategoryId.optional(),
-    source: z.enum(['sms', 'email', 'csv', 'manual', 'text', 'image']).optional(),
+    source: z.enum(['sms', 'email', 'csv', 'manual', 'text', 'image', 'statement']).optional(),
     status: z.enum(['confirmed', 'needs_review']).optional(),
     search: z.string().trim().min(1).max(100).optional(),
     institution: z.string().trim().min(1).max(60).optional(),
@@ -289,8 +291,22 @@ export function createFinanceRouter(deps: {
     if (body.direction !== undefined) set.direction = body.direction;
     if (body.amountPaise !== undefined) set.amountPaise = body.amountPaise;
     if (body.occurredAt !== undefined) set.occurredAt = new Date(body.occurredAt);
-    if (body.status) set.status = body.status;
+    if (body.status === 'needs_review') {
+      if (!current.confirmedBy) throw new ApiError('VALIDATION_ERROR', 'Only an automatic confirmation can be taken back.');
+      Object.assign(set, { status: 'needs_review', confirmedBy: null, keepInReview: true });
+    } else if (body.status) set.status = body.status;
     ok(res, toApi(await transactions.update(userId(res), req.params.id, set)));
+  });
+
+  /** Which purchase a refund pays back; null removes the link. */
+  router.put('/transactions/:id/refund-of', json('2kb'), async (req, res) => {
+    const { transactionId } = parse(refundBody, req.body);
+    ok(res, toApi(await transactions.chooseRefund(userId(res), req.params.id, transactionId)));
+  });
+
+  /** Not a transfer or reversal after all: both records stand on their own again. */
+  router.delete('/transactions/:id/link', async (req, res) => {
+    ok(res, toApi(await transactions.unlink(userId(res), req.params.id)));
   });
 
   router.delete('/transactions/:id', async (req, res) => {

@@ -1,6 +1,6 @@
 # Web dashboard (`apps/web`) — work brief for the UI agent
 
-**Owner:** Antigravity (UI agent). Claude Code works on the server, the Android app and the shared packages at the same time.
+**Owner:** Claude Code, since 23 Dec 2026 (owner's decision). Before that the UI was built by another agent, so older notes below mention it.
 
 Read first: root `AGENTS.md`, `docs/SOW/sow.md` (modules 1, 3, 5, 7, 8, 9), `docs/api/API_ENGINEERING_STANDARD.md` and `apps/server/README.md`.
 
@@ -165,7 +165,9 @@ type Email = { id: string; sender: string; subject: string | null; receivedAt: s
 
 Also: a capture with `status: 'no_transaction'` can now carry an `error` (unknown currency); show it.
 
-## 6d. To build: show foreign payments in their own currency (owner's request, 29 Nov)
+## 6d. Show foreign payments in their own currency (owner's request, 29 Nov)
+
+**Status:** built by Claude Code, 23 Dec 2026.
 
 **Antigravity builds this.** Until then these rows show as ₹0.00 on the web.
 
@@ -203,6 +205,8 @@ The internal ITR API is enabled with `ITR_ENABLED=true`. The web app can request
 
 ### AI categorization switch (admin, from Claude Code, 8 Dec 2026)
 
+**Status:** built by Claude Code, 23 Dec 2026.
+
 Backend is ready. In **AI activity → AI settings** add an **"AI categorization"** switch, **off by default**:
 - Read the state from `GET /v1/admin/ai-settings` → `data.current.aiCategorization`, and the warning text from `data.aiCategorizationWarning`.
 - Turning it **on**: first show a confirmation dialog with the warning text (it says this can cost ₹5,000 or more a month and that no feature depends on it). Only on confirm send `PUT /v1/admin/ai-settings/categorization` `{ "enabled": true, "acknowledgeCost": true }`. Without `acknowledgeCost` the server answers 422 with the warning as `detail`.
@@ -218,6 +222,10 @@ Backend is ready. In **AI activity → AI settings** add an **"AI categorization
 - Add “Download statement pack” with Confirmed, High or All via `GET /v1/itr/statements/:id/pack?include=…`. The default is Confirmed. The FY export also includes the workbook and statement folders.
 
 The schemas and request bodies are in [the ITR OpenAPI contract](docs/api/itr.openapi.yaml).
+
+### My accounts, transfers and refunds
+
+**Status:** built by Claude Code, 23 Dec 2026. Setup is `/setup` (opened after sign-up), accounts and what is missing are in Settings, transfers, refunds and automatic confirmations are in the transaction drawer.
 
 ## 8. Done means
 

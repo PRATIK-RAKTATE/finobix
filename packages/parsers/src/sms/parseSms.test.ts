@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dedupeTransactions, latestBalances } from '../aggregate';
 import { isFinancialSmsCandidate, parseSms, shouldIngestSms, type RawSms } from './parseSms';
+import { institutionForEmail } from '../email/parseEmail';
 import { senderHeader } from './sender';
 
 const at = Date.parse('2026-11-20T10:30:00+05:30');
@@ -300,5 +301,69 @@ describe('overdrawn balances', () => {
     );
     expect(r?.transaction).toMatchObject({ direction: 'debit', amountPaise: 4500000, accountLast4: '9876' });
     expect(r?.balance?.balancePaise).toBe(-54039);
+  });
+});
+
+describe('references (B3)', () => {
+  const ref = (body: string) => parseSms(sms('VM-HDFCBK', body, 'ref'))?.transaction?.reference;
+
+  it('never takes an ordinary word as a reference', () => {
+    expect(ref('Rs.100.00 debited from A/c XX4321 to SHOP. UPI txn successful')).toBeNull();
+    expect(ref('Rs.100.00 debited from A/c XX4321 to SHOP. Txn details in app')).toBeNull();
+  });
+
+  it('still reads real references, also after a word that is not one', () => {
+    expect(ref('Rs.100.00 debited from A/c XX4321 to SHOP. UPI Ref No 628709907888')).toBe('628709907888');
+    expect(ref('Rs.100.00 debited from A/c XX4321. UPI txn successful. Ref 628709907888')).toBe('628709907888');
+    expect(ref('Rs.100.00 debited from A/c XX4321. UTR HDFCN52026112312')).toBe('HDFCN52026112312');
+  });
+});
+
+describe('duplicates (B1, B2)', () => {
+  const tx = (id: string, over: object = {}) => ({ id, amountPaise: 10000, direction: 'debit' as const, accountLast4: '4321', reference: null as string | null, occurredAt: '2026-11-20T05:00:00.000Z', ...over });
+
+  it('keeps two equal payments with different UPI references', () => {
+    const later = { occurredAt: '2026-11-20T05:04:00.000Z' };
+    expect(dedupeTransactions([tx('a', { reference: '111111111111' }), tx('b', { reference: '222222222222', ...later })])).toHaveLength(2);
+    // A UTR and an order number can be the same payment.
+    expect(dedupeTransactions([tx('a', { reference: '111111111111' }), tx('b', { reference: 'OD12345678', ...later })])).toHaveLength(1);
+    expect(dedupeTransactions([tx('a', { reference: '111111111111' }), tx('b', later)])).toHaveLength(1);
+  });
+
+  it('keeps both sides of a self-transfer', () => {
+    expect(dedupeTransactions([tx('a', { reference: '111111111111' }), tx('b', { reference: '111111111111', direction: 'credit', accountLast4: '9999' })])).toHaveLength(2);
+  });
+});
+
+describe('bank email domains (B6)', () => {
+  it.each([
+    ['alerts@hdfcbank.bank.in', 'HDFC'], ['alerts@icici.bank.in', 'ICICI'], ['alerts@axis.bank.in', 'AXIS'], ['donotreply@alerts.sbi.bank.in', 'SBI'],
+    ['x@welcome.americanexpress.com', 'AMEX'], ['x@rbl.bank.in', 'RBL'], ['x@mail.hsbc.co.in', 'HSBC'], ['x@sc.com', 'SCB'], ['x@au.bank.in', 'AU'], ['x@idbi.bank.in', 'IDBI'],
+  ])('%s is %s', (from, code) => expect(institutionForEmail(from)).toBe(code));
+
+  it('does not take look-alike domains', () => {
+    expect(institutionForEmail('x@nothsbc.co.in')).toBeNull();
+    expect(institutionForEmail('x@axis.bank.in.example.com')).toBeNull();
+    expect(institutionForEmail('x@disc.com')).toBeNull();
+  });
+});
+
+describe('debit card and bank account (B10)', () => {
+  const account = (body: string) => { const t = parseSms(sms('VM-HDFCBK', body, 'b10'))!.transaction!; return [t.accountKind, t.accountLast4, t.cardLast4 ?? null]; };
+
+  it('keeps both numbers and puts the payment on the bank account', () => {
+    expect(account('Rs.500.00 spent using Debit Card XX1111 linked to A/c XX2222 at SHOP')).toEqual(['bank', '2222', '1111']);
+  });
+
+  it('leaves credit cards and single numbers as they were', () => {
+    expect(account('Rs.500.00 spent on Credit Card XX1111 at SHOP')).toEqual(['card', '1111', null]);
+    expect(account('Rs.500.00 spent on Debit Card XX1111 at SHOP')).toEqual(['card', '1111', null]);
+    expect(account('Rs.500.00 debited from A/c XX2222 to SHOP')).toEqual(['bank', '2222', null]);
+  });
+
+  it('merges the card message and the account message of one payment', () => {
+    const t = (id: string, accountLast4: string, cardLast4?: string) => ({ id, amountPaise: 100, direction: 'debit' as const, accountLast4, cardLast4, reference: null, occurredAt: '2026-11-20T05:00:00.000Z' });
+    expect(dedupeTransactions([t('a', '2222', '1111'), t('b', '1111')])).toHaveLength(1);
+    expect(dedupeTransactions([t('a', '2222', '1111'), t('b', '3333')])).toHaveLength(2);
   });
 });

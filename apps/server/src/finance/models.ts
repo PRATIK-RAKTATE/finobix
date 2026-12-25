@@ -9,10 +9,17 @@ export interface ForeignAmount {
 }
 
 /** A stored transaction. Amounts are integer paise. */
+/** The other side of the same bank reference: money moved between the user's accounts, or a payment that came back. */
+export interface TransactionLink {
+  transactionId: string;
+  kind: 'self_transfer' | 'possible_reversal';
+}
+
 export interface TransactionDoc {
   _id: string;
   userId: string;
-  source: TransactionSource;
+  /** statement: added from a statement row the user's messages did not have. */
+  source: TransactionSource | 'statement';
   /** Unique per user + source: SMS "<deviceId>:<smsId>", Gmail "<accountId>:<messageId>", capture id, idempotency key. */
   sourceRef: string;
   direction: TransactionDirection;
@@ -24,6 +31,26 @@ export interface TransactionDoc {
   institution: string | null;
   accountKind: AccountKind;
   accountLast4: string | null;
+  /** The debit card used, when the message names both the card and its bank account. */
+  cardLast4?: string | null;
+  /** The user's saved account (finance_accounts); null when none or several fit. */
+  financeAccountId?: string | null;
+  /** Money back for an earlier purchase, when the message says so. */
+  refund?: boolean;
+  /** The purchase this credit pays back; it then lowers spending instead of counting as income. */
+  refundOf?: string | null;
+  /** The user chose or removed the transfer or refund link; it is not changed automatically again. */
+  relationByUser?: boolean;
+  /** Confirmed without the user: two independent sources agree, or a verified statement has it. */
+  confirmedBy?: 'sources' | 'statement' | null;
+  /** The user took an automatic confirmation back; it is not confirmed automatically again. */
+  keepInReview?: boolean;
+  /** The statement row that proves it. `seen`: a message about a payment added from a statement arrived later. */
+  statement?: { statementId: string; rowKey: string; seen?: boolean } | null;
+  /** The verified statement of its account and period that does not have it: to be checked. */
+  notOnStatement?: string | null;
+  /** Set on both records when they share a reference with opposite directions. */
+  link?: TransactionLink | null;
   channel: PaymentChannel;
   counterparty: string | null;
   reference: string | null;
@@ -146,10 +173,19 @@ export interface CategoryRuleDoc {
   updatedAt: Date;
 }
 
+export interface RepairBackupDoc {
+  userId: string;
+  collection: string;
+  doc: unknown;
+  createdAt: Date;
+}
+
 export interface FinanceCollections {
   categoryRules: Collection<CategoryRuleDoc>;
   transactions: Collection<TransactionDoc>;
   rawMessages: Collection<RawMessageDoc>;
+  /** Originals of records changed by scripts/repair-accuracy.ts. */
+  repairBackups: Collection<RepairBackupDoc>;
   captures: Collection<CaptureDoc>;
   balances: Collection<BalanceDoc>;
   aiCalls: Collection<AiCallDoc>;
@@ -160,6 +196,7 @@ export async function financeCollections(db: Db): Promise<FinanceCollections> {
     categoryRules: db.collection('category_rules'),
     transactions: db.collection('transactions'),
     rawMessages: db.collection('raw_messages'),
+    repairBackups: db.collection('accuracy_repair_backup'),
     captures: db.collection('captures'),
     balances: db.collection('balances'),
     aiCalls: db.collection('ai_calls'),
