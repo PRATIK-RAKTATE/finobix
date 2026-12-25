@@ -86,12 +86,12 @@ describe('Gmail sync', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, 
     });
   };
 
-  test('reads every message since the floor (1 March 2026), resumes after a crash, and keeps nothing older', async () => {
+  test('reads every message since the floor, resumes after a crash, and keeps nothing older', async () => {
     const now = Date.now();
     const span = now - EMAIL_SYNC_FLOOR;
-    const mail = Array.from({ length: 3000 }, (_, i) => ({ id: 'm' + i, date: EMAIL_SYNC_FLOOR + 60_000 + Math.floor((i / 3000) * (span - 120_000)) }));
-    // Ten weeks of mail in one week: a slice with several pages.
-    for (let i = 0; i < 1500; i++) mail.push({ id: 'dense' + i, date: EMAIL_SYNC_FLOOR + 30 * DAY + i * 60_000 });
+    const mail = Array.from({ length: 1000 }, (_, i) => ({ id: 'm' + i, date: EMAIL_SYNC_FLOOR + 60_000 + Math.floor((i / 1000) * (span - 120_000)) }));
+    // A burst of mail in the second week: a slice with several pages.
+    for (let i = 0; i < 1500; i++) mail.push({ id: 'dense' + i, date: EMAIL_SYNC_FLOOR + 8 * DAY + i * 60_000 });
     mail.push({ id: 'old', date: EMAIL_SYNC_FLOOR - DAY });
     const gmail = new FakeGmail(mail);
     gmail.flaky.add('m10');
@@ -104,7 +104,7 @@ describe('Gmail sync', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, 
     await account('a', { syncCursor: now - DAY });
 
     // Crash in the middle of the dense week, after two of its pages.
-    gmail.failListAfter = 6;
+    gmail.failListAfter = 3;
     const first = new EmailSyncService(accounts, gmail as unknown as GmailService, sink);
     await assert.rejects(first.syncAccount('a'), /simulated crash/);
     const midway = await accounts.findOne({ _id: 'a' });

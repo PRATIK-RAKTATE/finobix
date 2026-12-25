@@ -7,7 +7,7 @@ Status: **plan only**, 10 Dec 2026. Owner request: on the statement detail page 
 | Piece | Where | What it gives us |
 | --- | --- | --- |
 | Statement rows | `apps/server/src/statements/` → collection `statement_rows` | `date`, `narration`, `ref`, `direction`, `amountPaise`, `page`, `flags`, plus statement meta (bank, card last 4, period) on `statement_uploads.extraction` |
-| Stored mail | `apps/server/src/mail/` → collection `mail_messages` | every Gmail message since 1 Mar 2026: subject, from, `textHead` (first 2,000 chars), body in Mongo/R2, `attachments[]` in R2 (`status: stored`), `labelIds` |
+| Stored mail | `apps/server/src/mail/` → collection `mail_messages` | every Gmail message since 1 Dec 2026: subject, from, `textHead` (first 2,000 chars), body in Mongo/R2, `attachments[]` in R2 (`status: stored`), `labelIds` |
 | AI read of finance mail | `mail_messages.extract` | one amount (`amountPaise`, `foreignAmount`), `txnDate`, `merchant`, `invoiceNo`, `reference`, `accountLast4`, `attachmentsRead` — only for mail sorted as finance (~3,400 of 58,000 for the test user) |
 | Bill search | `apps/server/src/mail/search.service.ts` `findBills()`, `GET /v1/mail/search` | amount ±0.5 %, date −7/+3 days, text score over merchant/invoice/subject/textHead. Ignores mail without `extract`, drops all-digit words |
 | Attachment download | `GET /v1/mail/messages/:id/attachments/:attId` | already streams a stored attachment, user-scoped |
@@ -183,6 +183,6 @@ The user can always override: **This is the bill** / **Not this** wins over the 
 
 ## Known limits
 
-- Mail before 1 Mar 2026 (sync floor) or purged mail cannot be matched; fallback later: read-only Gmail search `from:<merchant> after:… before:…` for unmatched rows.
+- Mail before 1 Dec 2026 (sync floor) or purged mail cannot be matched; fallback later: read-only Gmail search `from:<merchant> after:… before:…` for unmatched rows.
 - Offline / cash / POS spends with no email stay "Missing bill"; user uploads a photo via receipt capture.
 - Links that need a login (Amazon, Uber) are shown as links; the server does not download them.

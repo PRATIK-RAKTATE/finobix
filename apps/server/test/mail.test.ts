@@ -235,7 +235,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     const now = Date.now();
     const big = 'x'.repeat(INLINE_BODY_BYTES + 500);
     const pdf = Buffer.from('%PDF-1.4 fake invoice');
-    const mail: FakeMail[] = Array.from({ length: 1200 }, (_, i) => ({ id: `m${i}`, date: EMAIL_SYNC_FLOOR + 3600_000 + i * 3600_000 }));
+    const mail: FakeMail[] = Array.from({ length: 1200 }, (_, i) => ({ id: `m${i}`, date: EMAIL_SYNC_FLOOR + 3600_000 + i * 60_000 }));
     mail[5] = { ...mail[5], text: big, html: `<p>${big}</p>` };
     mail[6] = { ...mail[6], attachments: [{ name: 'invoice.pdf', mime: 'application/pdf', bytes: pdf }, { name: 'huge.zip', mime: 'application/zip', bytes: Buffer.alloc(1), size: 30 * 1024 * 1024 }] };
     mail[7] = { ...mail[7], attachments: [{ name: 'same.pdf', mime: 'application/pdf', bytes: pdf }] };
@@ -320,7 +320,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
   test('new mail arrives while the history is still downloading', async () => {
     const acc = await account('u2b');
     const now = Date.now();
-    const gmail = new FakeGmail(Array.from({ length: 600 }, (_, i) => ({ id: `h${i}`, date: now - (i + 1) * 3600_000 })));
+    const gmail = new FakeGmail(Array.from({ length: 600 }, (_, i) => ({ id: `h${i}`, date: now - (i + 1) * 60_000 })));
     gmail.getDelayMs = 2;
     const fetch = new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail), { concurrency: 2, liveEveryMs: 50 });
     const run = fetch.syncAccount(acc._id);
@@ -340,7 +340,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
   test('a page token Gmail no longer accepts lists again from the newest mail, downloading only what is missing', async () => {
     const acc = await account('u2c');
     const now = Date.now();
-    const gmail = new FakeGmail(Array.from({ length: 1300 }, (_, i) => ({ id: `t${i}`, date: now - (i + 1) * 3600_000 })));
+    const gmail = new FakeGmail(Array.from({ length: 1300 }, (_, i) => ({ id: `t${i}`, date: now - (i + 1) * 60_000 })));
     const store = new MailStore(c, blobs, gmail);
     gmail.failListAfter = 2;
     await assert.rejects(new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id), /simulated crash/);
@@ -409,7 +409,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
       { id: 'news', date: at - DAY, subject: 'Weekly news', text: 'Stories this week' },
       { id: 'unsure', date: at - 2 * DAY, subject: 'Maybe something', text: 'Hello' },
       { id: 'otp', date: at - 3 * DAY, subject: 'Your login code', text: 'Your OTP is 482913. Do not share it.' },
-      { id: 'friend', date: at - 4 * DAY, subject: 'Riya tagged you', text: 'See the photo', labels: ['CATEGORY_SOCIAL'] },
+      { id: 'friend', date: at - 3 * DAY - 3600_000, subject: 'Riya tagged you', text: 'See the photo', labels: ['CATEGORY_SOCIAL'] },
     ]);
     await new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail)).syncAccount(acc._id);
     const ai = new FakeAi();
