@@ -2,6 +2,7 @@ import type { RequestHandler, Router } from 'express';
 import type { Db } from 'mongodb';
 import type { EmailInput } from '@finobix/parsers';
 import type { Brainer } from '../brainer/index.js';
+import type { AiCredits } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import type { AiCallRecorder } from './extraction.service.js';
 import type { BlobStore } from '../shared/blob-store.js';
@@ -39,6 +40,7 @@ export interface FinanceModule {
 export async function createFinanceModule(options: {
   db: Db;
   brainer: Brainer;
+  aiCredits: AiCredits;
   blobs: BlobStore;
   requireUser: RequestHandler;
   requireAdmin: RequestHandler;
@@ -63,7 +65,7 @@ export async function createFinanceModule(options: {
   const ingest = new IngestService(collections, transactions);
   const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate),
     async () => (await aiSettings.get()).aiCategorization);
-  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
+  const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, aiCredits: options.aiCredits, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
   const retention = new RetentionService(collections, options.blobs, options.rawMessageRetentionDays);
   const userData = new FinanceUserData(collections, options.blobs);
   let stop: (() => Promise<void>) | undefined;

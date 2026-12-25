@@ -13,6 +13,7 @@ import { createMailModule, type MailModule } from './mail/index.js';
 import { createAdvancedScanModule } from './scan/index.js';
 import { ensureCollections } from './mail/models.js';
 import type { TransactionDoc } from './finance/models.js';
+import { AiCredits } from './shared/ai-credits.js';
 import { AiRate } from './shared/ai-rate.js';
 import type { BlobStore } from './shared/blob-store.js';
 import type { Config } from './shared/config.js';
@@ -78,6 +79,8 @@ export async function createApp(options: {
   const finance = await createFinanceModule({
     db: database.db,
     brainer: options.brainer,
+    // Same key Brainer uses (brainer/runtime.ts).
+    aiCredits: new AiCredits(options.env.BRAINER_OPENROUTER_API_KEY ?? options.env.OPENROUTER_API_KEY),
     blobs: options.blobs,
     requireUser: auth.requireUser,
     requireAdmin: auth.requireAdmin,

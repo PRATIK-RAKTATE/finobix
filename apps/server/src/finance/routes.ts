@@ -2,6 +2,7 @@ import express, { type RequestHandler } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { AccountKind, PaymentChannel, TransactionDirection } from '@finobix/contracts';
+import type { AiCredits } from '../shared/ai-credits.js';
 import { DEFAULT_RATE_LIMITS, type RateLimits } from '../shared/config.js';
 import { ApiError, ok, parse, rateLimit } from '../shared/http.js';
 import type { AiLogService } from './ai-log.service.js';
@@ -137,6 +138,7 @@ export function createFinanceRouter(deps: {
   ingest: IngestService;
   captures: CapturesService;
   aiLog: AiLogService;
+  aiCredits: AiCredits;
   emailLog: EmailLogService;
   aiSettings: AiSettingsService;
   categoryRules: CategoryRulesService;
@@ -373,9 +375,9 @@ export function createFinanceRouter(deps: {
 
   router.get('/ai/summary', async (req, res) => {
     const q = parse(rangeQuery, req.query);
-    const summary = await aiLog.summary(userId(res), q.from, q.to);
+    const [summary, creditsExhausted] = await Promise.all([aiLog.summary(userId(res), q.from, q.to), deps.aiCredits.exhausted()]);
     const f = price(res);
-    ok(res, { ...summary, costUsd: charge(summary.costUsd, f)!, byKind: summary.byKind.map((k) => ({ ...k, costUsd: charge(k.costUsd, f)! })) });
+    ok(res, { ...summary, creditsExhausted, costUsd: charge(summary.costUsd, f)!, byKind: summary.byKind.map((k) => ({ ...k, costUsd: charge(k.costUsd, f)! })) });
   });
 
   return router;

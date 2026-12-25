@@ -255,6 +255,8 @@ export interface ApiAiCallDetail extends ApiAiCall {
 }
 
 export interface ApiAiSummary {
+  /** AI has stopped until the developer adds credits. */
+  creditsExhausted: boolean;
   calls: number;
   errors: number;
   inputTokens: number;

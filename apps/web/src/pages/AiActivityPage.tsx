@@ -423,6 +423,7 @@ function AiActivityLog() {
 
   return (
     <div className="space-y-6">
+      {s?.creditsExhausted ? <ErrorBanner title="You have 0 credits" message="Contact the developer to add more credits." /> : null}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {summary.isLoading ? (
           Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[100px]" />)

@@ -3857,7 +3857,11 @@ components:
         - outputTokens
         - costUsd
         - byKind
+        - creditsExhausted
       properties:
+        creditsExhausted:
+          type: boolean
+          description: True when AI credits are used up and AI processing has stopped.
         calls:
           type: integer
           minimum: 0
