@@ -139,7 +139,7 @@ function MailboxCard({ m, onSync, syncing }: { m: MailboxStats; onSync: () => vo
         </div>
         <div className="space-y-1.5">
           <div className="flex justify-between text-xs">
-            <span className="text-[var(--color-ink-secondary)]">Summarized by AI</span>
+            <span className="text-[var(--color-ink-secondary)]">Sorted by AI</span>
             <span className="font-num font-semibold text-[var(--color-ink-primary)]">
               {nf.format(m.classified)} of {nf.format(m.stored)}
             </span>
@@ -665,7 +665,7 @@ export function FullMailbox({ stats, mailFrom }: { stats: MailStats; /** Start d
     <div className="space-y-6">
       <section aria-label="Mail totals" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Tile icon={Inbox} label="Downloaded" value={nf.format(t.stored)} hint={mailFrom ? `Reads Gmail from ${formatIstDate(mailFrom)}` : 'Emails saved in Finobix'} />
-        <Tile icon={Sparkles} label="Summarized" value={nf.format(t.classified)} hint={`${nf.format(t.waitingForAi)} waiting for AI`} />
+        <Tile icon={Sparkles} label="Sorted" value={nf.format(t.classified)} hint={`${nf.format(t.waitingForAi)} waiting for AI`} />
         <Tile
           icon={CheckCircle2}
           label="Finance"

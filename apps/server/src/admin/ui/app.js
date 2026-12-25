@@ -711,7 +711,7 @@ function usd(value) {
 }
 
 const KIND_LABELS = {
-  mail_classify: 'Mail: summarize and classify',
+  mail_classify: 'Mail: sort',
   mail_extract: 'Mail: read the payment',
   sms: 'SMS reading',
   email: 'Finance email reading',
@@ -764,7 +764,7 @@ async function loadCost() {
         number.format(p.inputTokens) + ' tokens in, ' + number.format(p.outputTokens) + ' out.',
     ];
     if (report.mail.classifyCostPer1000MailsUsd !== null) {
-      notes.push('Mail summarizing costs about ' + usd(report.mail.classifyCostPer1000MailsUsd) + ' per 1,000 mails (' + usd(report.mail.classifyCostPerCallUsd) + ' per call of up to 15 mails; smaller batches cost more per mail).');
+      notes.push('Mail sorting costs about ' + usd(report.mail.classifyCostPer1000MailsUsd) + ' per 1,000 mails (' + usd(report.mail.classifyCostPerCallUsd) + ' per call of up to 15 mails; smaller batches cost more per mail).');
     }
     if (p.unpriced) notes.push(number.format(p.unpriced) + ' successful calls had no price from the provider and count as $0.');
     notes.push('Checked ' + localTime.format(new Date(report.asOf)) + '.');

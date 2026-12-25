@@ -42,7 +42,7 @@ const KIND_LABELS: Record<AiCallKind, string> = {
   itr_extract: 'Read ITR bill',
   itr_statement: 'Read statement',
   itr_tiebreak: 'Match bill to statement',
-  mail_classify: 'Summarize mail',
+  mail_classify: 'Sort mail',
   mail_extract: 'Read finance mail',
 };
 
