@@ -3,8 +3,8 @@
  * Sends the app's own prompts to every model in FREE_MODELS and to today's paid model, and prints a score table for
  * docs/decisions/free-ai-models.md. A model that passes every row of a job can get `tested: true` in src/shared/free-ai.ts.
  *
- * Uses about 125 of the day's 1,000 free requests, and a few cents of paid calls (skip those with --no-paid).
- * Takes about 7 minutes: the provider allows 20 free requests a minute.
+ * Uses about 185 of the day's 1,000 free requests, and a few cents of paid calls (skip those with --no-paid).
+ * Takes about 10 minutes: the provider allows 20 free requests a minute.
  * Run from apps/server: node --env-file=../../.env --import ./register-tsx.mjs scripts/test-free-models.ts [--no-paid]
  */
 import { inferenceMethods, InferenceEngine } from '../src/brainer/inference.js';
@@ -122,7 +122,7 @@ const JOBS: { job: FreeJob; name: string; need: number; run(b: Brainer): Promise
     }, 1)),
   },
   {
-    job: 'text', name: 'Payments (amount, date, debit/credit)', need: 0.98,
+    job: 'decision', name: 'Payments (amount, date, debit/credit)', need: 0.98,
     run: (b) => series(PAYMENTS, (p) => attempt(async () => {
       const got = await new BrainerExtractor(b).fromText(p.text);
       return [got.amount === p.amount, got.occurredOn === p.date, got.direction === p.direction];

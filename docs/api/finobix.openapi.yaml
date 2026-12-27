@@ -4510,6 +4510,7 @@ components:
                 type: string
     FreeAiJob:
       type: string
+      description: "decision: sorting mail, reading payments, checking bills. text: reading statements. vision: images and scans."
       enum: [decision, text, vision]
     AiSettings:
       type: object

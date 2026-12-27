@@ -5,6 +5,7 @@ import { firstJsonObject, type AiCallRecorder } from '../finance/extraction.serv
 import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
 import { withDecisionForm, type DecisionForm } from '../shared/free-ai.js';
+import { quoted, quotedAmount, quotedDate, textQuestion } from '../shared/quoted-text.js';
 
 export const VERDICTS = ['same_payment', 'related', 'different'] as const;
 export const PROOF_KINDS = ['tax_invoice', 'invoice', 'receipt', 'order_confirmation', 'payment_alert', 'other'] as const;
@@ -81,20 +82,21 @@ export function verifyForm(input: VerifyInput): DecisionForm {
         [`c${n}_verdict`, { type: 'choice', instructions: `Is ${mail} the bill for the charge? Prefer "related" when unsure.`, criteria: verdicts }],
         [`c${n}_kind`, { type: 'choice', instructions: `What kind of document is ${mail}?`, criteria: kinds }],
         [`c${n}_section`, { type: 'choice', instructions: `Indian income-tax section ${mail} may support.`, criteria: sections }],
-        [`c${n}_amount`, { type: 'extract_number', instructions: `The total printed in ${mail}, in its own currency.` }],
-        [`c${n}_date`, { type: 'extract_date', instructions: `The invoice or payment date printed in ${mail}.` }],
-        [`c${n}_invoice`, { type: 'extract_text', instructions: `The invoice, bill or order number printed in ${mail}.` }],
-        [`c${n}_gstin`, { type: 'extract_text', instructions: `The seller's GSTIN printed in ${mail}.` }],
-        [`c${n}_seller`, { type: 'extract_text', instructions: `The seller or merchant name in ${mail}.` }],
+        [`c${n}_amount`, textQuestion(`The total printed in ${mail}, in its own currency.`)],
+        [`c${n}_date`, textQuestion(`The invoice or payment date printed in ${mail}, with the year.`)],
+        [`c${n}_invoice`, textQuestion(`The invoice, bill or order number printed in ${mail}.`)],
+        [`c${n}_gstin`, textQuestion(`The seller's GSTIN printed in ${mail}.`)],
+        [`c${n}_seller`, textQuestion(`The seller or merchant name in ${mail}.`)],
       ];
     })),
     toOutput: (answers) => ({
-      candidates: input.candidates.map(({ key }, n) => {
-        const value = (name: string) => answers[`c${n}_${name}`]?.value ?? null;
+      candidates: input.candidates.map(({ key, from, subject, mailDate, text }, n) => {
+        // Only this candidate's own text: a value quoted from another mail is dropped.
+        const value = (name: string, max?: number) => quoted(answers, `c${n}_${name}`, `${from}\n${subject}\n${mailDate}\n${text}`, max);
         const section = answers[`c${n}_section`]?.choice;
         return {
           key, verdict: answers[`c${n}_verdict`]?.choice, proofKind: answers[`c${n}_kind`]?.choice,
-          amountShown: value('amount'), invoiceDate: value('date'), invoiceNo: value('invoice'), gstin: value('gstin'), seller: value('seller'),
+          amountShown: quotedAmount(value('amount')), invoiceDate: quotedDate(value('date')), invoiceNo: value('invoice', 80), gstin: value('gstin', 20), seller: value('seller'),
           itrSection: section === 'none' ? null : section, reason: 'Checked by a free AI model, which gives no reason.',
         };
       }),

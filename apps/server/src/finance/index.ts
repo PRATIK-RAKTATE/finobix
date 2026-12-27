@@ -69,7 +69,7 @@ export async function createFinanceModule(options: {
   await aiSettings.init();
   const ingest = new IngestService(collections, transactions);
   const captures = new CapturesService(collections, transactions, options.blobs, options.extractor ?? new BrainerExtractor(options.brainer, aiLog.recorder, aiSettings, options.aiRate),
-    async () => (await aiSettings.get()).aiCategorization, () => aiMode.paused('text', 'waiting'));
+    async () => (await aiSettings.get()).aiCategorization, () => aiMode.paused('decision', 'waiting'));
   const router = createFinanceRouter({ requireUser: options.requireUser, transactions, ingest, captures, categoryRules, aiLog, aiMode, aiWaiting: options.aiWaiting, emailLog, aiSettings, requireAdmin: options.requireAdmin, rateLimits: options.rateLimits });
   const retention = new RetentionService(collections, options.blobs, options.rawMessageRetentionDays);
   const userData = new FinanceUserData(collections, options.blobs);

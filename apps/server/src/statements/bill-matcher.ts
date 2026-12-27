@@ -8,6 +8,7 @@ import { ApiError } from '../shared/http.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens } from '../shared/merchant.js';
 import { AiPausedError } from '../shared/ai-credits.js';
+import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isTransientAi } from './ai.js';
 import { assignBills } from './assign.js';
 import type { BillVerifier, VerifyAnswer } from './bill-verify.js';
@@ -452,7 +453,7 @@ export class BillMatcher {
       } catch (error) {
         if (error instanceof AiPausedError) throw error;
         aiError = error instanceof Error ? error.message.slice(0, 200) : 'AI check failed';
-        if (!isTransientAi(error)) aiKey = nextKey;
+        if (!isTransientAi(error) && !(error instanceof FreeAiIncompleteError)) aiKey = nextKey;
       }
     }
     await this.c.rows.updateOne({ _id: row._id }, { $set: { billMatch: { checkedAt: now, funnel, aiKey, aiError, noEmail: plan?.noEmail ?? row.billMatch?.noEmail ?? null } } as never });

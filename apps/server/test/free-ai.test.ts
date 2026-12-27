@@ -9,9 +9,11 @@ import { localKeys, PayloadVault } from '../src/brainer/payload.js';
 import { OpenRouter } from '../src/brainer/provider.js';
 import { MemoryRepository } from '../src/brainer/repository.js';
 import { CaptureStorage } from '../src/brainer/storage.js';
+import { BrainerExtractor, currencyProblem, isRetryable } from '../src/finance/extraction.service.js';
 import { BrainerMailAi } from '../src/mail/ai.service.js';
 import { AiCredits, AiPausedError } from '../src/shared/ai-credits.js';
 import { AiMode, type AiModeName } from '../src/shared/ai-mode.js';
+import { quotedAmount, quotedDate } from '../src/shared/quoted-text.js';
 import { FreeAi, type FreeJob, type FreeModel } from '../src/shared/free-ai.js';
 import { BrainerBillVerifier } from '../src/statements/bill-verify.js';
 
@@ -37,6 +39,10 @@ function setup(options: { models?: Record<FreeJob, FreeModel[]>; remaining?: num
   const free = new FreeAi({ key: 'k', models: options.models ?? MODELS, fetcher, now: () => t.now });
   const call = async (request: Sent) => {
     t.sent.push(request);
+    // As the provider does: a question type the deciders do not take fails the whole request (OpenRouter docs, 27 Dec 2026).
+    for (const q of Object.values((request.input.questions ?? {}) as Record<string, { type: string }>)) {
+      if (!['noul', 'predicate', 'choice', 'score', 'extract_text', 'multi_extract_text'].includes(q.type)) throw new BrainerError('PROVIDER', false, 400);
+    }
     return { output: { text: null, decision: t.answer(request) }, usage: {}, model: request.freeModel ?? 'paid', provider: 'fake' };
   };
   const tiers = { low: call, medium: call, high: call };
@@ -77,15 +83,88 @@ describe('Free AI mode', () => {
     const { t, brainer } = setup();
     t.answer = () => ({
       c0_verdict: { choice: 'same_payment' }, c0_kind: { choice: 'receipt' }, c0_section: { choice: 'none' },
-      c0_amount: { value: 500 }, c0_date: { value: '2026-12-02' }, c0_invoice: { value: null }, c0_gstin: { value: null }, c0_seller: { value: 'Shop' },
+      c0_amount: { value: 'Rs 500' }, c0_date: { value: '02/12/2026' }, c0_invoice: { value: null }, c0_gstin: { value: null }, c0_seller: { value: 'Shop' },
     });
     const [bill] = await new BrainerBillVerifier(brainer('waiting')).verify('u', 'row', {
       row: { date: '2026-12-02', narration: 'SHOP', ref: null, amountRupees: '500.00', cardLast4: null },
-      candidates: [{ key: 'k1', from: 'shop@test', subject: 'Receipt', mailDate: '2026-12-02', daysAfterRow: 0, text: 'Rs 500' }] as never,
+      candidates: [{ key: 'k1', from: 'shop@test', subject: 'Receipt', mailDate: '2026-12-02', daysAfterRow: 0, text: 'Shop: Rs 500 paid on 02/12/2026' }] as never,
     });
     assert.equal(bill!.verdict, 'same_payment');
     assert.equal(bill!.amountShown, 500);
+    assert.equal(bill!.invoiceDate, '2026-12-02');
+    assert.equal(bill!.seller, 'Shop');
     assert.equal(bill!.itrSection, null);
+  });
+
+  const payment = {
+    isTransaction: { noul: 0.97 }, direction: { choice: 'debit' }, amount: { value: 'Rs 349.50' }, currency: { choice: 'INR' }, occurredOn: { value: '02-12-26' },
+    merchant: { value: 'Swiggy' }, categoryId: { choice: 'food' }, accountLast4: { value: 'XX4321' }, institution: { value: null }, channel: { choice: 'upi' },
+  };
+  const chatPayment = { isTransaction: true, direction: 'debit', amount: 20, currency: 'INR', occurredOn: null, merchant: null, categoryId: 'food', accountLast4: null, institution: null, channel: 'upi' };
+
+  it('reads a payment with a model that only answers questions', async () => {
+    const { t, brainer } = setup();
+    t.answer = () => payment;
+    const got = await new BrainerExtractor(brainer('waiting')).fromText('Rs 349.50 debited from A/c XX4321 to Swiggy on 02-12-26');
+    assert.equal(t.sent[0]!.freeModel, 'a/decider:free');
+    assert.deepEqual(got, { isTransaction: true, direction: 'debit', amount: 349.5, currency: 'INR', occurredOn: '2026-12-02', merchant: 'Swiggy', categoryId: 'food', accountLast4: '4321', institution: null, channel: 'upi' });
+  });
+
+  it('asks the next model when a payment has no amount, instead of dropping the payment', async () => {
+    const { t, brainer } = setup();
+    t.answer = (r) => (r.freeModel === 'a/decider:free' ? { ...payment, amount: { value: null } } : chatPayment);
+    assert.equal((await new BrainerExtractor(brainer('waiting')).fromText('Rs 20 paid')).amount, 20);
+    assert.equal(t.sent.length, 2);
+  });
+
+  it('retries a payment later when one model could not read it and the other was busy', async () => {
+    const { t, brainer } = setup();
+    t.answer = (r) => { if (r.freeModel === 'a/decider:free') return { ...payment, amount: { value: null } }; throw new BrainerError('PROVIDER', true, 429); };
+    await assert.rejects(new BrainerExtractor(brainer('waiting')).fromText('Rs 20 paid'), (e) => !(e instanceof AiPausedError) && isRetryable(e));
+  });
+
+  it('ignores a quoted value that is not in the message', async () => {
+    const { t, brainer } = setup();
+    t.answer = (r) => (r.freeModel === 'a/decider:free' ? payment : chatPayment);
+    assert.equal((await new BrainerExtractor(brainer('waiting')).fromText('Rs 20 paid')).amount, 20);
+  });
+
+  it('reads quoted amounts and dates, and gives nothing when they are unclear', () => {
+    const inr = (v: string) => quotedAmount(v, 'INR');
+    assert.deepEqual(['Rs.500', '₹1,00,000.50', 'INR 2,550.19/-', '500.'].map(inr), [500, 100000.5, 2550.19, 500]);
+    assert.deepEqual(['$20', 'USD20', '1.5 lakh', '1234,56', '1.234,56', '100 or 200', 'none'].map(inr), Array(7).fill(null));
+    assert.equal(quotedAmount('$20.00', 'USD'), 20);
+    assert.equal(quotedAmount('Rs 20', 'USD'), null);
+    assert.deepEqual(['02-12-26', '2/12/2026', '2nd December 2026', '02Dec26', 'Dec 2, 2026', '2026-12-02T10:00', 'Wed, 02 Dec 2026 10:33'].map(quotedDate), Array(7).fill('2026-12-02'));
+    assert.deepEqual(['31-02-2026', '02 Dec', '02 Dec 10:33', '12/2026', 'today'].map(quotedDate), Array(5).fill(null));
+  });
+
+  it('never takes an unknown currency for rupees', async () => {
+    const { t, brainer } = setup();
+    t.answer = () => ({ ...payment, amount: { value: 'CHF 349.50' }, currency: { choice: 'OTHER' } });
+    assert.ok(currencyProblem(await new BrainerExtractor(brainer('waiting')).fromText('CHF 349.50 paid')));
+  });
+
+  it('reads a payment mail with a model that only answers questions', async () => {
+    const { t, brainer } = setup();
+    t.answer = () => ({
+      moneyMoved: { noul: 0.9 }, direction: { choice: 'debit' }, amount: { value: '₹2,550.19' }, currency: { choice: 'INR' }, txnDate: { value: '2 Dec 2026' },
+      merchant: { value: 'Shop' }, invoiceNo: { value: null }, reference: { value: null }, accountLast4: { value: null }, upiVpa: { value: null }, gstAmount: { value: null },
+      itrSection: { choice: 'none' }, type: { choice: 'receipt' },
+    });
+    const got = await new BrainerMailAi(brainer('background')).extract('u', { from: 'a@shop.test', subject: 'Receipt', date: '2026-12-02', text: 'Shop: total ₹2,550.19 paid on 2 Dec 2026' }, 'm');
+    assert.equal(t.sent[0]!.freeModel, 'a/decider:free');
+    assert.deepEqual([got.title, got.amount, got.amountText, got.txnDate, got.merchant, got.moneyMoved, got.itrSectionHint, got.type], ['Receipt', 2550.19, '₹2,550.19', '2026-12-02', 'Shop', true, null, 'receipt']);
+  });
+
+  it('shows why a model failed, not that calls to it are held back', async () => {
+    const { t, free, brainer } = setup();
+    t.answer = () => { throw new BrainerError('PROVIDER', true, 429); };
+    await assert.rejects(read(brainer('waiting')), AiPausedError);
+    t.now += 3 * 60_000;
+    t.answer = () => { throw new BrainerError('CIRCUIT_OPEN', true); };
+    await assert.rejects(read(brainer('waiting'), 'r2'), (e) => e instanceof AiPausedError && !e.sent);
+    assert.deepEqual((await free.status()).resting, [{ job: 'text', reason: 'provider is busy, error 429' }]);
   });
 
   it('rests a job after every model failed at the provider, then tries again', async () => {

@@ -18,7 +18,7 @@ const REST_MS = 2 * 60_000;
 const ITEM_WAIT_MS = 15 * 60_000;
 const TIMEOUT_MS = 15_000;
 
-/** decision: sorting mail, checking bills. text: reading payments and statements. vision: images and scans. */
+/** decision: work that can be asked as questions (sorting mail, reading payments, checking bills). text: reading statements. vision: images and scans. */
 export type FreeJob = 'decision' | 'text' | 'vision';
 /** background work stops when only the reserve is left. */
 export type AiPriority = 'waiting' | 'background';
@@ -76,6 +76,11 @@ export interface FreeAiStatus {
   availableToTest: string[];
 }
 
+/** One model's answer did not fit and another model could not be reached: worth a later attempt, which counts. */
+export class FreeAiIncompleteError extends Error {
+  constructor() { super('A free AI model gave no usable answer and another one was busy.'); }
+}
+
 /** Runs AI calls on free models only. It has no way to reach a paid model. */
 export class FreeAi {
   private quota?: Quota;
@@ -86,6 +91,8 @@ export class FreeAi {
   private catalogAt = 0;
   private catalogCheck?: Promise<void>;
   private readonly rest = new Map<FreeJob, { until: number; reason: string }>();
+  /** Each model's last error from the provider, shown while Brainer's circuit breaker holds calls back. */
+  private readonly lastError = new Map<string, string>();
   /** Last 20 answers per job and model: usable or not. */
   private readonly recent = new Map<string, boolean[]>();
 
@@ -116,6 +123,8 @@ export class FreeAi {
 
     let unusable: AiResult | undefined;
     let answered = false;
+    let sent = false;
+    let unreached = false;
     let reason = 'unknown';
     for (const [n, model] of models.entries()) {
       if (!(await this.hasQuota(priority))) {
@@ -133,7 +142,7 @@ export class FreeAi {
           input: form ? { state: form.state, questions: form.questions } : request.input,
           freeModel: model.id,
         });
-        answered = true;
+        answered = sent = true;
         if (form) result = { ...result, output: { ...result.output, decision: form.toOutput(result.output.decision as never) } };
         if (fits(request, result)) {
           this.score(job, model.id, true);
@@ -148,17 +157,27 @@ export class FreeAi {
         if (['CANCELLED', 'VALIDATION', 'CONFLICT', 'CAPTURE', 'INTERNAL'].includes(error.code)) throw error;
         // No status and not worth retrying: the model answered, but not with JSON.
         if (error.code === 'PROVIDER' && !error.retryable && error.providerStatus === undefined) answered = true;
-        reason = error.providerStatus ? `error ${error.providerStatus}` : error.code.toLowerCase();
+        else unreached = true;
+        if (error.code === 'CIRCUIT_OPEN') {
+          // Nothing was sent: say why the provider failed before, and do not count it against the model.
+          this.sentSinceCheck--;
+          reason = this.lastError.get(model.id) ?? 'too many errors';
+          continue;
+        }
+        sent = true;
+        reason = error.providerStatus === 429 ? 'provider is busy, error 429' : error.providerStatus ? `error ${error.providerStatus}` : error.code.toLowerCase();
+        this.lastError.set(model.id, reason);
       }
       this.score(job, model.id, false);
       logger.warn({ event: 'free_ai_model_failed', job, model: model.id, reason });
     }
+    if (answered && unreached) throw new FreeAiIncompleteError();
     // The caller checks this answer again, fails it and logs what the model said.
     if (unusable) return unusable;
     // The item may be the problem, so it uses up an attempt like any failed reading.
     if (answered) throw new Error('No free AI model gave a usable answer.');
     this.rest.set(job, { until: this.now() + REST_MS, reason });
-    throw new AiPausedError(true, NOT_ANSWERING, ITEM_WAIT_MS);
+    throw new AiPausedError(sent, NOT_ANSWERING, ITEM_WAIT_MS);
   }
 
   async status(): Promise<FreeAiStatus> {

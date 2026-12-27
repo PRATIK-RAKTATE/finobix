@@ -4,6 +4,8 @@ import { PaymentChannel, TransactionDirection } from '@finobix/contracts';
 import { BrainerError, type Brainer } from '../brainer/index.js';
 import { AiPausedError } from '../shared/ai-credits.js';
 import type { AiRate } from '../shared/ai-rate.js';
+import { FreeAiIncompleteError, withDecisionForm, type DecisionForm } from '../shared/free-ai.js';
+import { currencyQuestion, quoted, quotedAmount, quotedDate, textQuestion } from '../shared/quoted-text.js';
 import type { AiCallDoc, AiCallKind, ForeignAmount } from './models.js';
 import { AiSettingsService, DEFAULT_CATEGORIES, DEFAULT_PROMPTS, type AiCategory, type AiSettings } from './ai-settings.service.js';
 
@@ -65,6 +67,40 @@ const categorySchema = (categoryIds: string[]) => ({
   properties: { categoryId: { type: 'string', enum: categoryIds } },
 });
 
+const labels = (categories: AiCategory[]) => Object.fromEntries(categories.map((c) => [c.id, c.description ? `${c.label}: ${c.description}` : c.label]));
+
+/** Reading one payment as questions, for free models that only answer questions. */
+export function extractionForm(rules: string, content: string, note: string | undefined, categories: AiCategory[]): DecisionForm {
+  return {
+    state: { rules, content, ...(note ? { userNote: note } : {}) },
+    questions: {
+      isTransaction: { type: 'noul', instructions: 'Is this a completed payment, purchase, bill payment, refund or money received? OTPs, offers, reminders, and failed or pending payments are not.' },
+      direction: { type: 'choice', instructions: 'Which way did the money move?', criteria: { debit: 'The user paid or was charged', credit: 'The user received money or a refund' } },
+      amount: textQuestion('The final total paid or received, with its currency sign. Not a balance, limit, subtotal or tax.'),
+      currency: currencyQuestion,
+      occurredOn: textQuestion('The date of the transaction, with the year.'),
+      merchant: textQuestion('The merchant, biller or person paid or received from.'),
+      categoryId: { type: 'choice', instructions: 'Spending category.', criteria: labels(categories) },
+      accountLast4: textQuestion("Last 4 digits of the user's card or account."),
+      institution: textQuestion("The user's bank or card issuer."),
+      channel: { type: 'choice', instructions: 'How the payment was made.', criteria: Object.fromEntries(PaymentChannel.options.map((c) => [c, c.replace(/_/g, ' ')])) },
+    },
+    toOutput: (answers) => {
+      const value = (name: string, max?: number) => quoted(answers, name, `${content}\n${note ?? ''}`, max);
+      const yes = answers.isTransaction?.noul;
+      const isTransaction = typeof yes === 'number' ? yes >= 0.5 : null;
+      return {
+        isTransaction, direction: answers.direction?.choice,
+        // A payment with no amount found is not an answer: it must not pass as "no transaction".
+        amount: quotedAmount(value('amount'), answers.currency?.choice) ?? (isTransaction ? null : 0),
+        currency: answers.currency?.choice, occurredOn: quotedDate(value('occurredOn')), merchant: value('merchant'), categoryId: answers.categoryId?.choice,
+        accountLast4: /(\d{3,4})\D*$/.exec(value('accountLast4') ?? '')?.[1] ?? null,
+        institution: value('institution', 60), channel: answers.channel?.choice,
+      };
+    },
+  };
+}
+
 const DEFAULT_SETTINGS: AiSettings = { version: 0, prompts: DEFAULT_PROMPTS, categories: DEFAULT_CATEGORIES, aiCategorization: false, aiMode: 'paid', updatedAt: null, updatedBy: null };
 
 /** Who an AI call is for and what it is about; used for the per-user AI activity log. */
@@ -109,7 +145,7 @@ export function isRetryable(error: unknown): boolean {
   if (error instanceof BrainerError) {
     return error.retryable || ['NO_ROUTE', 'RATE_LIMIT', 'BUDGET', 'BUSY', 'CIRCUIT_OPEN', 'TIMEOUT', 'PROVIDER'].includes(error.code);
   }
-  return false;
+  return error instanceof FreeAiIncompleteError;
 }
 
 export function firstJsonObject(text: string | null): unknown {
@@ -162,6 +198,7 @@ export class BrainerExtractor implements Extractor {
     prefix: string,
     input: Record<string, unknown>,
     parse: (output: { text: string | null; decision?: unknown }) => T,
+    form?: DecisionForm,
   ): Promise<T> {
     const requestId = `${prefix}-${randomUUID()}`;
     const started = Date.now();
@@ -181,7 +218,7 @@ export class BrainerExtractor implements Extractor {
       res =
         capability === 'vision'
           ? await this.brainer.vision.low({ requestId, input: input as never })
-          : await this.brainer.decisions.low({ requestId, input: input as never });
+          : await this.brainer.decisions.low(form ? withDecisionForm({ requestId, input: input as never }, form) : { requestId, input: input as never });
     } catch (e) {
       if (base && this.record && !(e instanceof AiPausedError && !e.sent)) {
         await this.record({
@@ -230,6 +267,8 @@ export class BrainerExtractor implements Extractor {
 
   async fromText(text: string, hint?: string, ctx?: AiContext): Promise<Extracted> {
     const cfg = await this.current();
+    const rules = AiSettingsService.render(cfg.prompts.extraction, cfg.categories);
+    const content = text.slice(0, 8000);
     return this.run(
       ctx,
       'decisions',
@@ -237,12 +276,13 @@ export class BrainerExtractor implements Extractor {
       {
         temperature: 0,
         messages: [
-          { role: 'system', content: AiSettingsService.render(cfg.prompts.extraction, cfg.categories) },
-          { role: 'user', content: `${hint ? `User note: ${hint}\n` : ''}Content:\n"""\n${text.slice(0, 8000)}\n"""` },
+          { role: 'system', content: rules },
+          { role: 'user', content: `${hint ? `User note: ${hint}\n` : ''}Content:\n"""\n${content}\n"""` },
         ],
         schema: { name: 'transaction', schema: extractionSchema(cfg.ids) as unknown as Record<string, never> },
       },
       (o) => known(Extracted.parse(o.decision), cfg.ids),
+      extractionForm(rules, content, hint, cfg.categories),
     );
   }
 
@@ -274,6 +314,14 @@ export class BrainerExtractor implements Extractor {
 
   async categorize(input: Parameters<Extractor['categorize']>[0], ctx?: AiContext): Promise<string> {
     const cfg = await this.current();
+    const rules = AiSettingsService.render(cfg.prompts.categorize, cfg.categories);
+    const payment = {
+      direction: input.direction,
+      amountRupees: input.amountPaise / 100,
+      channel: input.channel,
+      counterparty: input.counterparty,
+      message: input.text?.slice(0, 600) ?? null,
+    };
     return this.run(
       ctx,
       'decisions',
@@ -281,26 +329,19 @@ export class BrainerExtractor implements Extractor {
       {
         temperature: 0,
         messages: [
-          {
-            role: 'system',
-            content: AiSettingsService.render(cfg.prompts.categorize, cfg.categories),
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              direction: input.direction,
-              amountRupees: input.amountPaise / 100,
-              channel: input.channel,
-              counterparty: input.counterparty,
-              message: input.text?.slice(0, 600) ?? null,
-            }),
-          },
+          { role: 'system', content: rules },
+          { role: 'user', content: JSON.stringify(payment) },
         ],
         schema: { name: 'category', schema: categorySchema(cfg.ids) as unknown as Record<string, never> },
       },
       (o) => {
         const id = z.object({ categoryId: z.string() }).parse(o.decision).categoryId;
         return cfg.ids.includes(id) ? id : 'uncategorized';
+      },
+      {
+        state: { rules, payment },
+        questions: { categoryId: { type: 'choice', instructions: 'Spending category of the payment.', criteria: labels(cfg.categories) } },
+        toOutput: (answers) => ({ categoryId: answers.categoryId?.choice }),
       },
     );
   }

@@ -5,8 +5,8 @@ import { useToast } from './Toast';
 import { ConfirmDialog, ErrorBanner, FINOBIX_SECONDARY_BTN_CLASS, Skeleton } from './ui';
 
 const JOB_LABELS: Record<FreeAiJob, string> = {
-  decision: 'Sorting mail and checking bills',
-  text: 'Reading payments and statements',
+  decision: 'Sorting mail, reading payments and checking bills',
+  text: 'Reading statements',
   vision: 'Reading images and scans',
 };
 const JOBS = Object.keys(JOB_LABELS) as FreeAiJob[];

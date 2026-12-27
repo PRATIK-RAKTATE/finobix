@@ -3,6 +3,7 @@ import type { Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
 import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document.service.js';
 import { AiPausedError } from '../shared/ai-credits.js';
+import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
 import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailCollections, type MailExtract, type MailMessage } from './models.js';
 
@@ -161,7 +162,8 @@ export class MailPipeline {
           $set: {
             error: message,
             claimToken: null,
-            claimUntil: retry ? new Date(Date.now() + backoffMs(d.attempts)) : null,
+            // One free model was busy: wait before the next try, but count this one.
+            claimUntil: retry || error instanceof FreeAiIncompleteError ? new Date(Date.now() + backoffMs(d.attempts)) : null,
             updatedAt: new Date(),
             // A temporary failure (budget, rate limit) doesn't use up the attempts.
             ...(retry ? { attempts: Math.max(0, d.attempts - 1) } : {}),
@@ -263,7 +265,7 @@ export class MailPipeline {
 
   /** Extracts one finance message; false when there is nothing to do. */
   async extractOnce(targetUserId?: string): Promise<boolean> {
-    if (await this.aiPaused('text')) return false;
+    if (await this.aiPaused('decision')) return false;
     const userId = targetUserId ?? await this.nextUser('classified');
     if (!userId) return false;
     const [doc] = await this.claim(userId, 'classified', 1);
