@@ -109,6 +109,13 @@ export async function renderPdfPage(pdf: PdfProxy, page: number): Promise<string
   return `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
 }
 
+/** Whether this password opens the PDF. Throws when the file is not a readable PDF. */
+export async function pdfOpens(bytes: Buffer, password: string): Promise<boolean> {
+  const pdf = await openWithPasswords<PdfProxy>((p) => getDocumentProxy(new Uint8Array(bytes), { ...(p !== undefined ? { password: p } : {}), verbosity: 0 }), [password]);
+  await pdf?.loadingTask.destroy().catch(() => undefined);
+  return !!pdf;
+}
+
 async function extractPdf(bytes: Buffer, passwords: string[]): Promise<DocumentTextResult> {
   const pdf = await openWithPasswords<PdfProxy>(
     password => getDocumentProxy(new Uint8Array(bytes), { ...(password !== undefined ? { password } : {}), verbosity: 0 }),

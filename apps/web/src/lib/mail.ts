@@ -169,7 +169,31 @@ function qs(params: Record<string, string | number | boolean | undefined>) {
   return s ? `?${s}` : '';
 }
 
+/** A stored PDF that needs a password, with the mail it came in. */
+export interface ProtectedPdf {
+  messageId: string;
+  attachmentId: string;
+  filename: string;
+  size: number;
+  /** None of the saved passwords opens it. */
+  locked: boolean;
+  /** What the mail says about the password. */
+  passwordHint: string | null;
+  subject: string;
+  from: string;
+  fromEmail: string;
+  date: string;
+}
+
 export const mailApi = {
+  async protectedPdfs(): Promise<{ items: ProtectedPdf[]; checking: number }> {
+    return (await request<{ items: ProtectedPdf[]; checking: number }>('/v1/mail/protected-pdfs')).data;
+  },
+
+  async unlockPdf(pdf: ProtectedPdf, password: string): Promise<{ opened: number }> {
+    return (await request<{ opened: number }>(`/v1/mail/messages/${encodeURIComponent(pdf.messageId)}/attachments/${encodeURIComponent(pdf.attachmentId)}/unlock`, { method: 'POST', body: JSON.stringify({ password }) })).data;
+  },
+
   async stats(): Promise<MailStats> {
     return (await request<MailStats>('/v1/mail/stats')).data;
   },

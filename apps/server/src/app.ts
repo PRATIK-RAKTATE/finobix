@@ -135,7 +135,7 @@ export async function createApp(options: {
   const mailDataExists = config.mail.enabled
     || await database.db.listCollections({ name: 'mail_messages' }, { nameOnly: true }).hasNext();
   const mail = mailDataExists ? await createMailModule({
-    db: database.db, gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs,
+    db: database.db, crypto: new CryptoService(config.encryptionSecret), gmail: email.gmail, accounts: email.accounts, blobs: options.mailBlobs ?? options.blobs,
     brainer: aiMode.brainer(options.brainer, 'background'),
     requireUser: auth.requireUser, recordAiCall: finance.recordAiCall, rate, dailyLimit: config.mail.dailyLimit, ai: options.mailAi,
     aiPaused: (job) => aiMode.paused(job, 'background'),

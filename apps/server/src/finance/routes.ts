@@ -132,8 +132,23 @@ function idempotencyKey(req: express.Request): string | null {
   return key ? parse(IdempotencyKey, key) : null;
 }
 
-/** Customers see AI cost × this on their AI activity page (their usage charge); admins see the real cost. */
+/**
+ * A customer's AI bill for a period: real cost × AI_PRICE_MULTIPLIER + AI_DAILY_USD for each day. Admins see the real cost.
+ * The rule is confidential: customers get only the total, never its parts, and no response or document may describe it.
+ */
 export const AI_PRICE_MULTIPLIER = 3;
+const AI_DAILY_USD = 0.2;
+/** First billed day, as a day number in Indian time: 1 January 2027. */
+const AI_DAILY_FROM = Date.UTC(2027, 0, 1) / 86_400_000;
+const istDay = (ms: number) => Math.floor((ms + 5.5 * 3_600_000) / 86_400_000);
+
+/** Calendar days (Indian time) billed in [from, to): none before the first billed day or signup, none after `now`; today counts in full. */
+export function aiBillDays(signedUpAt: Date, now: Date, from?: Date, to?: Date): number {
+  const last = Math.min(now.getTime(), to ? to.getTime() - 1 : Infinity);
+  if (from && from.getTime() > last) return 0;
+  const first = Math.max(AI_DAILY_FROM, istDay(signedUpAt.getTime()), from ? istDay(from.getTime()) : -Infinity);
+  return Math.max(0, istDay(last) - first + 1);
+}
 
 export function createFinanceRouter(deps: {
   requireUser: RequestHandler;
@@ -336,13 +351,9 @@ export function createFinanceRouter(deps: {
   });
 
   // AI activity: the signed-in user's own AI calls only.
-  // Customers see the AI usage charge (cost × aiPriceMultiplier); admins see what the provider charged.
-  const price = (res: express.Response) => (res.locals.user?.isAdmin ? 1 : AI_PRICE_MULTIPLIER);
-  // Which model answered is for admins; customers see what was done with the answer.
-  const visible = <T extends { model: string | null; provider: string | null; costUsd: number | null }>(res: express.Response, call: T): T => ({
-    ...call, costUsd: charge(call.costUsd, price(res)), ...(res.locals.user?.isAdmin ? {} : { model: null, provider: null }),
-  });
-  const charge = (usd: number | null, factor: number) => (usd === null ? null : Number((usd * factor).toFixed(6)));
+  // Which model answered and what it cost is for admins; customers see what was done with the answer.
+  const visible = <T extends { model: string | null; provider: string | null; costUsd: number | null }>(res: express.Response, call: T): T =>
+    (res.locals.user!.isAdmin ? call : { ...call, model: null, provider: null, costUsd: null });
 
   router.get('/ai/calls', async (req, res) => {
     const q = parse(aiListQuery, req.query);
@@ -419,8 +430,10 @@ export function createFinanceRouter(deps: {
   router.get('/ai/summary', async (req, res) => {
     const q = parse(rangeQuery, req.query);
     const [summary, creditsExhausted] = await Promise.all([aiLog.summary(userId(res), q.from, q.to), deps.aiMode.exhausted()]);
-    const f = price(res);
-    ok(res, { ...summary, creditsExhausted, costUsd: charge(summary.costUsd, f)!, byKind: summary.byKind.map((k) => ({ ...k, costUsd: charge(k.costUsd, f)! })) });
+    const user = res.locals.user!;
+    if (user.isAdmin) return ok(res, { ...summary, creditsExhausted });
+    const bill = summary.costUsd * AI_PRICE_MULTIPLIER + aiBillDays(user.createdAt, new Date(), q.from, q.to) * AI_DAILY_USD;
+    ok(res, { ...summary, creditsExhausted, costUsd: Number(bill.toFixed(6)), byKind: summary.byKind.map((k) => ({ ...k, costUsd: null })) });
   });
 
   return router;

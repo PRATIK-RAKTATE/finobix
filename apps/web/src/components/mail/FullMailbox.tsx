@@ -22,6 +22,7 @@ import {
 import { FoundInPdf, SearchBox } from '../search';
 import { useToast } from '../Toast';
 import { MailContent } from './MailContent';
+import { ProtectedPdfs } from './ProtectedPdfs';
 import {
   CategoryBadge,
   ConfirmDialog,
@@ -719,18 +720,21 @@ export function FullMailbox({ stats, mailFrom }: { stats: MailStats; /** Start d
         <Tile icon={HardDrive} label="R2" value={formatBytes(t.r2Bytes + t.attachmentBytes)} hint={`${nf.format(t.attachments)} attachments`} />
       </section>
 
-      <section className="space-y-3">
-        <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
-        {stats.mailboxes.length ? (
-          <ul className="grid gap-3 lg:grid-cols-2">
-            {stats.mailboxes.map((m) => (
-              <MailboxCard key={m.accountId} m={m} syncing={sync.isPending} onSync={() => sync.mutate(m.accountId)} />
-            ))}
-          </ul>
-        ) : (
-          <EmptyState icon={<Mail className="h-5 w-5" />} title="No Gmail connected" description="Connect a Gmail account to start downloading your mail." />
-        )}
-      </section>
+      <div className="grid items-start gap-6 lg:grid-cols-2 lg:gap-3">
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
+          {stats.mailboxes.length ? (
+            <ul className="grid gap-3">
+              {stats.mailboxes.map((m) => (
+                <MailboxCard key={m.accountId} m={m} syncing={sync.isPending} onSync={() => sync.mutate(m.accountId)} />
+              ))}
+            </ul>
+          ) : (
+            <EmptyState icon={<Mail className="h-5 w-5" />} title="No Gmail connected" description="Connect a Gmail account to start downloading your mail." />
+          )}
+        </section>
+        {t.stored ? <ProtectedPdfs onOpen={setOpenId} /> : null}
+      </div>
 
       <BillFinder onOpen={setOpenId} />
       <AllMail stats={stats} onOpen={setOpenId} />

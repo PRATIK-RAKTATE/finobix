@@ -2817,6 +2817,80 @@ paths:
         '401': *id001
         '404': *id001
         default: *id001
+  /mail/messages/{id}/attachments/{attId}/unlock:
+    post:
+      tags: *id002
+      operationId: unlockMailAttachment
+      summary: Save the password of a locked PDF (write only) and open every locked PDF it fits
+      parameters:
+      - *id003
+      - { name: attId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string, minLength: 1, maxLength: 200, writeOnly: true }
+      responses:
+        '200':
+          description: How many PDFs the password opened
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [opened]
+                    properties:
+                      opened: { type: integer, minimum: 0 }
+        '401': *id001
+        '404': *id001
+        '409': *id001
+        '422': *id001
+        default: *id001
+  /mail/protected-pdfs:
+    get:
+      tags: *id002
+      operationId: listProtectedPdfs
+      summary: Stored PDFs that need a password, with their mail; locked ones first
+      responses:
+        '200':
+          description: Password-protected PDFs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [items, checking]
+                    properties:
+                      checking: { type: integer, minimum: 0, description: Mails with attachments not checked yet }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [messageId, attachmentId, filename, size, locked, passwordHint, subject, from, fromEmail, date]
+                          properties:
+                            messageId: { type: string }
+                            attachmentId: { type: string }
+                            filename: { type: string }
+                            size: { type: integer }
+                            locked: { type: boolean }
+                            passwordHint: { type: [string, 'null'] }
+                            subject: { type: string }
+                            from: { type: string }
+                            fromEmail: { type: string }
+                            date: { type: string, format: date-time }
+        '401': *id001
+        default: *id001
   /mail/messages/{id}/reprocess:
     post:
       tags: *id002
@@ -4261,7 +4335,7 @@ components:
                 - string
                 - "null"
               description: Null when the raw body was purged.
-    AiCall:
+    AiCallRecord:
       type: object
       required:
         - id
@@ -4274,11 +4348,8 @@ components:
         - status
         - errorCode
         - errorMessage
-        - model
-        - provider
         - inputTokens
         - outputTokens
-        - costUsd
         - latencyMs
         - createdAt
       properties:
@@ -4328,14 +4399,6 @@ components:
           type:
             - string
             - "null"
-        model:
-          type:
-            - string
-            - "null"
-        provider:
-          type:
-            - string
-            - "null"
         inputTokens:
           type:
             - integer
@@ -4346,10 +4409,6 @@ components:
             - integer
             - "null"
           minimum: 0
-        costUsd:
-          type:
-            - number
-            - "null"
         latencyMs:
           type:
             - number
@@ -4357,6 +4416,28 @@ components:
         createdAt:
           type: string
           format: date-time
+    AiCall:
+      allOf:
+        - $ref: "#/components/schemas/AiCallRecord"
+        - type: object
+          required:
+            - model
+            - provider
+            - costUsd
+          properties:
+            model:
+              type:
+                - string
+                - "null"
+            provider:
+              type:
+                - string
+                - "null"
+            costUsd:
+              type:
+                - number
+                - "null"
+              description: AI usage charge in US dollars; null when not itemised.
     AiCallDetail:
       allOf:
         - $ref: "#/components/schemas/AiCall"
@@ -4447,7 +4528,10 @@ components:
                 type: integer
                 minimum: 0
               costUsd:
-                type: number
+                type:
+                  - number
+                  - "null"
+                description: AI usage charge in US dollars; null when not itemised.
               avgLatencyMs:
                 type: number
     AiCategory:
@@ -4746,7 +4830,7 @@ components:
         aiCalls:
           type: array
           items:
-            $ref: "#/components/schemas/AiCall"
+            $ref: "#/components/schemas/AiCallRecord"
         emailAccounts:
           type: array
           items:

@@ -1,4 +1,4 @@
-import { extractDocumentText } from '../email/services/document.service.js';
+import { extractDocumentText, pdfOpens } from '../email/services/document.service.js';
 import type { Filter } from 'mongodb';
 import type { MailCollections, MailMessage, MailSearchText } from './models.js';
 import type { MailStore } from './store.service.js';
@@ -7,7 +7,7 @@ import type { MailStore } from './store.service.js';
  * Bill-matching keys of a mail, computed without AI from the subject, body and PDF attachments.
  * Bump MATCH_VERSION when the extraction changes: mail with an older version is indexed again.
  */
-export const MATCH_VERSION = 4;
+export const MATCH_VERSION = 5;
 
 export type MailMatch = {
   v: number;
@@ -25,6 +25,10 @@ export type MailMatch = {
   links: string[];
   /** A PDF no saved password opened: indexed again when the user adds a password. */
   locked?: boolean;
+  /** PDFs that need a password; locked: none of the saved passwords opened it. */
+  protectedPdfs?: { id: string; locked: boolean }[];
+  /** What the mail says about the PDF password, e.g. "The password is your PAN in capitals". */
+  passwordHint?: string | null;
   indexedAt: Date;
 };
 
@@ -107,6 +111,14 @@ export function invoiceLinks(html: string | null, text: string): string[] {
   return [...links].filter((l) => l.length <= 1000).slice(0, 5);
 }
 
+/** The sentence that explains the PDF password, and the one after it (often the example). */
+export function passwordHint(text: string): string | null {
+  const sentences = text.replace(/\r/g, '').split(/\n\s*\n|(?<=[.!?])\s+/).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const about = sentences.findIndex((s) => /\bpass\s?(?:word|code)\b/i.test(s)
+    && !/\b(?:reset|forgot|change|never|not (?:share|disclose|reveal)|don['’]t|net ?banking|log ?in|otp)\b/i.test(s));
+  return about < 0 ? null : sentences.slice(about, about + 2).join(' ').slice(0, 300);
+}
+
 /** Indexes mail in the background, newest first, so recent statements are covered first. */
 export class MailMatchIndexer {
   constructor(
@@ -126,13 +138,17 @@ export class MailMatchIndexer {
     const body = `${m.subject}\n${text}`;
     const attachmentAmounts: MailMatch['attachmentAmounts'] = [];
     let attachmentText = '';
-    let locked = false;
+    const protectedPdfs: { id: string; locked: boolean }[] = [];
     const readable = m.attachments.filter((a) => a.status === 'stored' && a.storageKey && a.size <= MAX_PDF_BYTES && /pdf/i.test(`${a.mimeType} ${a.filename}`));
     const passwords = readable.length ? await this.passwords(m.userId).catch(() => []) : [];
     for (const a of readable.slice(0, MAX_ATTACHMENTS)) {
       try {
-        const res = await extractDocumentText({ bytes: await this.store.attachmentBytes(m.userId, a.storageKey!), mimeType: a.mimeType, filename: a.filename, passwords });
-        if (!res.ok && res.reason === 'needs_password') locked = true;
+        const file = { bytes: await this.store.attachmentBytes(m.userId, a.storageKey!), mimeType: a.mimeType, filename: a.filename };
+        let res = await extractDocumentText({ ...file, passwords: [] });
+        if (!res.ok && res.reason === 'needs_password') {
+          if (passwords.length) res = await extractDocumentText({ ...file, passwords });
+          protectedPdfs.push({ id: a.id, locked: !res.ok && res.reason === 'needs_password' });
+        }
         if (!res.ok || !res.text) continue;
         attachmentAmounts.push({ id: a.id, amounts: amountsIn(res.text) });
         attachmentText += `\n${res.text.slice(0, 50_000)}`;
@@ -149,19 +165,46 @@ export class MailMatchIndexer {
       last4: [...new Set([...last4In(`${body}\n${attachmentText}`), ...(m.extract?.accountLast4 ? [m.extract.accountLast4] : [])])],
       domain: senderDomain(m.fromEmail),
       links: invoiceLinks(html, text),
-      locked,
+      locked: protectedPdfs.some((p) => p.locked),
+      protectedPdfs,
+      passwordHint: protectedPdfs.length ? passwordHint(text) : null,
       indexedAt: new Date(),
     };
     const about = [m.subject, m.from, m.fromEmail, m.summary, m.extract?.title, m.extract?.merchant, m.extract?.invoiceNo, m.extract?.reference, ...m.attachments.map((a) => a.filename)];
     return { match, search: { userId: m.userId, pdf: attachmentText.trim().slice(0, SEARCH_PDF_CHARS), body: `${about.filter(Boolean).join('\n')}\n${text}`.slice(0, SEARCH_BODY_CHARS) } };
   }
 
-  /** The user saved a new PDF password: index and read their locked mail again. Returns how many mails wait. */
-  async retryLocked(userId: string): Promise<number> {
+  /** Tries a password on every locked PDF of the user; the mail it opens is indexed and read again. Returns the opened attachment ids. */
+  async unlockWith(userId: string, password: string): Promise<string[]> {
+    const opened: string[] = [];
+    const mails: string[] = [];
+    const locked = this.c.messages.find({ userId, 'match.protectedPdfs.locked': true } as Filter<MailMessage>, { projection: { attachments: 1, 'match.protectedPdfs': 1 } });
+    for await (const m of locked) {
+      const ids: string[] = [];
+      for (const p of m.match?.protectedPdfs ?? []) {
+        const a = m.attachments.find((x) => x.id === p.id);
+        if (!p.locked || !a?.storageKey) continue;
+        try {
+          if (await pdfOpens(await this.store.attachmentBytes(userId, a.storageKey), password)) ids.push(a.id);
+        } catch { /* unreadable copy: stays locked */ }
+      }
+      if (!ids.length) continue;
+      // Shown as open at once; the index pass rebuilds the rest.
+      await this.c.messages.updateOne({ _id: m._id }, { $set: { 'match.protectedPdfs.$[p].locked': false } as never }, { arrayFilters: [{ 'p.id': { $in: ids } }] });
+      opened.push(...ids);
+      mails.push(m._id);
+    }
+    if (mails.length) await this.retryLocked(userId, mails);
+    return opened;
+  }
+
+  /** The user saved a new PDF password: index and read their locked mail (or only these mails) again. Returns how many mails wait. */
+  async retryLocked(userId: string, ids?: string[]): Promise<number> {
     const now = new Date();
-    const unread: Filter<MailMessage> = { userId, 'extract.lockedAttachments.0': { $exists: true }, stage: { $in: ['classified', 'extracted', 'done'] } };
+    const only = ids ? { _id: { $in: ids } } : {};
+    const unread: Filter<MailMessage> = { ...only, userId, 'extract.lockedAttachments.0': { $exists: true }, stage: { $in: ['classified', 'extracted', 'done'] } };
     const [indexed] = await Promise.all([
-      this.c.messages.updateMany({ userId, $or: [{ 'match.locked': true }, { 'extract.lockedAttachments.0': { $exists: true } }] } as Filter<MailMessage>, { $set: { 'match.v': 0 } as never }),
+      this.c.messages.updateMany({ ...only, userId, $or: [{ 'match.locked': true }, { 'extract.lockedAttachments.0': { $exists: true } }] } as Filter<MailMessage>, { $set: { 'match.v': 0 } as never }),
       this.c.messages.updateMany(unread, { $set: { stage: 'classified', attempts: 0, error: null, claimUntil: null, claimToken: null, updatedAt: now } }),
     ]);
     return indexed.matchedCount;

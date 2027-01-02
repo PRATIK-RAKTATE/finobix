@@ -44,6 +44,7 @@ export interface AuthedUser {
   id: string;
   email: string;
   name: string | null;
+  createdAt: Date;
   isAdmin: boolean;
 }
 
@@ -190,7 +191,7 @@ export async function createAuthModule(options: {
       // Normal sessions slide. Delegated sessions always expire at their original deadline.
       await sessions.updateOne({ _id: id }, { $set: { lastUsedAt: now, expiresAt: new Date(now.getTime() + options.sessionTtlMs) } });
     }
-    res.locals.user = { id: user._id, email: user.email, name: user.name, isAdmin: !session.delegatedBy && adminEmails.includes(user.email) };
+    res.locals.user = { id: user._id, email: user.email, name: user.name, createdAt: user.createdAt, isAdmin: !session.delegatedBy && adminEmails.includes(user.email) };
     res.locals.sessionId = id;
     next();
   };

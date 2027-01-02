@@ -29,7 +29,8 @@ export class FinanceUserData {
       transactions: transactions.map(toApi),
       balances: balances.map(balanceToApi),
       captures: captures.map(captureToApi),
-      aiCalls: aiCalls.map(({ _id, createdAt, ...rest }) => ({ id: _id, ...rest, createdAt: createdAt.toISOString() })),
+      // What a call cost and which model answered are for admins only.
+      aiCalls: aiCalls.map(({ _id, createdAt, costUsd: _cost, model: _model, provider: _provider, ...rest }) => ({ id: _id, ...rest, createdAt: createdAt.toISOString() })),
     };
   }
 

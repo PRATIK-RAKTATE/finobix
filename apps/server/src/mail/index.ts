@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import express, { type RequestHandler, type Router } from 'express';
 import type { Collection, Db, Filter } from 'mongodb';
 import { z } from 'zod';
 import { logger } from '../brainer/observe.js';
 import type { Brainer } from '../brainer/index.js';
-import type { EmailAccount } from '../email/models.js';
+import type { EmailAccount, EncryptedSecret } from '../email/models.js';
+import type { CryptoService } from '../email/services/crypto.service.js';
 import type { GmailService } from '../email/services/gmail.service.js';
+import { pdfOpens } from '../email/services/document.service.js';
 import { AiSettingsService } from '../finance/ai-settings.service.js';
 import type { AiCallRecorder } from '../finance/extraction.service.js';
 import type { TransactionDoc } from '../finance/models.js';
@@ -21,7 +24,7 @@ import { MAX_ATTEMPTS, MailPipeline } from './pipeline.service.js';
 import { MailPoster } from './post.service.js';
 import { MailSearch } from './search.service.js';
 import { backfillAiPriority, MailStore } from './store.service.js';
-import { MailMatchIndexer } from './match-index.js';
+import { MATCH_VERSION, MailMatchIndexer } from './match-index.js';
 
 const FETCH_INTERVAL_MS = 60_000;
 const FAILED_RETRY_INTERVAL_MS = 5 * 60_000;
@@ -75,6 +78,7 @@ const purgeInput = z
     confirm: z.literal(true),
   })
   .strict();
+const unlockInput = z.object({ password: z.string().min(1).max(200) }).strict();
 const correction = z
   .object({ isFinance: z.boolean().optional(), type: z.enum(MAIL_TYPES).optional() })
   .strict()
@@ -139,10 +143,21 @@ export async function createMailModule(options: {
   transactionDocs?: Collection<TransactionDoc>;
   /** Previously saved PDF passwords for locked attachments. */
   passwords?: (userId: string) => Promise<string[]>;
+  /** Encrypts the PDF passwords typed on the Mails page. */
+  crypto: CryptoService;
 }): Promise<MailModule> {
   const c = await mailCollections(options.db);
   const store = new MailStore(c, options.blobs, options.gmail);
-  const matchIndex = new MailMatchIndexer(c, store, options.passwords);
+  const pdfPasswords = options.db.collection<{ _id: string; userId: string; password: EncryptedSecret; createdAt: Date }>('mail_pdf_passwords');
+  await pdfPasswords.createIndex({ userId: 1 });
+  const passwords = async (uid: string) => {
+    const typed = await pdfPasswords.find({ userId: uid }, { sort: { createdAt: -1 } }).toArray();
+    return [...new Set([
+      ...typed.flatMap((d) => { try { return [options.crypto.decryptJson<string>(d.password)]; } catch { return []; } }),
+      ...(await options.passwords?.(uid) ?? []),
+    ])];
+  };
+  const matchIndex = new MailMatchIndexer(c, store, passwords);
   const fetch = new MailFetchService(options.accounts, c, options.gmail, store, options.fetchOptions);
   const settings = new AiSettingsService(options.db);
   const categories = async () => (await settings.get()).categories.filter((x) => x.enabled).map((x) => ({ id: x.id, label: x.label }));
@@ -150,7 +165,7 @@ export async function createMailModule(options: {
   const poster = new MailPoster(c, {
     transactions: options.transactions, transactionDocs: options.transactionDocs,
   });
-  const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, options.passwords,
+  const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, passwords,
     async (doc) => { await poster.post(doc); }, options.aiPaused);
   const search = new MailSearch(c);
   if (options.transactions) options.transactions.mailSearch = (uid, words) => search.transactions(uid, words);
@@ -313,6 +328,40 @@ export async function createMailModule(options: {
     res.send(bytes);
   });
 
+  // Every stored PDF that needs a password, with its mail. Locked ones first, then newest.
+  router.get('/protected-pdfs', async (_req, res) => {
+    const uid = userId(res);
+    const [docs, checking] = await Promise.all([
+      c.messages.find({ userId: uid, 'match.protectedPdfs.0': { $exists: true } } as Filter<MailMessage>, {
+        projection: { subject: 1, from: 1, fromEmail: 1, date: 1, attachments: 1, 'match.protectedPdfs': 1, 'match.passwordHint': 1 }, sort: { date: -1, _id: -1 },
+      }).toArray(),
+      c.messages.countDocuments({ userId: uid, 'attachments.0': { $exists: true }, $or: [{ match: { $exists: false } }, { 'match.v': { $lt: MATCH_VERSION } }] } as Filter<MailMessage>),
+    ]);
+    const items = docs.flatMap((m) => (m.match?.protectedPdfs ?? []).flatMap((p) => {
+      const a = m.attachments.find((x) => x.id === p.id);
+      return a ? [{
+        messageId: m._id, attachmentId: a.id, filename: a.filename, size: a.size, locked: p.locked, passwordHint: m.match?.passwordHint ?? null,
+        subject: m.subject, from: m.from, fromEmail: m.fromEmail, date: m.date.toISOString(),
+      }] : [];
+    }));
+    ok(res, { items: [...items.filter((i) => i.locked), ...items.filter((i) => !i.locked)], checking });
+  });
+
+  // Saves a password that opens this PDF, and opens every other locked PDF it fits.
+  router.post('/messages/:id/attachments/:attId/unlock', express.json({ limit: '1kb' }), async (req, res) => {
+    const m = await own(res, req.params.id);
+    const { password } = parse(unlockInput, req.body);
+    const a = m.attachments.find((x) => x.id === req.params.attId);
+    if (!a || a.status !== 'stored' || !a.storageKey) throw new ApiError('RESOURCE_NOT_FOUND', 'Attachment not found.');
+    if (!m.match?.protectedPdfs?.some((p) => p.id === a.id && p.locked)) throw new ApiError('RESOURCE_CONFLICT', 'This PDF does not need a password.');
+    const opens = await pdfOpens(await store.attachmentBytes(m.userId, a.storageKey), password);
+    if (!opens) throw new ApiError('VALIDATION_ERROR', 'That password does not open this PDF.', [{ pointer: '/password', code: 'WRONG_PASSWORD', message: 'Wrong password' }]);
+    if (!(await passwords(m.userId)).includes(password)) {
+      await pdfPasswords.insertOne({ _id: randomUUID(), userId: m.userId, password: options.crypto.encryptJson(password), createdAt: new Date() });
+    }
+    ok(res, { opened: (await matchIndex.unlockWith(m.userId, password)).length });
+  });
+
   router.patch('/messages/:id', express.json({ limit: '4kb' }), async (req, res) => {
     const m = await own(res, req.params.id);
     const body = parse(correction, req.body);
@@ -424,6 +473,7 @@ export async function createMailModule(options: {
         if (!batch.length) break;
         await store.purge(uid, batch, { tombstone: false });
       }
+      await pdfPasswords.deleteMany({ userId: uid });
       await c.tombstones.deleteMany({ userId: uid });
       await c.sync.deleteMany({ userId: uid });
     },

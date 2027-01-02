@@ -29,12 +29,12 @@ function billDto(bill: Bill): ItrBillDto {
   };
 }
 
-function statementDto(statement: Statement): ItrStatementDto {
+/** Without what the AI reading cost: that is for admins only. */
+function statementDto(statement: Statement): Omit<ItrStatementDto, 'costUsd'> {
   const { _id, userId: _userId, storageKey: _key, uploadId: _uploadId, sha256: _hash, password: _password, emailSearchAfter: _searchAfter, gmailSearchConsent, gmailBatch: _batch, searchPhaseStartedAt: _started, billsReadSinceMatch: _read,
-    savedSearchPending: _saved, savedSearchAfter: _savedAfter, matchingStage: _stage, usage, createdAt, updatedAt, ...fields } = statement;
+    savedSearchPending: _saved, savedSearchAfter: _savedAfter, matchingStage: _stage, usage: _usage, createdAt, updatedAt, ...fields } = statement;
   return {
     id: _id, ...fields, ...(gmailSearchConsent ? { gmailSearchRequested: true } : {}), createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(),
-    costUsd: (usage ?? []).reduce((sum, call) => sum + (call.usd ?? 0), 0),
     hasOriginal: statement.status !== 'storing',
   };
 }

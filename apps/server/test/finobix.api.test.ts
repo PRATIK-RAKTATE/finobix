@@ -16,6 +16,8 @@ import { AiSettingsService } from '../src/finance/ai-settings.service.js';
 import { FREE_MODELS, FreeAi } from '../src/shared/free-ai.js';
 import { IngestService } from '../src/finance/ingest.service.js';
 import { financeCollections } from '../src/finance/models.js';
+import { CryptoService } from '../src/email/services/crypto.service.js';
+import { legacyItrData } from '../src/itr/legacy-data.js';
 import { RetentionService } from '../src/finance/retention.service.js';
 import { createBlobStore } from '../src/shared/blob-store.js';
 import { loadConfig } from '../src/shared/config.js';
@@ -198,6 +200,14 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
       token, body: { matchValue: '', categoryId: 'food' },
     }), 422);
     check('GET', '/statements', await call('GET', '/v1/statements', { token }), 200);
+    await database.db.collection('ai_calls').insertOne({
+      _id: 'contract-call', userId: registered.json.data.user.id, requestId: 'r', kind: 'sms', subjectType: 'raw_message', subjectId: 's', capability: 'decisions', tier: 'low',
+      status: 'success', errorCode: null, errorMessage: null, model: 'test/model', provider: 'Test', inputTokens: 1, outputTokens: 1, costUsd: 0.01, latencyMs: 1,
+      input: null, output: null, createdAt: new Date(),
+    } as never);
+    check('GET', '/ai/calls', await call('GET', '/v1/ai/calls', { token }), 200);
+    check('GET', '/ai/calls/{id}', await call('GET', '/v1/ai/calls/contract-call', { token }), 200);
+    check('GET', '/ai/summary', await call('GET', '/v1/ai/summary', { token }), 200);
     check('GET', '/me/export', await call('GET', '/v1/me/export', { token }), 200);
   });
 
@@ -955,15 +965,41 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(summary.json.data.calls, 2);
     assert.equal(summary.json.data.errors, 1);
 
-    // Customers see the usage charge (3x the provider cost); an admin sees the real cost of their own calls.
-    await calls.updateMany({ userId: ownerId }, { $set: { costUsd: 0.01 } });
-    const charged = (await call('GET', '/v1/ai/summary', { token: owner })).json.data.costUsd;
-    assert.equal(charged, 0.06);
-    assert.equal((await call('GET', `/v1/ai/calls/${catRow.id}`, { token: owner })).json.data.costUsd, 0.03);
+    // Customers see one total for the period and no amount per call or kind; an admin sees the real cost of their own calls.
+    const day = '?from=2027-01-01&to=2027-01-02';
+    const noon = new Date('2027-01-01T12:00:00+05:30');
+    const amounts = async (token: string, id: string) => {
+      const { costUsd, byKind } = (await call('GET', `/v1/ai/summary${day}`, { token })).json.data;
+      const rows = (await call('GET', `/v1/ai/calls${day}`, { token })).json.data as { costUsd: number | null }[];
+      return {
+        total: costUsd, kinds: byKind.map((k: { costUsd: number | null }) => k.costUsd), list: rows.map((c) => c.costUsd),
+        one: (await call('GET', `/v1/ai/calls/${id}`, { token })).json.data.costUsd,
+      };
+    };
+    const users = database.db.collection('users');
+    await calls.updateMany({ userId: ownerId }, { $set: { costUsd: 0.01, createdAt: noon } });
+    await users.updateOne({ _id: ownerId as never }, { $set: { createdAt: noon } });
+    assert.deepEqual(await amounts(owner, catRow.id), { total: 0.26, kinds: [null, null], list: [null, null], one: null });
+    await users.updateOne({ _id: ownerId as never }, { $set: { createdAt: new Date('2027-01-02T00:01:00+05:30') } });
+    assert.equal((await amounts(owner, catRow.id)).total, 0.06, 'days before signup are not billed');
+
     const boss = await signIn('boss@example.com');
     const bossId = (await call('GET', '/v1/me', { token: boss })).json.data.id;
-    await calls.insertOne({ _id: crypto.randomUUID(), userId: bossId, kind: 'categorize', status: 'success', costUsd: 0.01, createdAt: new Date() } as never);
-    assert.equal((await call('GET', '/v1/ai/summary', { token: boss })).json.data.costUsd, 0.01);
+    const bossCall = crypto.randomUUID();
+    await calls.insertOne({ _id: bossCall, userId: bossId, kind: 'categorize', status: 'success', costUsd: 0.01, createdAt: noon } as never);
+    assert.deepEqual(await amounts(boss, bossCall), { total: 0.01, kinds: [0.01], list: [0.01], one: 0.01 });
+
+    // The data export keeps the calls but not what they cost or which model answered.
+    const exported = (await call('GET', '/v1/me/export', { token: owner })).json.data;
+    assert.equal(exported.aiCalls.length, 2);
+    assert.ok(exported.aiCalls[0].input);
+    assert.doesNotMatch(JSON.stringify(exported), /"(costUsd|model|provider|usage)":/);
+    await database.db.collection('itr_statements').insertOne({
+      _id: 'old-statement', userId: ownerId, filename: 'old.pdf', status: 'parsed', usage: [{ tier: 'primary', model: 'test/model', usd: 0.01 }], createdAt: 1, updatedAt: 1,
+    } as never);
+    const itr = await legacyItrData(database.db, blobs, new CryptoService('0123456789abcdef0123456789abcdef')).userData.export(ownerId);
+    assert.equal((itr.itrStatements as unknown[]).length, 1);
+    assert.doesNotMatch(JSON.stringify(itr), /costUsd|usage|"usd"|test\/model/);
 
     // Another user sees nothing and cannot open the owner's calls.
     assert.deepEqual((await call('GET', '/v1/ai/calls', { token: other })).json.data, []);

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import express from 'express';
-import { createFinanceRouter } from '../src/finance/routes.js';
+import { aiBillDays, createFinanceRouter } from '../src/finance/routes.js';
 import { BrainerError } from '../src/brainer/index.js';
 import { AiCredits, AiPausedError, CHECK_EVERY_MS } from '../src/shared/ai-credits.js';
 
@@ -30,24 +30,82 @@ describe('AI credits', () => {
     assert.equal(asked, 1);
   });
 
-  it('gives the customer a yes/no and never the key limit, usage or price factor', async () => {
-    const summary = { calls: 1, errors: 0, inputTokens: 1, outputTokens: 1, costUsd: 0.01, byKind: [] };
+  /** GET /v1/ai/summary as this user, with the server's clock at `now`. */
+  const getSummary = async (user: { isAdmin: boolean; createdAt: string }, now: string, costUsd: number, query = '') => {
+    const byKind = costUsd ? [{ kind: 'sms', calls: 1, errors: 0, inputTokens: 1, outputTokens: 1, costUsd, avgLatencyMs: 5 }] : [];
+    const summary = { calls: byKind.length, errors: 0, inputTokens: 1, outputTokens: 1, costUsd, byKind };
     const app = express();
     app.use('/v1', createFinanceRouter({
-      requireUser: (_req, res, next) => { res.locals.user = { id: 'u1', isAdmin: false } as never; next(); },
+      requireUser: (_req, res, next) => { res.locals.user = { id: 'u1', ...user, createdAt: new Date(user.createdAt) } as never; next(); },
       requireAdmin: (_req, _res, next) => next(),
       aiLog: { summary: async () => summary },
       aiMode: credits({ limit: 7777, limit_remaining: 0, usage: 8888 }),
     } as never));
     const server = app.listen(0, '127.0.0.1');
+    mock.timers.enable({ apis: ['Date'], now: new Date(now) });
     try {
       await new Promise((r) => server.once('listening', r));
-      const text = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/ai/summary`)).text();
-      assert.deepEqual(JSON.parse(text).data, { ...summary, costUsd: 0.03, creditsExhausted: true });
-      assert.doesNotMatch(text, /7777|8888|limit|multiplier/i);
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/ai/summary${query}`);
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      return { text, data: JSON.parse(text).data, summary };
     } finally {
+      mock.timers.reset();
       server.close();
     }
+  };
+  const customer = { isAdmin: false, createdAt: '2026-11-05T10:00:00+05:30' };
+  const january = '?from=2027-01-01&to=2027-02-01';
+
+  it('gives the customer a yes/no and never the key limit, usage or price factor', async () => {
+    const { text, data, summary } = await getSummary(customer, '2026-12-20T12:00:00+05:30', 0.01);
+    assert.deepEqual(data, { ...summary, costUsd: 0.03, byKind: [{ ...summary.byKind[0], costUsd: null }], creditsExhausted: true });
+    assert.doesNotMatch(text, /7777|8888|limit|multiplier|daily|days|rate/i);
+  });
+
+  it('bills the customer one total, also without AI calls', async () => {
+    const total = async (now: string, cost: number, query?: string) => (await getSummary(customer, now, cost, query)).data.costUsd;
+    assert.equal(await total('2027-01-02T09:00:00+05:30', 0, january), 0.4);
+    assert.equal(await total('2027-02-10T09:00:00+05:30', 1, january), 9.2);
+    assert.equal(await total('2027-01-03T09:00:00+05:30', 0), 0.6, 'no floating-point noise, and no dates given');
+    assert.equal(await total('2027-02-10T09:00:00+05:30', 1, '?from=2026-12-01&to=2027-01-01'), 3);
+  });
+
+  it('shows an admin the real cost, in total and per kind', async () => {
+    const { data, summary } = await getSummary({ ...customer, isAdmin: true }, '2027-02-10T09:00:00+05:30', 1, january);
+    assert.deepEqual(data, { ...summary, creditsExhausted: true });
+  });
+
+  it('counts billed days in Indian time', () => {
+    const at = (time: string) => new Date(`${time}+05:30`);
+    const old = at('2026-11-05T10:00');
+    const [jan, feb] = [at('2027-01-01T00:00'), at('2027-02-01T00:00')];
+    const now = at('2027-03-15T12:00');
+    assert.equal(aiBillDays(old, now, jan, feb), 31);
+    // The day changes at midnight in India, not in UTC.
+    assert.equal(aiBillDays(old, at('2026-12-31T23:59'), undefined, feb), 0);
+    assert.equal(aiBillDays(old, at('2027-01-01T00:01'), jan, feb), 1);
+    assert.equal(aiBillDays(old, at('2027-01-01T23:59'), jan, feb), 1);
+    assert.equal(aiBillDays(old, at('2027-01-02T00:00'), jan, feb), 2);
+    assert.equal(aiBillDays(old, at('2027-01-02T00:01'), jan, feb), 2);
+    // Signup: that day counts in full, earlier ones do not.
+    assert.equal(aiBillDays(at('2027-01-30T23:59'), now, jan, feb), 2);
+    assert.equal(aiBillDays(at('2027-01-31T00:01'), now, jan, feb), 1);
+    assert.equal(aiBillDays(at('2027-02-01T00:01'), now, jan, feb), 0);
+    // Before the start, and a period that spans it.
+    assert.equal(aiBillDays(old, now, at('2026-12-01T00:00'), jan), 0);
+    assert.equal(aiBillDays(old, now, at('2026-12-01T00:00'), at('2027-01-03T00:00')), 2);
+    // `to` is exclusive; future days never count.
+    assert.equal(aiBillDays(old, now, jan, at('2027-01-02T00:00')), 1);
+    assert.equal(aiBillDays(old, now, jan, at('2027-01-02T00:01')), 2);
+    assert.equal(aiBillDays(old, at('2027-01-02T12:00'), jan, at('2030-01-01T00:00')), 2);
+    assert.equal(aiBillDays(old, at('2027-01-02T12:00'), at('2027-01-03T00:00'), feb), 0);
+    // Missing ends, and empty or reversed periods.
+    assert.equal(aiBillDays(old, at('2027-01-10T12:00')), 10);
+    assert.equal(aiBillDays(old, at('2027-01-10T12:00'), at('2027-01-09T00:00')), 2);
+    assert.equal(aiBillDays(old, now, undefined, at('2027-01-04T00:00')), 3);
+    assert.equal(aiBillDays(old, now, at('2027-01-05T10:00'), at('2027-01-05T10:00')), 0);
+    assert.equal(aiBillDays(old, now, feb, jan), 0);
   });
 
   /** A key whose answer and clock the test controls. */

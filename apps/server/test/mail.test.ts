@@ -892,6 +892,54 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     for (const n of ['ai_rate', 'ai_settings', 'mail_messages', 'mail_sync', 'mail_tombstones']) assert.ok(names.includes(n), n);
   });
 
+  test('password-protected PDFs: listed with their mail and hint, one password opens all it fits, per user', async () => {
+    const me = await register('locked-pdfs@example.com');
+    const other = await register('locked-pdfs-other@example.com');
+    const mail = finobix.mail!;
+    const acc: EmailAccount = {
+      _id: mailboxId(me.userId, 'locked@gmail.com'), userId: me.userId, email: 'locked@gmail.com', status: 'connected', syncStatus: 'idle',
+      credentials: { iv: '', tag: '', ciphertext: '' }, createdAt: 0, updatedAt: 0,
+    };
+    await finobix.email.accounts.insertOne(acc);
+    const at = Date.parse('2026-12-04T10:00:00+05:30');
+    const pdf = (password?: string) => buildPdf(`BT /F1 10 Tf 10 250 Td (Total Rs 3,100.00 health premium invoice paid to Insurer ${password ?? 'open'}) Tj ET`, password);
+    const file = (name: string, password?: string) => [{ name, mime: 'application/pdf', bytes: pdf(password) }];
+    const gmail = new FakeGmail([
+      { id: 'p1', date: at, subject: 'Statement Nov', text: 'Hello.\n\nThe PDF password is your PAN in capitals. Example: ABCDE1234F.\n\nThanks.', attachments: file('nov.pdf', 'PAN1') },
+      { id: 'p2', date: at - DAY, subject: 'Statement Oct', text: 'Never share your password.', attachments: file('oct.pdf', 'PAN1') },
+      { id: 'p3', date: at - 2 * DAY, subject: 'Policy', text: 'Attached.', attachments: file('policy.pdf', 'DOB1') },
+      { id: 'p4', date: at - 3 * DAY, subject: 'Open bill', text: 'Attached.', attachments: file('bill.pdf') },
+    ]);
+    await new MailFetchService(finobix.email.accounts, mail.collections, gmail, new MailStore(mail.collections, createBlobStore({}, { production: false, localDir: dir }), gmail)).syncAccount(acc._id);
+    const list = async (token = me.token) => (await call('GET', '/v1/mail/protected-pdfs', token)).json.data;
+    assert.equal((await list()).checking, 4);
+    while (await mail.matchIndex.indexOnce()) { /* drain */ }
+    const before = await list();
+    assert.equal(before.checking, 0);
+    assert.deepEqual(before.items.map((i: { filename: string; locked: boolean }) => [i.filename, i.locked]), [['nov.pdf', true], ['oct.pdf', true], ['policy.pdf', true]]);
+    assert.equal(before.items[0].passwordHint, 'The PDF password is your PAN in capitals. Example: ABCDE1234F.');
+    assert.equal(before.items[1].passwordHint, null, 'a security warning is not a hint');
+    assert.deepEqual((await list(other.token)).items, []);
+
+    const path = `/v1/mail/messages/${before.items[0].messageId}/attachments/${before.items[0].attachmentId}/unlock`;
+    assert.equal((await call('POST', path, other.token, { password: 'PAN1' })).status, 404);
+    assert.equal((await call('POST', path, me.token, { password: 'wrong' })).status, 422);
+    const saved = database.db.collection('mail_pdf_passwords');
+    assert.equal(await saved.countDocuments({ userId: me.userId }), 0, 'a wrong password is not saved');
+    const done = await call('POST', path, me.token, { password: 'PAN1' });
+    assert.equal(done.json.data.opened, 2);
+    assert.ok(!JSON.stringify(await saved.findOne({ userId: me.userId })).includes('PAN1'), 'encrypted');
+    const states = async () => (await list()).items.map((i: { filename: string; locked: boolean }) => [i.filename, i.locked]);
+    const expected = [['policy.pdf', true], ['nov.pdf', false], ['oct.pdf', false]];
+    assert.deepEqual(await states(), expected);
+    while (await mail.matchIndex.indexOnce()) { /* drain */ }
+    assert.deepEqual(await states(), expected, 'the saved password opens them again when indexed');
+    assert.equal((await call('POST', path, me.token, { password: 'PAN1' })).status, 409);
+
+    assert.equal((await call('DELETE', '/v1/me', me.token, { password: 'correct horse battery' })).status, 204);
+    assert.equal(await saved.countDocuments({ userId: me.userId }), 0);
+  });
+
   test('stats, list, detail, attachment, search and deleting non-financial mail, per user', async () => {
     const me = await register('mail-me@example.com');
     const other = await register('mail-other@example.com');
@@ -949,6 +997,7 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     contract('/mail/messages', (await call('GET', '/v1/mail/messages', me.token)).json);
     contract('/mail/messages/{id}', detail.json);
     contract('/mail/search', found.json);
+    contract('/mail/protected-pdfs', (await call('GET', '/v1/mail/protected-pdfs', me.token)).json);
 
     // The invoice was added as a transaction, and shows in the stats and the mail.
     assert.equal(inv.posting.transaction, 'created');
