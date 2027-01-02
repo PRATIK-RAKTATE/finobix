@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type FreeAiJob } from '../lib/api';
 import { useToast } from './Toast';
-import { ConfirmDialog, ErrorBanner, FINOBIX_SECONDARY_BTN_CLASS, Skeleton } from './ui';
+import { ConfirmDialog, ErrorBanner, FINOBIX_SECONDARY_BTN_CLASS, SkeletonCard } from './ui';
 
 const JOB_LABELS: Record<FreeAiJob, string> = {
   decision: 'Sorting mail, reading payments and checking bills',
@@ -30,8 +30,8 @@ export function FreeModelsSwitch() {
     onSettled: () => setAsking(false),
   });
 
-  if (q.isLoading) return <Skeleton className="h-24" />;
-  if (!q.data) return <ErrorBanner message="Could not load the free models switch." onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <SkeletonCard lines={2} />;
+  if (!q.data) return <ErrorBanner title="Could not load the free models switch" message="Try again in a moment." onRetry={() => void q.refetch()} />;
 
   const { mode, waiting, free } = q.data;
   const on = mode === 'free';

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -16,32 +16,22 @@ import {
   Smartphone,
   Wallet,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { institutionName } from '@finobix/constants';
-import { TransactionDrawer } from '../components/TransactionDrawer';
+import { PageErrorBoundary } from '../components/PageErrorBoundary';
 import {
   AiChip,
   CategoryBadge,
   EmptyState,
   ErrorBanner,
   FINOBIX_PRIMARY_BTN_CLASS,
+  FINOBIX_SECONDARY_BTN_CLASS,
+  Loading,
   Skeleton,
   SourceChip,
 } from '../components/ui';
-import { api, ApiClientError, type ApiTransaction } from '../lib/api';
+import { ApiClientError, type ApiTransaction } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { getCategoryMeta } from '../lib/categories';
+import { getCategoryMeta, useCategoryList } from '../lib/categories';
 import {
   formatIstDate,
   formatIstDateTime,
@@ -52,7 +42,9 @@ import {
 } from '../lib/date';
 import { formatPaise, formatSignedTxAmount, formatForeign } from '../lib/money';
 import { useAccountGaps, useBalanceGaps } from '../lib/accounts';
-import { queryKeys } from '../lib/queries';
+import { lazyPart } from '../lib/pages';
+import { balancesOptions, recentTransactionsOptions, summaryOptions } from '../lib/queries';
+import { LazyTransactionDrawer } from '../components/LazyTransactionDrawer';
 
 function formatIstGreetingHeadline(): string {
   const now = new Date();
@@ -60,6 +52,21 @@ function formatIstGreetingHeadline(): string {
   const month = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }).format(now);
   const day = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric' }).format(now);
   return `IT'S ${weekday.toUpperCase()}, ${day} ${month.toUpperCase()}`;
+}
+
+const SpendingChart = lazyPart('chart', () => import('../components/SpendingChart').then((m) => m.SpendingChart));
+
+/** The shape of the chart, so nothing moves when it appears. */
+function ChartSkeleton({ type }: { type: 'donut' | 'bar' }) {
+  return type === 'donut' ? (
+    <div aria-hidden="true" className="flex h-full items-center justify-center">
+      <div className="h-44 w-44 rounded-full border-[32px] border-[var(--color-surface-muted)]" />
+    </div>
+  ) : (
+    <div aria-hidden="true" className="flex h-full flex-col justify-around pl-28">
+      {['w-full', 'w-3/4', 'w-1/2', 'w-1/3'].map((w) => <Skeleton key={w} className={`h-6 ${w}`} />)}
+    </div>
+  );
 }
 
 export function DashboardPage() {
@@ -71,22 +78,17 @@ export function DashboardPage() {
   const [excludedAccountKeys, setExcludedAccountKeys] = useState<Record<string, boolean>>({});
   const [selectedCatId, setSelectedCatId] = useState<string | null>(null);
 
-  const summaryQuery = useQuery({
-    queryKey: queryKeys.summary(monthRange.from, monthRange.to),
-    queryFn: () => api.getSummary({ from: monthRange.from, to: monthRange.to }),
-  });
+  const summaryQuery = useQuery(summaryOptions(monthRange));
 
-  const balancesQuery = useQuery({
-    queryKey: queryKeys.balances,
-    queryFn: () => api.getBalances(),
-  });
+  const balancesQuery = useQuery(balancesOptions);
 
-  const recentQuery = useQuery({
-    queryKey: queryKeys.recentTransactions,
-    queryFn: () => api.getTransactions({ limit: 10 }),
-  });
+  const recentQuery = useQuery(recentTransactionsOptions);
+
+  // The chart comes after the numbers; fetch its file now so it is ready with them.
+  useEffect(() => SpendingChart.preload(), []);
 
   const summary = summaryQuery.data;
+  const categories = useCategoryList();
   const missing = (useAccountGaps().data?.length ?? 0) + (useBalanceGaps().data?.length ?? 0);
   const extraTotals = summary ? [
     ...(summary.transferredPaise ? [`${formatPaise(summary.transferredPaise)} moved between your accounts, not counted`] : []),
@@ -124,7 +126,8 @@ export function DashboardPage() {
         share: summary.spentPaise > 0 ? Math.round((row.spentPaise / summary.spentPaise) * 100) : 0,
       };
     });
-  }, [summary]);
+    // `categories` is not read here: its change means the category names above changed.
+  }, [summary, categories]);
 
   const activeCategory = useMemo(() => {
     if (categoryChartData.length === 0) return null;
@@ -155,18 +158,25 @@ export function DashboardPage() {
               {greetingDate}
             </h1>
           </div>
-          <Link to="/add" className={FINOBIX_PRIMARY_BTN_CLASS}>
-            <PlusCircle className="h-4 w-4" aria-hidden="true" />
-            <span>Add transaction</span>
-          </Link>
+          {/* The notice arrives after the rest: beside the button it moves nothing. */}
+          <div className="flex items-center gap-2 sm:flex-row-reverse">
+            <Link to="/add" className={FINOBIX_PRIMARY_BTN_CLASS}>
+              <PlusCircle className="h-4 w-4" aria-hidden="true" />
+              <span>Add transaction</span>
+            </Link>
+            {missing > 0 ? (
+              <Link
+                to="/settings#accounts"
+                aria-label={`${missing === 1 ? '1 thing is' : `${missing} things are`} missing for complete totals. Show in Settings.`}
+                className="inline-flex h-[40px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--color-warning-border)] bg-[var(--color-surface)] px-3 text-xs font-semibold text-[var(--color-warning-text)] shadow-subtle transition hover:border-[var(--color-warning-text)]"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{missing} missing<span className="hidden sm:inline"> for complete totals</span></span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+            ) : null}
+          </div>
         </section>
-
-        {missing > 0 ? (
-          <Link to="/settings#accounts" className="finobix-card flex items-center justify-between gap-3 px-5 py-3.5 text-sm">
-            <span>{missing === 1 ? '1 thing is' : `${missing} things are`} missing for complete totals</span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold uppercase tracking-[0.04em]">Show <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /></span>
-          </Link>
-        ) : null}
 
         {/* First-run Empty Onboarding */}
         {isFirstRunEmpty ? (
@@ -242,18 +252,24 @@ export function DashboardPage() {
                 onRetry={() => void balancesQuery.refetch()}
               />
             ) : balancesQuery.isLoading ? (
-              <div className="grid flex-1 gap-6 sm:grid-cols-[200px_1fr]">
-                <div className="space-y-2.5">
-                  <Skeleton className="h-11 w-full" />
-                  <Skeleton className="h-11 w-full" />
-                  <Skeleton className="h-11 w-full" />
+              <Loading label="Loading balances" className="flex flex-1 flex-col gap-6 sm:flex-row">
+                <div className="w-full shrink-0 space-y-2.5 sm:w-[196px]">
+                  <Skeleton className="mb-5 h-4 w-28" />
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
                 </div>
-                <div className="space-y-4">
-                  <Skeleton className="h-5 w-40" />
-                  <Skeleton className="h-14 w-64" />
-                  <Skeleton className="h-24 w-full" />
+                <div className="flex min-w-0 flex-1 flex-col justify-between border-t border-[var(--color-border-faded)] pt-5 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6">
+                  <div>
+                    <Skeleton className="h-4 w-44 max-w-full" />
+                    <Skeleton className="mt-5 h-9 w-56 max-w-full" />
+                    <Skeleton className="mt-3.5 h-3 w-48 max-w-full" />
+                  </div>
+                  <div className="mt-6 space-y-2">
+                    <Skeleton className="h-9 w-full" />
+                    <Skeleton className="h-9 w-full" />
+                  </div>
                 </div>
-              </div>
+              </Loading>
             ) : balances.length === 0 ? (
               <div className="flex flex-1 flex-col justify-between gap-4">
                 <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
@@ -408,12 +424,18 @@ export function DashboardPage() {
                 />
               </div>
             ) : summaryQuery.isLoading ? (
-              <div className="space-y-4 p-6">
-                <Skeleton className="h-5 w-32" />
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
-              </div>
+              <Loading label="Loading cash flow" className="p-6">
+                <div className="mb-7 flex items-center justify-between">
+                  <Skeleton className="h-4 w-28" />
+                  <Skeleton className="h-6 w-24" />
+                </div>
+                {['w-44', 'w-40', 'w-44'].map((w, i) => (
+                  <div key={i} className={`flex items-center justify-between ${i === 2 ? 'border-t border-[var(--color-border-faded)] pt-5' : 'mb-5'}`}>
+                    <Skeleton className={`h-7 ${w}`} />
+                    <Skeleton className="h-3 w-14" />
+                  </div>
+                ))}
+              </Loading>
             ) : (
               <>
                 <div className="p-6">
@@ -526,11 +548,16 @@ export function DashboardPage() {
               </div>
 
               {summaryQuery.isLoading ? (
-                <div className="space-y-2">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
+                <Loading label="Loading spending" className="space-y-1.5">
+                  {['w-20', 'w-28', 'w-24', 'w-16', 'w-24'].map((w, i) => (
+                    <div key={i} className="flex h-[42px] items-center justify-between px-2.5">
+                      <Skeleton className={`h-3.5 ${w}`} />
+                      <Skeleton className="h-3 w-14" />
+                    </div>
+                  ))}
+                </Loading>
+              ) : summaryQuery.isError ? (
+                <p className="text-xs leading-relaxed text-[var(--color-ink-secondary)]">Spending could not be loaded.</p>
               ) : categoryChartData.length === 0 ? (
                 <p className="text-xs leading-relaxed text-[var(--color-ink-secondary)]">
                   No confirmed debits recorded this month yet.
@@ -543,6 +570,7 @@ export function DashboardPage() {
                       <button
                         key={cat.categoryId}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setSelectedCatId(cat.categoryId)}
                         className={`flex h-[42px] w-full items-center justify-between rounded-[8px] px-2.5 transition ${
                           active
@@ -560,7 +588,7 @@ export function DashboardPage() {
                           </span>
                         </span>
                         {active ? (
-                          <span className="pr-1 text-xs text-[var(--color-ink-primary)]">▶</span>
+                          <span aria-hidden="true" className="pr-1 text-xs text-[var(--color-ink-primary)]">▶</span>
                         ) : (
                           <span className="font-num shrink-0 text-xs font-medium text-[var(--color-ink-secondary)]">
                             −{formatPaise(cat.spentPaise, { compact: true })}
@@ -578,7 +606,20 @@ export function DashboardPage() {
           {/* Right Chart & Active Category Summary */}
           <div className="flex flex-col justify-between p-6">
             {summaryQuery.isLoading ? (
-              <Skeleton className="h-64 w-full" />
+              <Loading label="Loading chart">
+                <Skeleton className="h-6 w-32" />
+                <Skeleton className="mt-3 h-6 w-40" />
+                <div className="my-4 h-56"><ChartSkeleton type={chartType} /></div>
+              </Loading>
+            ) : summaryQuery.isError ? (
+              <div className="flex flex-1 items-center justify-center">
+                <EmptyState
+                  icon={<Wallet className="h-5 w-5" />}
+                  title="Spending is not available"
+                  description="This month's numbers could not be loaded."
+                  action={<button type="button" className={FINOBIX_SECONDARY_BTN_CLASS} onClick={() => void summaryQuery.refetch()}>Try again</button>}
+                />
+              </div>
             ) : categoryChartData.length === 0 ? (
               <div className="flex flex-1 items-center justify-center">
                 <EmptyState
@@ -606,76 +647,11 @@ export function DashboardPage() {
                 ) : null}
 
                 <div className="my-4 h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    {chartType === 'donut' ? (
-                      <PieChart>
-                        <Pie
-                          data={categoryChartData}
-                          dataKey="spentPaise"
-                          nameKey="name"
-                          innerRadius={56}
-                          outerRadius={88}
-                          paddingAngle={2}
-                          isAnimationActive={false}
-                        >
-                          {categoryChartData.map((entry) => (
-                            <Cell
-                              key={entry.categoryId}
-                              fill={entry.color}
-                              stroke="transparent"
-                              opacity={
-                                !activeCategory || activeCategory.categoryId === entry.categoryId ? 1 : 0.45
-                              }
-                            />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(val) => formatPaise(Number(val ?? 0))}
-                          contentStyle={{
-                            borderRadius: '8px',
-                            borderColor: '#C7CBDB',
-                            backgroundColor: '#20294C',
-                            color: '#FFFFFF',
-                            fontSize: '12px',
-                          }}
-                          itemStyle={{ color: '#FFFFFF' }}
-                        />
-                      </PieChart>
-                    ) : (
-                      <BarChart
-                        data={categoryChartData.slice(0, 6)}
-                        layout="vertical"
-                        margin={{ left: 8, right: 16 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#C7CBDB" opacity={0.45} />
-                        <XAxis type="number" hide />
-                        <YAxis
-                          type="category"
-                          dataKey="name"
-                          width={104}
-                          tick={{ fontSize: 11, fill: '#676B89' }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <Tooltip
-                          formatter={(val) => formatPaise(Number(val ?? 0))}
-                          contentStyle={{
-                            borderRadius: '8px',
-                            borderColor: '#C7CBDB',
-                            backgroundColor: '#20294C',
-                            color: '#FFFFFF',
-                            fontSize: '12px',
-                          }}
-                          itemStyle={{ color: '#FFFFFF' }}
-                        />
-                        <Bar dataKey="spentPaise" radius={[0, 6, 6, 0]} isAnimationActive={false}>
-                          {categoryChartData.slice(0, 6).map((entry) => (
-                            <Cell key={entry.categoryId} fill={entry.color} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    )}
-                  </ResponsiveContainer>
+                  <PageErrorBoundary resetKey="chart" fallback={<p className="flex h-full items-center justify-center text-xs text-[var(--color-ink-secondary)]">The chart could not be loaded. The numbers are in the list.</p>}>
+                    <Suspense fallback={<ChartSkeleton type={chartType} />}>
+                      <SpendingChart.Component type={chartType} data={categoryChartData} activeId={activeCategory?.categoryId ?? null} />
+                    </Suspense>
+                  </PageErrorBoundary>
                 </div>
 
                 <div className="flex flex-wrap gap-3 border-t border-[var(--color-border-faded)] pt-3 text-xs">
@@ -718,11 +694,20 @@ export function DashboardPage() {
             onRetry={() => void recentQuery.refetch()}
           />
         ) : recentQuery.isLoading ? (
-          <div className="space-y-2.5">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Skeleton key={i} className="h-[82px] w-full" />
+          <Loading label="Loading recent transactions" className="space-y-2.5">
+            {Array.from({ length: 8 }, (_, i) => (
+              <div key={i} className="rounded-[12px] border border-[var(--color-border-faded)] bg-[var(--color-surface)] p-3.5">
+                <div className="flex h-[22px] items-center justify-between">
+                  <Skeleton className={`h-3.5 ${['w-28', 'w-36', 'w-24'][i % 3]}`} />
+                  <Skeleton className="h-3 w-28" />
+                </div>
+                <div className="mt-3 flex h-[27px] items-center justify-between">
+                  <Skeleton className="h-5 w-24" />
+                  <Skeleton className="h-5 w-20" />
+                </div>
+              </div>
             ))}
-          </div>
+          </Loading>
         ) : (recentQuery.data?.items.length ?? 0) === 0 ? (
           <EmptyState
             icon={<Wallet className="h-5 w-5" />}
@@ -792,7 +777,7 @@ export function DashboardPage() {
         )}
       </aside>
 
-      <TransactionDrawer
+      <LazyTransactionDrawer
         transaction={selectedTx}
         onClose={() => setSelectedTx(null)}
         onUpdated={(updated) => setSelectedTx(updated)}

@@ -33,7 +33,7 @@ export function AccountSuggestions({ emptyText, refetchInterval }: { emptyText?:
         const kind = s.kind ?? kinds[key];
         return (
           <li key={key} className="flex flex-wrap items-center gap-3 p-4 text-sm">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-[200px]">
               <p className="font-semibold">{accountLabel(s)}</p>
               <p className="text-xs text-[var(--color-ink-secondary)]">{s.transactions ? `Seen in ${s.transactions} payment${s.transactions === 1 ? '' : 's'}` : 'Seen in a statement'}{s.parentLast4 ? ` · on bank account ··${s.parentLast4}` : ''}</p>
             </div>

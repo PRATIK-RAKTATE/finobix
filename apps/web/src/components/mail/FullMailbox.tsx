@@ -19,6 +19,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
+import { FoundInPdf, SearchBox } from '../search';
 import { useToast } from '../Toast';
 import { MailContent } from './MailContent';
 import {
@@ -31,6 +32,7 @@ import {
   FINOBIX_SECONDARY_BTN_CLASS,
   FINOBIX_SELECT_CLASS,
   Skeleton,
+  SkeletonRows,
 } from '../ui';
 import { ApiClientError } from '../../lib/api';
 import { formatIstDate, formatIstDateTime, formatRelativeTime } from '../../lib/date';
@@ -40,7 +42,9 @@ import {
   NON_FINANCE_TYPES,
   formatBytes,
   formatMailAmount,
+  isBeingRead,
   mailApi,
+  mailRecordStatus,
   type BillMatch,
   type MailboxStats,
   type MailListFilter,
@@ -165,7 +169,7 @@ function MailboxCard({ m, onSync, syncing }: { m: MailboxStats; onSync: () => vo
         Stored: {formatBytes(m.mongoBytes)} in the database, {formatBytes(m.r2Bytes + m.attachmentBytes)} in R2 (large bodies and attachments).
       </p>
       {m.lastError ? (
-        <div className="flex items-start gap-2 rounded-[10px] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3 text-xs text-[var(--color-danger-text)]">
+        <div className="flex items-start gap-2 rounded-[10px] border finobix-tint-danger border-[var(--color-danger-border)] p-3 text-xs text-[var(--color-danger-text)]">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{m.lastError}</span>
         </div>
@@ -263,8 +267,8 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                 </div>
                 {d.summary ? (
                   <p className="text-sm text-[var(--color-ink-primary)]">{d.summary}</p>
-                ) : d.stage === 'done' ? (
-                  <p className="text-sm text-[var(--color-ink-primary)]">{d.snippet}</p>
+                ) : !isBeingRead(d) ? (
+                  d.snippet ? <p className="text-sm text-[var(--color-ink-primary)]">{d.snippet}</p> : null
                 ) : (
                   <p className="text-xs text-[var(--color-ink-secondary)]">{d.stage === 'stored' ? 'Waiting to be sorted.' : 'Reading the payment details.'}</p>
                 )}
@@ -277,7 +281,7 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                     type="button"
                     disabled={remove.isPending}
                     onClick={() => remove.mutate()}
-                    className="inline-flex h-[38px] items-center gap-1.5 rounded-[8px] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3 text-xs font-semibold uppercase tracking-[0.04em] text-[var(--color-danger-text)] hover:opacity-85"
+                    className="inline-flex h-[38px] items-center gap-1.5 rounded-[8px] border finobix-tint-danger border-[var(--color-danger-border)] px-3 text-xs font-semibold uppercase tracking-[0.04em] text-[var(--color-danger-text)] hover:opacity-85"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete from Finobix
                   </button>
@@ -440,7 +444,7 @@ function PurgeButton({ stats }: { stats: MailStats }) {
         type="button"
         disabled={!nonFinance}
         onClick={() => setOpen(true)}
-        className="inline-flex h-[38px] items-center gap-1.5 rounded-[8px] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3 text-xs font-semibold uppercase tracking-[0.04em] text-[var(--color-danger-text)] hover:opacity-85 disabled:opacity-50"
+        className="inline-flex h-[38px] items-center gap-1.5 rounded-[8px] border finobix-tint-danger border-[var(--color-danger-border)] px-3 text-xs font-semibold uppercase tracking-[0.04em] text-[var(--color-danger-text)] hover:opacity-85 disabled:opacity-50"
       >
         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete non-financial mail
       </button>
@@ -462,16 +466,65 @@ function PurgeButton({ stats }: { stats: MailStats }) {
   );
 }
 
+/** The AI summary, else the first line of the mail. */
+function MailSummary({ m }: { m: MailMessage }) {
+  if (m.stage === 'failed') return <span className="text-[var(--color-danger-text)]">{m.error ?? 'Could not be read.'}</span>;
+  if (m.summary) return m.summary;
+  if (isBeingRead(m)) return <span className="italic">Being read…</span>;
+  return m.snippet || 'No text in this email.';
+}
+
+const RECORD_TONE = {
+  'In transactions': 'text-[var(--color-positive-text)]',
+  'Not paid yet': 'text-[var(--color-warning-text)]',
+  'Being added': 'text-[var(--color-ink-secondary)]',
+  'Not added': 'text-[var(--color-ink-secondary)]',
+} as const;
+
+/** The amount, and whether it reached Transactions. */
+function MailAmount({ m }: { m: MailMessage }) {
+  const amount = m.extract ? formatMailAmount(m.extract) : null;
+  const status = mailRecordStatus(m);
+  if (!amount) return <span className="text-[var(--color-ink-secondary)]"><span aria-hidden="true">—</span><span className="sr-only">No amount</span></span>;
+  return (
+    <span className="block shrink-0 text-right">
+      <span className="font-num block text-sm font-semibold text-[var(--color-ink-primary)]">{amount}</span>
+      {status ? (
+        <span title={status.reason ?? undefined} className={`mt-0.5 block text-[11px] font-semibold ${RECORD_TONE[status.label]}`}>
+          {status.label}
+          {status.reason ? <span className="sr-only">. {status.reason}</span> : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The server needs at least this many characters. */
+const MIN_SEARCH = 2;
+
 function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => void }) {
-  const [filter, setFilter] = useState<MailListFilter>({});
+  const [chosen, setFilter] = useState<MailListFilter>({});
   const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
+  const typed = search.trim();
+  useEffect(() => {
+    const t = window.setTimeout(() => setQ(typed.length >= MIN_SEARCH ? typed : ''), 300);
+    return () => window.clearTimeout(t);
+  }, [typed]);
+  const filter: MailListFilter = { ...chosen, q: q || undefined };
   const list = useInfiniteQuery({
     queryKey: ['mail', 'list', filter],
-    queryFn: ({ pageParam }) => mailApi.list({ ...filter, cursor: pageParam, limit: 50 }),
+    queryFn: async ({ pageParam, signal }) => ({ ...(await mailApi.list({ ...filter, cursor: pageParam, limit: 50 }, signal)), q: filter.q }),
+    // Another search text keeps the last results on screen until the new ones arrive; another filter does not.
+    placeholderData: (previous, previousQuery) => {
+      const last = previousQuery?.queryKey[2] as MailListFilter | undefined;
+      return last && last.finance === filter.finance && last.type === filter.type && last.stage === filter.stage ? previous : undefined;
+    },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => (last.pagination.hasMore ? (last.pagination.nextCursor ?? undefined) : undefined),
     refetchInterval: 30_000,
   });
+  const found = list.data?.pages[0];
   const items: MailMessage[] = list.data?.pages.flatMap((p) => p.items) ?? [];
   const typeCounts = new Map(stats.types.map((t) => [t.type, t.count]));
   const chip = (active: boolean) =>
@@ -486,27 +539,28 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">All mail</h2>
-          <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">Every stored email. Finance mail has an AI summary; other mail shows its first line. Click one to read it, see its payment or download attachments.</p>
+          <p className="finobix-on-dots mt-0.5 text-xs text-[var(--color-ink-secondary)]">Every stored email. Finance mail has an AI summary; other mail shows its first line. Under an amount you see if it is in your transactions. Click a mail for the reason.</p>
         </div>
         <PurgeButton stats={stats} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={chip(filter.finance === undefined && !filter.type && !filter.stage)} onClick={() => setFilter({ q: filter.q })}>
+        <button type="button" className={chip(filter.finance === undefined && !filter.type && !filter.stage)} onClick={() => setFilter({})}>
           All <span className="font-num opacity-80">{nf.format(stats.totals.stored)}</span>
         </button>
-        <button type="button" className={chip(filter.finance === true)} onClick={() => setFilter({ q: filter.q, finance: true })}>
+        <button type="button" className={chip(filter.finance === true)} onClick={() => setFilter({ finance: true })}>
           Finance <span className="font-num opacity-80">{nf.format(stats.totals.finance)}</span>
         </button>
-        <button type="button" className={chip(filter.finance === false)} onClick={() => setFilter({ q: filter.q, finance: false })}>
+        <button type="button" className={chip(filter.finance === false)} onClick={() => setFilter({ finance: false })}>
           Not finance
         </button>
-        <button type="button" className={chip(filter.stage === 'failed')} onClick={() => setFilter({ q: filter.q, stage: 'failed' })}>
+        <button type="button" className={chip(filter.stage === 'failed')} onClick={() => setFilter({ stage: 'failed' })}>
           AI failed <span className="font-num opacity-80">{nf.format(stats.totals.aiFailed)}</span>
         </button>
+        <div className="w-full sm:w-48">
         <select
-          className={`${FINOBIX_SELECT_CLASS} h-[32px] w-44 text-xs`}
+          className={`${FINOBIX_SELECT_CLASS} text-xs`}
           value={filter.type ?? ''}
-          onChange={(e) => setFilter({ q: filter.q, type: (e.target.value || undefined) as MailType | undefined })}
+          onChange={(e) => setFilter({ type: (e.target.value || undefined) as MailType | undefined })}
           aria-label="Type"
         >
           <option value="">Any type</option>
@@ -516,26 +570,64 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
             </option>
           ))}
         </select>
-        <form
-          className="flex flex-1 gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setFilter({ ...filter, q: search.trim().length >= 2 ? search.trim() : undefined });
-          }}
-        >
-          <input className={`${FINOBIX_INPUT_CLASS} h-[32px] min-w-[160px] flex-1 text-xs`} placeholder="Search subject, sender, summary…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search mail" />
-        </form>
+        </div>
       </div>
 
+      <SearchBox
+        value={search}
+        onChange={setSearch}
+        label="Search mail"
+        placeholder="Search subject, sender, amount, email or PDF text"
+        maxLength={200}
+        busy={typed.length >= MIN_SEARCH && (typed !== q || list.isPlaceholderData)}
+      />
+      {typed.length === 1 ? (
+        <p className="finobix-on-dots px-1 text-xs text-[var(--color-ink-secondary)]" role="status">Type at least 2 characters to search.</p>
+      ) : found?.q && items.length && found.pagination.total !== undefined ? (
+        <p className="finobix-on-dots px-1 text-xs font-semibold text-[var(--color-ink-primary)]" role="status">
+          {nf.format(found.pagination.total)} {found.pagination.total === 1 ? 'result' : 'results'}
+        </p>
+      ) : null}
+
       {list.isError ? (
-        <ErrorBanner message={list.error instanceof Error ? list.error.message : 'Could not load mail.'} onRetry={() => void list.refetch()} />
+        <ErrorBanner title="Could not load mail" message={list.error instanceof Error ? list.error.message : 'Something went wrong. Please try again.'} onRetry={() => void list.refetch()} />
       ) : list.isLoading ? (
-        <Skeleton className="h-64" />
+        <SkeletonRows rows={8} />
       ) : !items.length ? (
-        <EmptyState icon={<Inbox className="h-5 w-5" />} title="No emails here" description="Nothing matches this filter yet." />
+        <EmptyState icon={<Inbox className="h-5 w-5" />} title={found?.q ? `No mail found for “${found.q}”` : 'No emails here'}
+          description={found?.q ? 'Try fewer words, another spelling, or only the amount.' : 'Nothing matches this filter yet.'}
+          action={
+            found?.q && (chosen.finance !== undefined || chosen.type || chosen.stage) ? (
+              <button type="button" onClick={() => setFilter({})} className={FINOBIX_SECONDARY_BTN_CLASS}>Search all mail</button>
+            ) : undefined
+          }
+        />
       ) : (
-        <div className="finobix-card overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className={`finobix-card overflow-hidden transition-opacity ${list.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={list.isPlaceholderData}>
+          {/* Phone: one block per mail, so the amount and its status are always on screen. */}
+          <ul className="divide-y divide-[var(--color-border-faded)] md:hidden">
+            {items.map((m) => (
+              <li key={m.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(m.id)}
+                  className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--color-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:outline-none focus-visible:ring-inset"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs text-[var(--color-ink-secondary)]">{formatIstDate(m.date)} · {m.fromEmail}</span>
+                    <span className="mt-0.5 flex items-center gap-1 text-sm font-medium text-[var(--color-ink-primary)]">
+                      {m.attachments.length ? <Paperclip className="h-3 w-3 shrink-0" aria-label="Has attachments" /> : null}
+                      <span className="truncate">{m.subject || '(No subject)'}</span>
+                    </span>
+                    <span className="mt-0.5 line-clamp-2 text-xs text-[var(--color-ink-secondary)]"><MailSummary m={m} /></span>
+                    <span className="mt-1.5 flex flex-wrap gap-1.5"><TypePill type={m.type} isFinance={m.isFinance} />{m.foundInPdf ? <FoundInPdf /> : null}</span>
+                  </span>
+                  <MailAmount m={m} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
                 <tr>
@@ -553,7 +645,7 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
                     tabIndex={0}
                     onClick={() => onOpen(m.id)}
                     onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onOpen(m.id)}
-                    className="cursor-pointer hover:bg-[var(--color-surface-subtle)] focus:bg-[var(--color-surface-subtle)] focus:outline-none"
+                    className="cursor-pointer hover:bg-[var(--color-surface-subtle)] focus-visible:bg-[var(--color-surface-subtle)] focus-visible:-outline-offset-2"
                   >
                     <td className="whitespace-nowrap px-4 py-3 text-xs text-[var(--color-ink-secondary)]" title={formatIstDateTime(m.date)}>
                       {formatIstDate(m.date)}
@@ -566,13 +658,16 @@ function AllMail({ stats, onOpen }: { stats: MailStats; onOpen: (id: string) => 
                       </p>
                     </td>
                     <td className="hidden max-w-[360px] px-4 py-3 text-xs text-[var(--color-ink-secondary)] lg:table-cell">
-                      <p className="line-clamp-2">{m.stage === 'failed' ? <span className="text-[var(--color-danger-text)]">{m.error}</span> : (m.summary ?? (m.stage === 'done' ? m.snippet : '…'))}</p>
+                      <p className="line-clamp-2"><MailSummary m={m} /></p>
                     </td>
                     <td className="px-4 py-3">
-                      <TypePill type={m.type} isFinance={m.isFinance} />
+                      <div className="flex flex-wrap gap-1.5">
+                        <TypePill type={m.type} isFinance={m.isFinance} />
+                        {m.foundInPdf ? <FoundInPdf /> : null}
+                      </div>
                     </td>
-                    <td className="font-num whitespace-nowrap px-4 py-3 text-right font-semibold text-[var(--color-ink-primary)]">
-                      {m.extract ? (formatMailAmount(m.extract) ?? '—') : '—'}
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <MailAmount m={m} />
                     </td>
                   </tr>
                 ))}

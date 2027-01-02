@@ -21,6 +21,7 @@ import {
   ErrorBanner,
   FINOBIX_SECONDARY_BTN_CLASS,
   Skeleton,
+  SkeletonRows,
   StatusBadge,
 } from './ui';
 
@@ -88,7 +89,7 @@ function MailboxSyncSummary({
 
   if (error) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-2.5 text-xs text-[var(--color-danger-text)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] finobix-tint-danger border border-[var(--color-danger-border)] px-4 py-2.5 text-xs text-[var(--color-danger-text)]">
         <span>Could not load connected mailbox status: {error}</span>
         <button type="button" onClick={onRetry} className="font-semibold underline">
           Retry
@@ -425,7 +426,7 @@ export function EmailsSection({
     >
       <div>
         <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Emails</h2>
-        <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
+        <p className="finobix-on-dots mt-0.5 text-xs text-[var(--color-ink-secondary)]">
           Every captured financial email from Gmail and how Finobix handled it.
         </p>
       </div>
@@ -492,11 +493,7 @@ export function EmailsSection({
           onRetry={() => void emailsQuery.refetch()}
         />
       ) : emailsQuery.isLoading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }, (_, i) => (
-            <Skeleton key={i} className="h-14" />
-          ))}
-        </div>
+        <SkeletonRows rows={6} />
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Mail className="h-5 w-5" />}
@@ -516,7 +513,22 @@ export function EmailsSection({
         />
       ) : (
         <div className="finobix-card overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Phone: one block per email instead of a table that scrolls sideways. */}
+          <ul className="divide-y divide-[var(--color-border-faded)] md:hidden">
+            {items.map((em) => (
+              <li key={em.id} className="space-y-2 px-4 py-3">
+                <button type="button" onClick={() => setOpenEmailId(em.id)} className="block w-full text-left">
+                  <span className="block truncate text-xs text-[var(--color-ink-secondary)]">{formatIstDateTime(em.receivedAt)} · {em.sender}</span>
+                  <span className="mt-0.5 line-clamp-2 text-sm font-medium text-[var(--color-ink-primary)]">{em.subject || '(No subject)'}</span>
+                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <EmailStatusPill status={em.status} />
+                  <EmailResultCell email={em} />
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
                 <tr>
@@ -539,7 +551,7 @@ export function EmailsSection({
                       }
                     }}
                     tabIndex={0}
-                    className="cursor-pointer transition hover:bg-[var(--color-surface-subtle)] focus:bg-[var(--color-surface-subtle)] focus:outline-none"
+                    className="cursor-pointer transition hover:bg-[var(--color-surface-subtle)] focus-visible:bg-[var(--color-surface-subtle)] focus-visible:-outline-offset-2"
                   >
                     <td
                       className="whitespace-nowrap px-4 py-3 text-xs text-[var(--color-ink-secondary)]"

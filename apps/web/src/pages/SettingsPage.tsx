@@ -26,7 +26,7 @@ import {
   FINOBIX_SECONDARY_BTN_CLASS,
   FINOBIX_SELECT_CLASS,
   PageHeader,
-  Skeleton,
+  SkeletonRows,
 } from '../components/ui';
 import { api, ApiClientError, type ApiCategoryRule, type ApiEmailAccount } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -348,7 +348,7 @@ export function SettingsPage() {
               onRetry={() => void emailAccountsQuery.refetch()}
             />
           ) : emailAccountsQuery.isLoading ? (
-            <Skeleton className="h-20 w-full" />
+            <div className="overflow-hidden rounded-[12px] border border-[var(--color-border-faded)]"><SkeletonRows rows={1} card={false} /></div>
           ) : (emailAccountsQuery.data?.length ?? 0) === 0 ? (
             <EmptyState
               icon={<Mail className="h-5 w-5" />}
@@ -618,7 +618,7 @@ export function SettingsPage() {
               onRetry={() => void categoryRulesQuery.refetch()}
             />
           ) : categoryRulesQuery.isLoading ? (
-            <Skeleton className="h-20 w-full" />
+            <div className="overflow-hidden rounded-[12px] border border-[var(--color-border-faded)]"><SkeletonRows rows={1} card={false} /></div>
           ) : !categoryRulesQuery.data?.supported ? (
             <div className="rounded-[10px] border border-[var(--color-border-faded)] bg-[var(--color-surface-subtle)] p-3.5 text-xs text-[var(--color-ink-secondary)]">
               Saved auto-rules for future payments will appear here once{' '}

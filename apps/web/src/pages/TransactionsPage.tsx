@@ -1,26 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ArrowLeftRight, Filter, PlusCircle, RotateCcw, Search } from 'lucide-react';
+import { ArrowLeftRight, Filter, PlusCircle, RotateCcw, SearchX } from 'lucide-react';
 import { institutionName } from '@finobix/constants';
 import type { TransactionDirection } from '@finobix/contracts';
-import { TransactionDrawer } from '../components/TransactionDrawer';
+import { LazyTransactionDrawer } from '../components/LazyTransactionDrawer';
+import { FoundInPdf, Highlight, HighlightAmount, isExactAmount, SearchBox } from '../components/search';
 import {
   AiChip,
   CategoryBadge,
   EmptyState,
   ErrorBanner,
-  FINOBIX_INPUT_CLASS,
   FINOBIX_PRIMARY_BTN_CLASS,
   FINOBIX_SECONDARY_BTN_CLASS,
   FINOBIX_SELECT_CLASS,
   PageHeader,
   Skeleton,
+  SkeletonRows,
   SourceChip,
   StatusBadge,
 } from '../components/ui';
 import { api, ApiClientError, type ApiAccountOption, type ApiTransaction, type ApiTransactionSource } from '../lib/api';
-import { useCategoryList, SOURCE_LABELS } from '../lib/categories';
+import { categoryLabel, useCategoryList, SOURCE_LABELS } from '../lib/categories';
 import {
   formatIstDate,
   formatIstTime,
@@ -30,8 +31,11 @@ import {
   getLastMonthRange,
   nextDayYmd,
 } from '../lib/date';
-import { formatSignedTxAmount } from '../lib/money';
 import { queryKeys } from '../lib/queries';
+import { readSearch } from '../lib/search';
+
+const SEARCH_EXAMPLES = ['50', '>5000', '31 dec', 'hdfc'] as const;
+const nf = new Intl.NumberFormat('en-IN');
 
 type PeriodPreset = 'this_month' | 'last_month' | 'last_3_months' | 'all' | 'custom';
 
@@ -45,6 +49,19 @@ function getIstMonthHeading(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'Transactions';
   return monthHeadingFormatter.format(d);
+}
+
+/** The dates on screen, in words. `to` is exclusive. */
+function formatShownDates({ from, to }: { from?: string; to?: string }): string {
+  const day = (ymd: string, shift = 0) => formatIstDate(new Date(Date.parse(`${ymd}T12:00:00+05:30`) + shift * 86_400_000).toISOString());
+  if (from && to) return `${day(from)} to ${day(to, -1)}`;
+  if (from) return `From ${day(from)}`;
+  if (to) return `Up to ${day(to, -1)}`;
+  return 'All dates';
+}
+
+function accountText(a: ApiAccountOption): string {
+  return [a.institution ? institutionName(a.institution) : 'Account', a.accountLast4 ? `••${a.accountLast4}` : null].filter(Boolean).join(' ');
 }
 
 export function TransactionsPage() {
@@ -132,7 +149,17 @@ export function TransactionsPage() {
 
   const txQuery = useInfiniteQuery({
     queryKey: queryKeys.transactions(filterParams),
-    queryFn: ({ pageParam }) => api.getTransactions({ ...filterParams, cursor: pageParam }),
+    // The search goes with its result: the list must not be read as the answer to newer text.
+    queryFn: async ({ pageParam, signal }) => ({
+      ...(await api.getTransactions({ ...filterParams, cursor: pageParam }, signal)),
+      search: filterParams.search,
+    }),
+    // Another search text keeps the last results on screen until the new ones arrive; another filter does not.
+    placeholderData: (previous, previousQuery) => {
+      const last = previousQuery?.queryKey[1] as typeof filterParams | undefined;
+      const same = last && (Object.keys(filterParams) as (keyof typeof filterParams)[]).every((k) => k === 'search' || last[k] === filterParams[k]);
+      return same ? previous : undefined;
+    },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) =>
       lastPage.pagination.hasMore && lastPage.pagination.nextCursor
@@ -145,7 +172,32 @@ export function TransactionsPage() {
     [txQuery.data],
   );
 
-  const groupedMonths = useMemo(() => {
+  const found = txQuery.data?.pages[0];
+  const shownSearch = found?.search;
+  const marks = useMemo(() => (shownSearch ? readSearch(shownSearch) : null), [shownSearch]);
+  const similar = Boolean(found?.pagination.similar);
+
+  // How many there would be without the dates.
+  const allTimeQuery = useQuery({
+    queryKey: ['transactions', 'search-total', { ...filterParams, from: undefined, to: undefined }],
+    queryFn: async ({ signal }) =>
+      (await api.getTransactions({ ...filterParams, from: undefined, to: undefined, limit: 1 }, signal)).pagination,
+    enabled: Boolean(debouncedSearch) && preset !== 'all',
+  });
+  const allTime = preset !== 'all' && shownSearch && shownSearch === debouncedSearch && !txQuery.isPlaceholderData ? allTimeQuery.data : undefined;
+  const allTimeMore = useMemo(() => {
+    const here = found?.pagination.total ?? 0;
+    const all = allTime?.total ?? 0;
+    // Real matches here: close ones elsewhere are of no use. Only close ones here: any real match elsewhere is.
+    if (allTime?.similar && here > 0 && !similar) return 0;
+    return Math.max(0, similar && !allTime?.similar ? all : all - here);
+  }, [allTime, found, similar]);
+  const allTimeText = allTime?.similar
+    ? `${nf.format(allTimeMore)} close to it in all time`
+    : `${nf.format(allTimeMore)} ${found?.pagination.total && !similar ? 'more ' : ''}in all time`;
+
+  const groups = useMemo(() => {
+    if (shownSearch) return transactions.length ? [[similar ? 'Closest matches' : 'Best matches', transactions] as const] : [];
     const map = new Map<string, ApiTransaction[]>();
     for (const tx of transactions) {
       const heading = getIstMonthHeading(tx.occurredAt);
@@ -154,11 +206,42 @@ export function TransactionsPage() {
       else map.set(heading, [tx]);
     }
     return [...map.entries()];
-  }, [transactions]);
+  }, [transactions, shownSearch, similar]);
 
   const hasActiveFilters = Boolean(
     preset !== 'this_month' || direction || categoryId || source || status || selectedAccountKey || debouncedSearch,
   );
+
+  const shownDates = formatShownDates(dateRange);
+  const thisMonthOnly = !debouncedSearch && !shownSearch && preset === 'this_month' && !txQuery.hasNextPage && !txQuery.isPlaceholderData;
+  const olderActions = (
+    <div className="flex flex-wrap justify-center gap-2">
+      <button type="button" onClick={() => setPreset('last_month')} className={FINOBIX_SECONDARY_BTN_CLASS}>
+        Show last month
+      </button>
+      <button type="button" onClick={() => setPreset('all')} className={FINOBIX_SECONDARY_BTN_CLASS}>
+        Show all
+      </button>
+    </div>
+  );
+
+  const activeFilters = [
+    direction ? (direction === 'debit' ? 'Spent' : 'Received') : null,
+    categoryId ? categoryLabel(categoryId) : null,
+    source ? SOURCE_LABELS[source] : null,
+    selectedAccount ? accountText(selectedAccount) : null,
+    status ? 'Needs review' : null,
+  ].filter((f): f is string => f !== null);
+
+  /** Every filter and the dates; the search text stays. */
+  const clearFiltersOnly = () => {
+    setPreset('all');
+    setDirection('');
+    setCategoryId('');
+    setSource('');
+    if (status) setParams({}, { replace: true });
+    setSelectedAccountKey('');
+  };
 
   const resetFilters = () => {
     setPreset('this_month');
@@ -174,9 +257,9 @@ export function TransactionsPage() {
   return (
     <div className="finobix-page-in space-y-5">
       <PageHeader
-        eyebrow="Statement"
+        eyebrow="Ledger"
         title="Transactions"
-        subtitle="Filterable expense and income ledger (IST)"
+        subtitle="Every payment, listed by the date it was made, not the date its email arrived."
         action={
           <Link to="/add" className={FINOBIX_PRIMARY_BTN_CLASS}>
             <PlusCircle className="h-4 w-4" aria-hidden="true" />
@@ -188,20 +271,15 @@ export function TransactionsPage() {
       {/* Translucent Ledger Tray matching ui_reference */}
       <section aria-label="Transactions ledger" className="finobix-tray space-y-4 p-4 sm:p-6">
         {/* Search Bar */}
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--color-ink-soft)]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            aria-label="Search merchant or counterparty"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search merchant, counterparty, or note…"
-            className={`${FINOBIX_INPUT_CLASS} h-[44px] pl-10 text-[15px]`}
-          />
-        </div>
+        <SearchBox
+          value={searchInput}
+          onChange={setSearchInput}
+          label="Search transactions"
+          placeholder="Search merchant, amount, bank, date, email or PDF text"
+          maxLength={100}
+          busy={Boolean(searchInput.trim()) && (searchInput.trim() !== debouncedSearch || txQuery.isPlaceholderData)}
+          examples={SEARCH_EXAMPLES}
+        />
 
         {/* Period Presets & Reset */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -343,41 +421,89 @@ export function TransactionsPage() {
           ) : null}
         </div>
 
+        <div className="flex min-h-[38px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-2 text-xs text-[var(--color-ink-secondary)]">
+          <p aria-live="polite">
+            {shownSearch && transactions.length ? (
+              <span className="font-semibold text-[var(--color-ink-primary)]">
+                {similar
+                  ? 'No exact match. Showing the closest. '
+                  : found?.pagination.total !== undefined
+                    ? `${nf.format(found.pagination.total)} ${found.pagination.total === 1 ? 'result' : 'results'} · `
+                    : ''}
+              </span>
+            ) : null}
+            Payments made: <span className="font-semibold text-[var(--color-ink-primary)]">{shownDates}</span>
+          </p>
+          {allTimeMore > 0 && transactions.length ? (
+            <button type="button" onClick={() => setPreset('all')} className={FINOBIX_SECONDARY_BTN_CLASS}>
+              {allTimeText}
+            </button>
+          ) : null}
+        </div>
+
         {/* Ledger Rows */}
         {txQuery.isError ? (
           <ErrorBanner
             title="Could not load transactions"
             message={
-              txQuery.error instanceof ApiClientError ? txQuery.error.detail : 'Failed to load statement.'
+              txQuery.error instanceof ApiClientError ? txQuery.error.detail : 'Something went wrong. Please try again.'
             }
             onRetry={() => void txQuery.refetch()}
           />
         ) : txQuery.isLoading ? (
-          <div className="space-y-2 rounded-[12px] border border-[var(--color-border-faded)] bg-[var(--color-surface)] p-4">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-14 w-full" />
-            ))}
+          <div>
+            <div className="px-2 py-2"><Skeleton className="h-4 w-28" /></div>
+            <SkeletonRows rows={8} />
           </div>
-        ) : transactions.length === 0 ? (
+        ) : transactions.length === 0 && shownSearch ? (
           <EmptyState
-            icon={<ArrowLeftRight className="h-5 w-5" />}
-            title="No transactions match these filters"
+            icon={<SearchX className="h-5 w-5" />}
+            title={`Nothing found for “${shownSearch}”`}
             description={
-              hasActiveFilters
-                ? 'Try widening the date range or clearing some filters.'
-                : 'No transactions recorded in this period yet.'
+              activeFilters.length || preset !== 'all'
+                ? `Searched only: ${[preset !== 'all' ? shownDates : null, ...activeFilters].filter(Boolean).join(' · ')}.`
+                : 'Try fewer words, another spelling, or only the amount.'
             }
             action={
-              hasActiveFilters ? (
-                <button type="button" onClick={resetFilters} className={FINOBIX_SECONDARY_BTN_CLASS}>
-                  Clear filters
-                </button>
+              allTimeMore > 0 || activeFilters.length || (preset !== 'all' && !allTime) ? (
+                <div className="flex flex-wrap justify-center gap-2">
+                  {allTimeMore > 0 ? (
+                    <button type="button" onClick={() => setPreset('all')} className={FINOBIX_PRIMARY_BTN_CLASS}>
+                      Show {allTimeText}
+                    </button>
+                  ) : null}
+                  {activeFilters.length || (preset !== 'all' && !allTime) ? (
+                    <button type="button" onClick={clearFiltersOnly} className={FINOBIX_SECONDARY_BTN_CLASS}>
+                      Clear filters, keep the search
+                    </button>
+                  ) : null}
+                </div>
               ) : undefined
             }
           />
+        ) : transactions.length === 0 ? (
+          <EmptyState
+            icon={<ArrowLeftRight className="h-5 w-5" />}
+            title={hasActiveFilters ? 'No transactions match these filters' : 'No payments this month yet'}
+            description={
+              preset === 'this_month'
+                ? 'Only payments made this month are shown here. Earlier ones are in the past months.'
+                : 'Try a wider date range or clear some filters.'
+            }
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                {preset === 'this_month' ? olderActions : null}
+                {hasActiveFilters ? (
+                  <button type="button" onClick={resetFilters} className={FINOBIX_SECONDARY_BTN_CLASS}>
+                    Clear filters
+                  </button>
+                ) : null}
+              </div>
+            }
+          />
         ) : (
-          <div className="space-y-4">
-            {groupedMonths.map(([monthHeading, items]) => (
+          <div className={`space-y-4 transition-opacity ${txQuery.isPlaceholderData ? 'opacity-60' : ''}`} aria-busy={txQuery.isPlaceholderData}>
+            {groups.map(([monthHeading, items]) => (
               <div key={monthHeading}>
                 <h2 className="px-2 py-2 text-xs font-semibold uppercase tracking-[0.05em] text-[var(--color-ink-secondary)]">
                   {monthHeading}
@@ -434,26 +560,30 @@ export function TransactionsPage() {
                                       : 'text-[var(--color-positive-text)]'
                                   }`}
                                 >
-                                  {formatSignedTxAmount(tx)}
+                                  <HighlightAmount tx={tx} marks={marks} />
                                 </span>
+                                {isExactAmount(tx, marks) ? <span className="mt-1 block text-[11px] font-semibold text-[var(--color-warning-text)]">Exact amount</span> : null}
                               </td>
 
                               <td className="px-3 py-3">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-medium text-[var(--color-ink-primary)]">
-                                    {tx.counterparty ||
-                                      (tx.institution ? institutionName(tx.institution) : 'Transaction')}
+                                    <Highlight marks={marks} text={tx.counterparty || (tx.institution ? institutionName(tx.institution) : 'Transaction')} />
                                   </span>
+                                  {tx.foundInPdf ? <FoundInPdf /> : null}
                                   {tx.status === 'needs_review' ? <StatusBadge status={tx.status} /> : null}
                                 </div>
                                 <p className="mt-0.5 truncate text-xs text-[var(--color-ink-secondary)]">
-                                  {[
-                                    tx.institution ? institutionName(tx.institution) : null,
-                                    tx.accountLast4 ? `•••• ${tx.accountLast4}` : null,
-                                    tx.note ? `“${tx.note}”` : null,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ') || '—'}
+                                  <Highlight
+                                    marks={marks}
+                                    text={[
+                                      tx.institution ? institutionName(tx.institution) : null,
+                                      tx.accountLast4 ? `•••• ${tx.accountLast4}` : null,
+                                      tx.note ? `“${tx.note}”` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ') || '—'}
+                                  />
                                 </p>
                               </td>
 
@@ -487,29 +617,33 @@ export function TransactionsPage() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-semibold text-[var(--color-ink-primary)]">
-                            {tx.counterparty ||
-                              (tx.institution ? institutionName(tx.institution) : 'Transaction')}
+                            <Highlight marks={marks} text={tx.counterparty || (tx.institution ? institutionName(tx.institution) : 'Transaction')} />
                           </span>
                           {tx.status === 'needs_review' ? <StatusBadge status={tx.status} /> : null}
                         </div>
                         <p className="mt-0.5 text-[11px] text-[var(--color-ink-secondary)]">
                           {formatIstDate(tx.occurredAt)} · {formatIstTime(tx.occurredAt)}
-                          {tx.accountLast4 ? ` · ••${tx.accountLast4}` : ''}
+                          {tx.accountLast4 ? <> · ••<Highlight marks={marks} text={tx.accountLast4} /></> : null}
                         </p>
+                        {marks && tx.note ? (
+                          <p className="mt-0.5 line-clamp-2 text-xs text-[var(--color-ink-secondary)]">“<Highlight marks={marks} text={tx.note} />”</p>
+                        ) : null}
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           <CategoryBadge categoryId={tx.categoryId} />
                           <SourceChip source={tx.source} />
                           {tx.categorySource === 'ai' ? <AiChip /> : null}
+                          {tx.foundInPdf ? <FoundInPdf /> : null}
                         </div>
                       </div>
                       <span
-                        className={`font-num shrink-0 text-[15px] font-semibold ${
+                        className={`font-num shrink-0 text-right text-[15px] font-semibold ${
                           tx.direction === 'debit'
                             ? 'text-[var(--color-ink-primary)]'
                             : 'text-[var(--color-positive-text)]'
                         }`}
                       >
-                        {formatSignedTxAmount(tx)}
+                        <HighlightAmount tx={tx} marks={marks} />
+                        {isExactAmount(tx, marks) ? <span className="mt-1 block text-[11px] text-[var(--color-warning-text)]">Exact amount</span> : null}
                       </span>
                     </button>
                   ))}
@@ -529,11 +663,18 @@ export function TransactionsPage() {
                 </button>
               </div>
             ) : null}
+
+            {thisMonthOnly ? (
+              <div className="flex flex-col items-center gap-3 pt-2 text-center">
+                <p className="text-xs text-[var(--color-ink-secondary)]">That is everything paid this month. Earlier payments are in the past months.</p>
+                {olderActions}
+              </div>
+            ) : null}
           </div>
         )}
       </section>
 
-      <TransactionDrawer
+      <LazyTransactionDrawer
         transaction={selectedTx}
         onClose={() => setSelectedTx(null)}
         onUpdated={(updated) => setSelectedTx(updated)}

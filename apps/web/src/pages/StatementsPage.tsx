@@ -3,10 +3,11 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { CheckCircle2, ChevronRight, Download, FileText } from 'lucide-react';
 import type { StatementUpload } from '@finobix/contracts';
+import { StatementStatus } from '../components/statements/StatementStatus';
 import { StatementUploader } from '../components/statements/StatementUploader';
 import { useToast } from '../components/Toast';
 import {
-  EmptyState, ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton,
+  EmptyState, ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, SkeletonCard, SkeletonRows,
 } from '../components/ui';
 import { request, requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -69,8 +70,9 @@ export function StatementsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="finobix-page-in space-y-6">
       <PageHeader
+        eyebrow="Bank and card PDFs"
         title="Upload statements"
         subtitle="Upload all your statements here. Each statement is read row by row, and every charge is matched to its bill in your mail."
       />
@@ -80,7 +82,7 @@ export function StatementsPage() {
       {report.data ? (
         <section aria-labelledby="report-title" className="finobix-card flex flex-wrap items-center gap-4 p-5">
           <CheckCircle2 aria-hidden="true" className="h-6 w-6 shrink-0 text-[var(--color-positive-text)]" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-[220px]">
             <h2 id="report-title" className="text-base font-semibold">Your statements are processed</h2>
             <p className="mt-1 text-sm text-[var(--color-ink-secondary)]">
               One folder per statement with its transactions, the bills found in your mail and a CSV of every match · {formatBytes(report.data.sizeBytes)}
@@ -90,22 +92,25 @@ export function StatementsPage() {
             <Download className="h-4 w-4" aria-hidden="true" /> {downloadingAll ? 'Downloading…' : 'Download all'}
           </button>
         </section>
+      ) : report.isLoading ? (
+        <SkeletonCard lines={2} />
       ) : null}
 
       <section aria-labelledby="saved-statements-title" className="space-y-3">
         <h2 id="saved-statements-title" className="text-lg font-semibold">Saved statements</h2>
         {list.isPending ? (
-          <Skeleton className="h-24" />
+          <SkeletonRows rows={4} />
         ) : list.isError && !statements.length ? (
           <ErrorBanner title="Could not load statements" message={list.error.message} onRetry={() => void list.refetch()} />
         ) : statements.length ? (
           <ul className="finobix-card divide-y divide-[var(--color-border-faded)]">
             {statements.map((statement) => (
-              <li key={statement.id} className="flex items-center gap-3 p-4">
+              <li key={statement.id} className="flex items-center gap-2 p-4 sm:gap-3">
                 <FileText aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--color-ink-secondary)]" />
                 <Link to={`/statements/${statement.id}`} className="group min-w-0 flex-1">
                   <p className="break-words text-sm font-semibold group-hover:underline">{statement.filename}</p>
-                  <p className="mt-1 text-xs text-[var(--color-ink-secondary)]">
+                  <p className="mt-1.5"><StatementStatus extraction={statement.extraction} /></p>
+                  <p className="mt-1.5 text-xs text-[var(--color-ink-secondary)]">
                     {formatBytes(statement.sizeBytes)} · uploaded {formatIstDateTime(statement.createdAt)}
                   </p>
                 </Link>
@@ -134,7 +139,7 @@ export function StatementsPage() {
           />
         )}
         {list.isFetchNextPageError ? (
-          <ErrorBanner title="Could not load more statements" message={list.error.message} />
+          <ErrorBanner title="Could not load more statements" message={list.error.message} onRetry={() => void list.fetchNextPage()} />
         ) : null}
         {list.hasNextPage ? (
           <button

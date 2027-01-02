@@ -8,7 +8,7 @@ import { TransactionDrawer } from '../TransactionDrawer';
 import { useAuth } from '../../lib/auth';
 import { statementsApi } from '../../lib/statements';
 import { useToast } from '../Toast';
-import { FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS } from '../ui';
+import { FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, SkeletonCard } from '../ui';
 
 const payments = (n: number) => `${n} payment${n === 1 ? '' : 's'}`;
 
@@ -34,10 +34,11 @@ export function StatementReconciliation({ statement }: { statement: StatementUpl
   const r = result.data;
   const ids = r?.notOnStatement.slice(0, 30) ?? [];
   const unproven = useQuery({ queryKey: ['transactions', 'not-on-statement', ids], queryFn: () => Promise.all(ids.map((id) => api.getTransaction(id))), enabled: showing && ids.length > 0 });
+  if (result.isLoading) return <SkeletonCard lines={1} />;
   if (!r?.rows) return null;
   return (
     <section aria-label="Recorded transactions" className="finobix-card flex flex-wrap items-center gap-3 p-4 text-sm">
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 basis-[240px] space-y-1">
         <p>{r.missing.length ? `${r.matched} of ${payments(r.rows)} on this statement are in your transactions.` : 'Every payment on this statement is in your transactions.'}</p>
         {r.notOnStatement.length ? <p className="text-[var(--color-warning-text)]">{payments(r.notOnStatement.length)} from your SMS or Gmail {r.notOnStatement.length === 1 ? 'is' : 'are'} not on this statement. Please check {r.notOnStatement.length === 1 ? 'it' : 'them'}.</p> : null}
       </div>

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, CircleDashed, Loader2, Play, Square, XCircle } from 'lucide-react';
 import { useToast } from '../components/Toast';
-import { ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton } from '../components/ui';
+import { ErrorBanner, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton, SkeletonCard } from '../components/ui';
 import { ApiClientError } from '../lib/api';
 import { formatIstDateTime } from '../lib/date';
 import {
@@ -58,8 +58,9 @@ export function AdvancedScanningPage() {
   if (query.isLoading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-3 w-32" />
+        <Skeleton className="h-6 w-72 max-w-full" />
+        <SkeletonCard lines={4} />
       </div>
     );
   }
@@ -77,7 +78,7 @@ export function AdvancedScanningPage() {
   const { scan, mail, statements, plan } = query.data;
   const running = scan?.status === 'running';
   return (
-    <div className="space-y-6">
+    <div className="finobix-page-in space-y-6">
       <PageHeader
         eyebrow="Advanced scanning"
         title="Find bills for your statement rows again"

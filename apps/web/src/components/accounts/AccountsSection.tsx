@@ -5,7 +5,7 @@ import { useLocation } from 'react-router';
 import type { FinanceAccount } from '@finobix/contracts';
 import { accountLabel, accountsApi, useAccounts, useMailboxes, useRefreshAccounts } from '../../lib/accounts';
 import { useToast } from '../Toast';
-import { ConfirmDialog, ErrorBanner, FINOBIX_INPUT_CLASS, FINOBIX_SECONDARY_BTN_CLASS, FINOBIX_SELECT_CLASS, Skeleton } from '../ui';
+import { ConfirmDialog, ErrorBanner, FINOBIX_INPUT_CLASS, FINOBIX_SECONDARY_BTN_CLASS, FINOBIX_SELECT_CLASS, Skeleton, SkeletonRows } from '../ui';
 import { AccountForm } from './AccountForm';
 import { AccountGaps } from './AccountGaps';
 import { AccountSuggestions } from './AccountSuggestions';
@@ -29,7 +29,7 @@ export function AccountsSection() {
       </div>
       {adding ? <AccountForm accounts={accounts.data ?? []} onDone={() => setAdding(false)} /> : null}
       {accounts.isError ? <ErrorBanner title="Could not load your accounts" message={accounts.error.message} onRetry={() => void accounts.refetch()} /> : null}
-      {accounts.isLoading ? <Skeleton className="h-20 w-full" /> : null}
+      {accounts.isLoading ? <div className="overflow-hidden rounded-[12px] border border-[var(--color-border-faded)]"><SkeletonRows rows={2} card={false} /></div> : null}
       {accounts.data?.length ? (
         <ul className="divide-y divide-[var(--color-border-faded)] rounded-[12px] border border-[var(--color-border-faded)]">
           {accounts.data.map((a) => <AccountRow key={a.id} account={a} accounts={accounts.data} />)}

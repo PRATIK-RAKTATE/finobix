@@ -17,7 +17,8 @@ const inrCompactFormatter = new Intl.NumberFormat('en-IN', {
  * Division by 100 happens only at display time.
  */
 export function formatPaise(paise: number, options?: { compact?: boolean }): string {
-  const formatter = options?.compact ? inrCompactFormatter : inrFormatter;
+  // Compact drops ".00", never one digit of the paise.
+  const formatter = options?.compact && paise % 100 === 0 ? inrCompactFormatter : inrFormatter;
   return formatter.format(paise / 100);
 }
 

@@ -8,7 +8,7 @@ import { StatementAccount } from '../components/statements/StatementAccount';
 import { StatementStatus, formatDay, statementSummary } from '../components/statements/StatementStatus';
 import { useToast } from '../components/Toast';
 import {
-  EmptyState, ErrorBanner, FINOBIX_INPUT_CLASS, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton,
+  EmptyState, ErrorBanner, FINOBIX_INPUT_CLASS, FINOBIX_PRIMARY_BTN_CLASS, FINOBIX_SECONDARY_BTN_CLASS, PageHeader, Skeleton, SkeletonCard, SkeletonRows, FINOBIX_SELECT_CLASS,
 } from '../components/ui';
 import { requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -75,7 +75,20 @@ export function StatementDetailPage() {
     }
   }
 
-  if (statement.isPending) return <Skeleton className="h-64" />;
+  if (statement.isPending) {
+    return (
+      <div className="space-y-6">
+        <BackLink />
+        <div className="space-y-2.5">
+          <Skeleton className="h-6 w-64 max-w-full" />
+          <Skeleton className="h-3.5 w-80 max-w-full" />
+        </div>
+        <SkeletonCard lines={1} />
+        <SkeletonCard lines={2} />
+        <SkeletonRows rows={8} />
+      </div>
+    );
+  }
   if (statement.isError) {
     return (
       <div className="space-y-4">
@@ -89,7 +102,7 @@ export function StatementDetailPage() {
   const canRetry = !isInProgress(e.status) && e.status !== 'needs_password';
 
   return (
-    <div className="space-y-6">
+    <div className="finobix-page-in space-y-6">
       <BackLink />
       <PageHeader
         title={s.filename}
@@ -142,7 +155,7 @@ export function StatementDetailPage() {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <label className="flex items-center gap-2">
               Show
-              <select className="rounded border border-[var(--color-border)] bg-transparent px-2 py-1" value={filter} onChange={(ev) => setFilter(ev.currentTarget.value as typeof filter)}>
+              <select className={`${FINOBIX_SELECT_CLASS} min-w-44`} value={filter} onChange={(ev) => setFilter(ev.currentTarget.value as typeof filter)}>
                 <option value="all">All rows</option>
                 {showBills ? <option value="has_bill">Charges with a bill</option> : null}
                 {showBills ? <option value="missing_bill">Charges without a bill</option> : null}
@@ -165,7 +178,7 @@ export function StatementDetailPage() {
             description={isInProgress(e.status) ? 'This page updates by itself.' : 'Nothing was read from this statement.'}
           />
         ) : rows.isPending ? (
-          <Skeleton className="h-48" />
+          <SkeletonRows rows={Math.min(e.rowCount, 12)} />
         ) : rows.isError ? (
           <ErrorBanner title="Could not load the transactions" message={rows.error.message} onRetry={() => void rows.refetch()} />
         ) : (
@@ -231,7 +244,30 @@ function RowsTable({ rows, showBalance, onOpenBill }: { rows: StatementRow[]; sh
   if (!rows.length) return <p className="text-sm text-[var(--color-ink-secondary)]">No rows to show.</p>;
   return (
     <div className="finobix-card overflow-x-auto">
-      <table className="w-full min-w-[820px] text-sm">
+      {/* Phone: amounts and bills are visible without scrolling sideways. */}
+      <ul className="divide-y divide-[var(--color-border-faded)] text-sm md:hidden">
+        {rows.map((r) => (
+          <li key={r.index} className={`space-y-2 px-4 py-3 ${r.flags.length ? 'bg-[var(--color-warning-bg)]' : ''}`}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="break-words font-medium">{r.narration}</p>
+                <p className="mt-0.5 break-words text-xs text-[var(--color-ink-secondary)]">
+                  {formatDay(r.date)} · Row {r.index + 1}, page {r.page}{r.ref ? ` · Ref ${r.ref}` : ''}
+                </p>
+              </div>
+              <p className={`shrink-0 font-semibold tabular-nums ${r.direction === 'credit' ? 'text-[var(--color-positive-text)]' : ''}`}>
+                {r.direction === 'credit' ? '+' : '−'}{formatPaise(r.amountPaise)}
+              </p>
+            </div>
+            {r.flags.length ? <p className="text-xs text-[var(--color-warning-text)]">{r.flags.join(' · ')}</p> : null}
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs tabular-nums text-[var(--color-ink-secondary)]">{showBalance && r.balancePaise !== null ? `Balance ${formatPaise(r.balancePaise)}` : ''}</p>
+              {onOpenBill ? <BillCell row={r} onOpen={() => onOpenBill(r.index)} /> : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <table className="hidden w-full text-sm md:table">
         <thead className="bg-[var(--color-surface-muted)] text-left text-xs text-[var(--color-ink-secondary)]">
           <tr>
             <th scope="col" className="px-3 py-2 font-semibold">#</th>

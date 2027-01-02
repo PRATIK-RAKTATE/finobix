@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet } from 'react-router';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from 'react-router';
 import {
   FileText,
   Landmark,
@@ -19,6 +19,9 @@ import {
 import { useAuth } from '../lib/auth';
 import { refreshCategories } from '../lib/categories';
 import { useTheme } from '../lib/theme';
+import { FinobixBrandMark } from './BrandMark';
+import { PageErrorBoundary } from './PageErrorBoundary';
+import { PageSkeleton } from './ui';
 
 const NAV_ITEMS = [
   { to: '/', label: 'HOME', mobileLabel: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -30,22 +33,6 @@ const NAV_ITEMS = [
   { to: '/settings', label: 'SETTINGS', mobileLabel: 'Settings', icon: Settings },
 ];
 
-export function FinobixBrandMark({ className = 'w-8 h-8' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
-      <circle cx="16" cy="16" r="12.5" stroke="currentColor" strokeWidth="2.2" />
-      <path
-        d="M12.5 11.5H20.5M12.5 16H18.5M12.5 11.5V21"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="20.5" cy="20" r="2" fill="#42C251" />
-    </svg>
-  );
-}
-
 export function AppLayout() {
   const { user, signOut } = useAuth();
   // Admins can rename / add categories; load the live list once signed in.
@@ -56,6 +43,28 @@ export function AppLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const { pathname, hash } = useLocation();
+  const navigationType = useNavigationType();
+  const shownPath = useRef(pathname);
+
+  // A new page starts at the top, with the keyboard focus in it. Back and forward keep the old position.
+  useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
+    if (navigationType === 'POP') return;
+    if (!hash) window.scrollTo(0, 0);
+    if (!mainRef.current?.contains(document.activeElement)) mainRef.current?.focus({ preventScroll: true });
+  }, [pathname, hash, navigationType]);
+
+  // The page behind the open menu does not scroll.
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!mobileMenuOpen && !userMenuOpen) return;
@@ -253,7 +262,7 @@ export function AppLayout() {
             <Link
               to="/add"
               aria-label="Add transaction"
-              className="flex h-9 items-center gap-1 rounded-[8px] bg-[#20294C] px-3 text-[11px] font-semibold uppercase tracking-[0.04em] text-white shadow-control dark:bg-white dark:text-[#20294C]"
+              className="flex h-10 items-center gap-1 rounded-[8px] bg-[#20294C] px-3 text-[11px] font-semibold uppercase tracking-[0.04em] text-white shadow-control transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] dark:bg-white dark:text-[#20294C]"
             >
               <PlusCircle className="h-3.5 w-3.5" />
               <span>Add</span>
@@ -262,7 +271,7 @@ export function AppLayout() {
               type="button"
               onClick={toggleTheme}
               aria-label="Toggle color theme"
-              className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle"
+              className="flex h-10 w-10 items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
             >
               {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -271,7 +280,7 @@ export function AppLayout() {
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Toggle navigation menu"
               aria-expanded={mobileMenuOpen}
-              className="relative flex h-9 w-9 items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle"
+              className="relative flex h-10 w-10 items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -306,13 +315,13 @@ export function AppLayout() {
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 aria-label="Close menu"
-                className="rounded-[8px] border border-[var(--color-border-faded)] p-1.5 text-[var(--color-ink-secondary)]"
+                className="flex h-10 w-10 items-center justify-center rounded-[8px] border border-[var(--color-border-faded)] text-[var(--color-ink-secondary)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <nav aria-label="Mobile navigation" className="flex-1 space-y-1.5 p-3">
+            <nav aria-label="Mobile navigation" className="flex-1 space-y-1.5 overflow-y-auto p-3">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -322,7 +331,7 @@ export function AppLayout() {
                     end={item.end}
                     onClick={() => setMobileMenuOpen(false)}
                     className={({ isActive }) =>
-                      `flex items-center justify-between rounded-[8px] px-3.5 py-2.5 text-[13px] font-semibold uppercase tracking-[0.04em] transition ${
+                      `flex items-center justify-between rounded-[8px] px-3.5 py-3 text-[13px] font-semibold uppercase tracking-[0.04em] transition ${
                         isActive
                           ? 'bg-[#20294C] text-white shadow-control dark:bg-white dark:text-[#20294C]'
                           : 'text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-subtle)]'
@@ -366,8 +375,17 @@ export function AppLayout() {
       ) : null}
 
       {/* Main Content */}
-      <main id="main-content" className="finobix-container flex-1 px-4 py-6 sm:px-6 md:py-7 min-[1336px]:px-0">
-        <Outlet />
+      <main
+        id="main-content"
+        ref={mainRef}
+        tabIndex={-1}
+        className="finobix-container flex-1 px-4 py-6 focus:outline-none sm:px-6 md:py-7 min-[1336px]:px-0"
+      >
+        <PageErrorBoundary resetKey={pathname}>
+          <Suspense fallback={<PageSkeleton />}>
+            <Outlet />
+          </Suspense>
+        </PageErrorBoundary>
       </main>
     </div>
   );

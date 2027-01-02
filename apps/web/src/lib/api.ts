@@ -9,6 +9,8 @@ const TOKEN_STORAGE_KEY = 'finobix_access_token';
 
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || DEFAULT_API_URL).replace(/\/+$/, '');
 
+const UNREACHABLE = 'Could not reach Finobix. Check your internet connection and try again.';
+
 let memoryToken: string | null = readStoredToken();
 let onUnauthorizedHandler: (() => void) | null = null;
 
@@ -148,6 +150,8 @@ export interface ApiTransaction {
   confirmedBy: 'auto' | 'sources' | 'statement' | null;
   onStatement: boolean;
   notOnStatement: boolean;
+  /** Only in search results: the match is in a PDF attached to the payment's email. */
+  foundInPdf?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -156,6 +160,10 @@ export interface PaginationMeta {
   limit: number;
   hasMore: boolean;
   nextCursor: string | null;
+  /** Number of matches; only for a search. */
+  total?: number;
+  /** Nothing matched the search; these come close to it. */
+  similar?: boolean;
 }
 
 export interface ApiBalance {
@@ -309,7 +317,7 @@ export interface ApiAiSummary {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
-  byKind: { kind: AiCallKind; calls: number; errors: number; inputTokens: number; outputTokens: number; costUsd: number; avgLatencyMs: number }[];
+  byKind: { kind: AiCallKind; calls: number; errors: number; inputTokens: number; outputTokens: number; costUsd: number | null; avgLatencyMs: number }[];
 }
 
 export interface ApiAccountOption {
@@ -404,8 +412,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (init.body && !(init.body instanceof FormData) && !reqHeaders.has('Content-Type')) {
     reqHeaders.set('Content-Type', 'application/json');
   }
+  const token = getToken();
   if (auth) {
-    const token = getToken();
     if (token) {
       reqHeaders.set('Authorization', `Bearer ${token}`);
     }
@@ -421,7 +429,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     throw new ApiClientError(0, {
       code: 'NETWORK_ERROR',
       title: 'Unable to reach server',
-      detail: `Could not connect to ${API_BASE_URL}. Check that the API server is running.`,
+      detail: UNREACHABLE,
     });
   }
 
@@ -429,7 +437,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     const error = await parseErrorResponse(res);
     // Only a missing/expired session signs the user out. A wrong password on
     // change-password or delete-account is also 401 (INVALID_CREDENTIALS).
-    if (res.status === 401 && auth && !skipUnauthorizedRedirect && error.code !== 'INVALID_CREDENTIALS') {
+    // A late answer to a request of an earlier session must not end the new one.
+    if (res.status === 401 && auth && token === getToken() && !skipUnauthorizedRedirect && error.code !== 'INVALID_CREDENTIALS') {
       setToken(null);
       onUnauthorizedHandler?.();
     }
@@ -450,7 +459,7 @@ export async function requestBlob(path: string): Promise<{ blob: Blob; filename:
   try {
     res = await fetch(`${API_BASE_URL}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   } catch {
-    throw new ApiClientError(0, { code: 'NETWORK_ERROR', title: 'Unable to reach server', detail: `Could not connect to ${API_BASE_URL}.` });
+    throw new ApiClientError(0, { code: 'NETWORK_ERROR', title: 'Unable to reach server', detail: UNREACHABLE });
   }
   if (res.status === 401) {
     setToken(null);
@@ -500,8 +509,8 @@ export const api = {
     await request<void>('/v1/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true });
   },
 
-  async getMe(): Promise<UserProfile> {
-    const res = await request<UserProfile>('/v1/me');
+  async getMe(signal?: AbortSignal): Promise<UserProfile> {
+    const res = await request<UserProfile>('/v1/me', { signal });
     return res.data;
   },
 
@@ -536,7 +545,7 @@ export const api = {
     search?: string;
     institution?: string;
     accountLast4?: string;
-  }): Promise<{ items: ApiTransaction[]; pagination: PaginationMeta }> {
+  }, signal?: AbortSignal): Promise<{ items: ApiTransaction[]; pagination: PaginationMeta }> {
     const sp = new URLSearchParams();
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.cursor) sp.set('cursor', params.cursor);
@@ -551,7 +560,7 @@ export const api = {
     if (params.accountLast4) sp.set('accountLast4', params.accountLast4);
 
     const qs = sp.toString();
-    const res = await request<ApiTransaction[]>(`/v1/transactions${qs ? `?${qs}` : ''}`);
+    const res = await request<ApiTransaction[]>(`/v1/transactions${qs ? `?${qs}` : ''}`, { signal });
     return {
       items: res.data,
       pagination: res.meta?.pagination ?? { limit: params.limit ?? 50, hasMore: false, nextCursor: null },
@@ -677,7 +686,7 @@ export const api = {
           new ApiClientError(0, {
             code: 'NETWORK_ERROR',
             title: 'Upload failed',
-            detail: `Could not connect to ${API_BASE_URL}.`,
+            detail: UNREACHABLE,
           }),
         );
       };

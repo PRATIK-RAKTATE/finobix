@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, Mail, Moon, Sun, User } from 'lucide-react';
-import { FinobixBrandMark } from '../components/AppLayout';
+import { FinobixBrandMark } from '../components/BrandMark';
 import { AuthAmbientWaves } from '../components/AuthAmbientWaves';
 import { FINOBIX_INPUT_CLASS, FINOBIX_PRIMARY_BTN_CLASS } from '../components/ui';
 import { api, ApiClientError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { preloadPath } from '../lib/pages';
 import { useTheme } from '../lib/theme';
 
 const MINIMAL_CUES = [
@@ -35,6 +36,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+
+  // The page that opens after signing in, fetched while the form is filled in. Code only, no data.
+  useEffect(() => {
+    const timer = window.setTimeout(() => preloadPath(mode === 'register' ? '/setup' : '/'), 1000);
+    return () => window.clearTimeout(timer);
+  }, [mode]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {

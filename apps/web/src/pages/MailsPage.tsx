@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -17,7 +17,7 @@ import {
 import { EmailsSection } from '../components/EmailsSection';
 import { FullMailbox, useMailStats } from '../components/mail/FullMailbox';
 import { useToast } from '../components/Toast';
-import { TransactionDrawer } from '../components/TransactionDrawer';
+import { LazyTransactionDrawer } from '../components/LazyTransactionDrawer';
 import {
   EmptyState,
   ErrorBanner,
@@ -25,13 +25,18 @@ import {
   FINOBIX_SECONDARY_BTN_CLASS,
   PageHeader,
   Skeleton,
+  SkeletonCard,
+  SkeletonRows,
+  SkeletonTiles,
 } from '../components/ui';
 import { api, ApiClientError, type ApiEmailAccount, type ApiTransaction } from '../lib/api';
 import { formatIstDate, formatIstDateTime, formatRelativeTime } from '../lib/date';
 import { invalidateFinanceQueries, queryKeys } from '../lib/queries';
-import { DetailDrawer as AiCallDrawer } from './AiActivityPage';
+import { lazyPart } from '../lib/pages';
 
 const nf = new Intl.NumberFormat('en-IN');
+const AiCallDrawer = lazyPart('ai-call', () => import('./AiActivityPage').then((m) => m.DetailDrawer));
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function StatTile({
@@ -343,7 +348,25 @@ export function MailsPage() {
         }
       />
 
-      {fullStats.data ? (
+      {fullStats.isError ? (
+        <ErrorBanner
+          title="Could not load your stored mail"
+          message={fullStats.error instanceof ApiClientError ? fullStats.error.detail : 'Something went wrong. Please try again.'}
+          onRetry={() => void fullStats.refetch()}
+        />
+      ) : null}
+
+      {fullStats.isLoading ? (
+        // Which of the two layouts below is right is not known yet.
+        <div className="space-y-6">
+          <SkeletonTiles count={6} className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" />
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-28" />
+            <div className="grid gap-3 lg:grid-cols-2"><SkeletonCard lines={6} /></div>
+          </div>
+          <SkeletonRows rows={6} />
+        </div>
+      ) : fullStats.data ? (
         <>
           <FullMailbox stats={fullStats.data} mailFrom={accounts[0]?.syncProgress?.from} />
           <details className="finobix-card group p-5">
@@ -353,6 +376,7 @@ export function MailsPage() {
             <div className="mt-5 space-y-6">
             {countsQuery.isError ? (
               <ErrorBanner
+                title="Could not load email totals"
                 message={countsQuery.error instanceof Error ? countsQuery.error.message : 'Could not load email counts.'}
                 onRetry={() => void countsQuery.refetch()}
               />
@@ -386,7 +410,7 @@ export function MailsPage() {
             <section className="space-y-3">
               <div>
                 <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
-                <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
+                <p className="finobix-on-dots mt-0.5 text-xs text-[var(--color-ink-secondary)]">
                   Read-only. Each mailbox is synced every 2 minutes. To add another, use “Connect another Gmail” and pick
                   the other Google account; disconnect a mailbox in Settings.
                 </p>
@@ -403,7 +427,7 @@ export function MailsPage() {
                   onRetry={() => void accountsQuery.refetch()}
                 />
               ) : accountsQuery.isLoading ? (
-                <Skeleton className="h-44 w-full" />
+                <div className="grid gap-3 lg:grid-cols-2"><SkeletonCard lines={5} /></div>
               ) : accounts.length === 0 ? (
                 <EmptyState
                   icon={<Mail className="h-5 w-5" />}
@@ -437,6 +461,7 @@ export function MailsPage() {
         <>
         {countsQuery.isError ? (
           <ErrorBanner
+            title="Could not load email totals"
             message={countsQuery.error instanceof Error ? countsQuery.error.message : 'Could not load email counts.'}
             onRetry={() => void countsQuery.refetch()}
           />
@@ -470,7 +495,7 @@ export function MailsPage() {
         <section className="space-y-3">
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-[var(--color-ink-primary)]">Mailboxes</h2>
-            <p className="mt-0.5 text-xs text-[var(--color-ink-secondary)]">
+            <p className="finobix-on-dots mt-0.5 text-xs text-[var(--color-ink-secondary)]">
               Read-only. Each mailbox is synced every 2 minutes. To add another, use “Connect another Gmail” and pick
               the other Google account; disconnect a mailbox in Settings.
             </p>
@@ -487,7 +512,7 @@ export function MailsPage() {
               onRetry={() => void accountsQuery.refetch()}
             />
           ) : accountsQuery.isLoading ? (
-            <Skeleton className="h-44 w-full" />
+            <div className="grid gap-3 lg:grid-cols-2"><SkeletonCard lines={5} /></div>
           ) : accounts.length === 0 ? (
             <EmptyState
               icon={<Mail className="h-5 w-5" />}
@@ -517,12 +542,16 @@ export function MailsPage() {
         </>
       )}
 
-      <AiCallDrawer
-        id={openAiCallId}
-        onClose={() => setOpenAiCallId(null)}
-        onOpenTransaction={(txId) => void openTransaction(txId)}
-      />
-      <TransactionDrawer transaction={openTx} onClose={() => setOpenTx(null)} onUpdated={setOpenTx} />
+      {openAiCallId ? (
+        <Suspense fallback={null}>
+          <AiCallDrawer.Component
+            id={openAiCallId}
+            onClose={() => setOpenAiCallId(null)}
+            onOpenTransaction={(txId) => void openTransaction(txId)}
+          />
+        </Suspense>
+      ) : null}
+      <LazyTransactionDrawer transaction={openTx} onClose={() => setOpenTx(null)} onUpdated={setOpenTx} />
     </div>
   );
 }

@@ -3,20 +3,176 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Finobix — Personal Finance</title>
+    <meta name="theme-color" content="#f0f1f5" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d101b" media="(prefers-color-scheme: dark)" />
+    <script>
+      // Same rule as src/lib/theme.tsx, run before the first paint so the theme never flashes.
+      (function () {
+        var saved = null;
+        try {
+          saved = localStorage.getItem('finobix_theme');
+        } catch (e) {}
+        if (saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+    <style>
+      /* Start screen. The app stylesheet is not loaded yet, so everything it needs is here. */
+      html { background: #f0f1f5; }
+      html.dark { background: #0d101b; }
+      #boot {
+        --b-canvas: #f0f1f5; --b-dot: #b9bdd0; --b-surface: #fff; --b-ink: #20294c; --b-soft: #676b89; --b-track: #dddfe9; --b-btn: #20294c; --b-btn-ink: #fff; --b-focus: #375390;
+        position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px;
+        background-color: var(--b-canvas); background-image: radial-gradient(var(--b-dot) 5%, transparent 0); background-size: 48px 48px;
+        color: var(--b-ink); font: 500 14px/1.5 "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: center;
+        transition: opacity 0.18s ease-out;
+      }
+      .dark #boot {
+        --b-canvas: #0d101b; --b-dot: #252c44; --b-surface: #141828; --b-ink: #eef1f8; --b-soft: #98a0be; --b-track: #232a43; --b-btn: #fff; --b-btn-ink: #20294c; --b-focus: #6c8fe0;
+      }
+      #boot[hidden] { display: none; }
+      #boot.boot-out { opacity: 0; pointer-events: none; }
+      .boot-in { width: 100%; max-width: 320px; }
+      .boot-mark { display: inline-flex; width: 64px; height: 64px; align-items: center; justify-content: center; border-radius: 50%; background: var(--b-surface); box-shadow: 0 9px 25px rgba(32, 41, 76, 0.1); }
+      .boot-name { margin: 14px 0 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+      .boot-track { height: 4px; margin: 20px auto 0; max-width: 220px; overflow: hidden; border-radius: 4px; background: var(--b-track); }
+      .boot-bar { height: 100%; border-radius: 4px; background: #42c251; transform: scaleX(0.04); transform-origin: 0 50%; transition: transform 9s cubic-bezier(0.08, 0.6, 0.2, 1); }
+      .boot-name, .boot-text, .boot-fail { background: var(--b-canvas); }
+      .boot-text { min-height: 42px; margin: 14px 0 0; font-size: 13px; color: var(--b-soft); }
+      .boot-fail { margin-top: 18px; }
+      .boot-fail-title { margin: 0; font-size: 15px; font-weight: 600; }
+      .boot-fail-detail { margin: 6px 0 0; font-size: 13px; color: var(--b-soft); }
+      .boot-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 18px; }
+      .boot-actions button { height: 42px; padding: 0 18px; border: 1px solid var(--b-btn); border-radius: 8px; background: var(--b-btn); color: var(--b-btn-ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+      .boot-actions button + button { border-color: var(--b-track); background: var(--b-surface); color: var(--b-ink); }
+      .boot-actions button:focus-visible { outline: 2px solid var(--b-focus); outline-offset: 2px; }
+      #boot [hidden] { display: none; }
+      @media (prefers-reduced-motion: reduce) {
+        #boot, .boot-bar { transition: none; }
+      }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- print → all: the fonts must not hold back the first paint. -->
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2320294C'/%3E%3Cpath d='M11 10.5h10M11 15.5h7.5M11 10.5v11' fill='none' stroke='%23FFFFFF' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='21' cy='20.5' r='2.2' fill='%2342C251'/%3E%3C/svg%3E"
     />
-    <title>Finobix — Personal Finance</title>
   </head>
   <body>
+    <!-- Start screen: stays up until the first page is ready. Driven by src/lib/boot.ts. -->
+    <div id="boot">
+      <div class="boot-in">
+        <span class="boot-mark">
+          <svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="16" cy="16" r="12.5" />
+            <path d="M12.5 11.5H20.5M12.5 16H18.5M12.5 11.5V21" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="20.5" cy="20" r="2" fill="#42C251" stroke="none" />
+          </svg>
+        </span>
+        <p class="boot-name">Finobix</p>
+        <div id="boot-loading">
+          <div class="boot-track" role="progressbar" aria-label="Loading Finobix"><div id="boot-bar" class="boot-bar"></div></div>
+          <p id="boot-text" class="boot-text" role="status">Loading…</p>
+        </div>
+        <div id="boot-fail" class="boot-fail" role="alert" hidden>
+          <p id="boot-fail-title" class="boot-fail-title"></p>
+          <p id="boot-fail-detail" class="boot-fail-detail"></p>
+          <div class="boot-actions">
+            <button id="boot-retry" type="button">Try again</button>
+            <button id="boot-other" type="button" hidden></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <style>#boot-loading { display: none; } .boot-noscript { position: fixed; inset: auto 0 20%; z-index: 101; text-align: center; font-family: sans-serif; color: #676b89; }</style>
+      <p class="boot-noscript">Finobix needs JavaScript. Please turn it on and reload this page.</p>
+    </noscript>
+    <script>
+      (function () {
+        var $ = function (id) { return document.getElementById(id); };
+        var boot = $('boot'), bar = $('boot-bar'), text = $('boot-text');
+        var slow, stuck, done = false, onRetry = null, onOther = null;
+
+        function watch() {
+          clearTimeout(slow);
+          clearTimeout(stuck);
+          slow = setTimeout(function () {
+            text.textContent = 'Still loading. Your connection or our server is slow right now.';
+          }, 6000);
+          // Nothing moved for a long time: say so. Loading goes on, and the page still opens if it finishes.
+          stuck = setTimeout(function () {
+            api.fail({ title: 'This is taking too long', detail: 'Finobix did not finish loading. Check your connection and try again.' });
+          }, 25000);
+        }
+
+        var api = (window.__finobixBoot = {
+          step: function (progress, label) {
+            if (done) return;
+            bar.style.transform = 'scaleX(' + progress + ')';
+            if (label) text.textContent = label;
+            watch();
+          },
+          fail: function (o) {
+            clearTimeout(slow);
+            clearTimeout(stuck);
+            done = false;
+            onRetry = o.onRetry || null;
+            onOther = o.onOther || null;
+            $('boot-fail-title').textContent = o.title;
+            $('boot-fail-detail').textContent = o.detail;
+            $('boot-other').textContent = o.otherLabel || '';
+            $('boot-other').hidden = !o.otherLabel;
+            $('boot-loading').hidden = true;
+            $('boot-fail').hidden = false;
+            boot.hidden = false;
+            boot.classList.remove('boot-out');
+            $('boot-retry').focus({ preventScroll: true });
+          },
+          done: function () {
+            if (done) return;
+            done = true;
+            clearTimeout(slow);
+            clearTimeout(stuck);
+            bar.style.transitionDuration = '0.15s';
+            bar.style.transform = 'scaleX(1)';
+            boot.classList.add('boot-out');
+            setTimeout(function () { if (done) boot.hidden = true; }, 220);
+          },
+        });
+
+        $('boot-retry').onclick = function () {
+          if (!onRetry) return location.reload();
+          $('boot-fail').hidden = true;
+          $('boot-loading').hidden = false;
+          text.textContent = 'Trying again…';
+          watch();
+          onRetry();
+        };
+        $('boot-other').onclick = function () { if (onOther) onOther(); };
+        // The app script itself could not be fetched.
+        addEventListener('error', function (e) {
+          if (e.target && e.target.tagName === 'SCRIPT') {
+            api.fail({ title: 'Finobix could not load', detail: 'Check your internet connection and try again.' });
+          }
+        }, true);
+
+        watch();
+        // After one frame, so the bar moves from its start position.
+        requestAnimationFrame(function () { requestAnimationFrame(function () { if (bar.style.transform === '') bar.style.transform = 'scaleX(0.5)'; }); });
+      })();
+    </script>
+    <!-- app-css -->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

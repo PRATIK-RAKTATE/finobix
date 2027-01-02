@@ -5,6 +5,12 @@ import { useToast } from '../Toast';
 import { ErrorBanner, Skeleton } from '../ui';
 import { formatBytes, mailApi, type MailMessageDetail } from '../../lib/mail';
 
+const NOT_STORED_TEXT = {
+  too_large: 'Too large to keep',
+  gone: 'No longer in Gmail',
+  failed: 'Not copied yet, trying again',
+} as const;
+
 /** A stored email's attachments and body, as text or as the original HTML. */
 export function MailContent({ mail, original = false }: { mail: MailMessageDetail; original?: boolean }) {
   const { toast } = useToast();
@@ -33,7 +39,7 @@ export function MailContent({ mail, original = false }: { mail: MailMessageDetai
                     <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download
                   </button>
                 ) : (
-                  <span className="text-[var(--color-warning-text)]">{a.status === 'too_large' ? 'Too large to keep' : 'Not copied'}</span>
+                  <span className="shrink-0 text-right text-[var(--color-warning-text)]">{NOT_STORED_TEXT[a.status]}</span>
                 )}
               </li>
             ))}

@@ -11,7 +11,7 @@ import {
   FINOBIX_PRIMARY_BTN_CLASS,
   FINOBIX_SECONDARY_BTN_CLASS,
   FINOBIX_TEXTAREA_CLASS,
-  Skeleton,
+  SkeletonCard,
   ConfirmDialog,
 } from './ui';
 
@@ -119,8 +119,8 @@ export function AiSettingsPanel() {
       />
     ) : (
       <div className="space-y-3">
-        <Skeleton className="h-40" />
-        <Skeleton className="h-64" />
+        <SkeletonCard lines={4} />
+        <SkeletonCard lines={8} />
       </div>
     );
   }

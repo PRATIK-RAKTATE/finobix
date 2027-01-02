@@ -23,7 +23,7 @@ import {
   FINOBIX_SELECT_CLASS,
   FINOBIX_TEXTAREA_CLASS,
   PageHeader,
-  Skeleton,
+  SkeletonRows,
 } from '../components/ui';
 import { api, ApiClientError, type ApiCapture } from '../lib/api';
 import { useCategoryList, CHANNEL_LABELS } from '../lib/categories';
@@ -390,7 +390,7 @@ export function AddPage() {
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#42C251]/40 bg-[#42C251]/10 px-4 py-3 text-xs text-[var(--color-ink-primary)]">
               <span className="font-medium">Transaction saved to your ledger.</span>
               <Link to="/transactions" className="font-semibold underline">
-                View in statement
+                View in Transactions
               </Link>
             </div>
           ) : null}
@@ -872,7 +872,7 @@ export function AddPage() {
               onRetry={() => void capturesListQuery.refetch()}
             />
           ) : capturesListQuery.isLoading ? (
-            <Skeleton className="h-24 w-full" />
+            <SkeletonRows rows={3} />
           ) : (capturesListQuery.data?.length ?? 0) === 0 ? (
             <EmptyState
               icon={<Clock className="h-5 w-5" />}

@@ -73,11 +73,14 @@ export interface MailAttachmentInfo {
   filename: string;
   mimeType: string;
   size: number;
-  status: 'stored' | 'too_large' | 'failed';
+  /** failed: not copied yet, tried again · gone: no longer in Gmail. */
+  status: 'stored' | 'too_large' | 'failed' | 'gone';
 }
 
 export interface MailMessage {
   id: string;
+  /** Only in search results: the match is in a PDF attachment. */
+  foundInPdf?: boolean;
   accountId: string;
   gmailId: string;
   from: string;
@@ -171,8 +174,8 @@ export const mailApi = {
     return (await request<MailStats>('/v1/mail/stats')).data;
   },
 
-  async list(filter: MailListFilter & { cursor?: string; limit?: number }): Promise<{ items: MailMessage[]; pagination: PaginationMeta }> {
-    const res = await request<MailMessage[]>(`/v1/mail/messages${qs({ ...filter, finance: filter.finance === undefined ? undefined : String(filter.finance) })}`);
+  async list(filter: MailListFilter & { cursor?: string; limit?: number }, signal?: AbortSignal): Promise<{ items: MailMessage[]; pagination: PaginationMeta }> {
+    const res = await request<MailMessage[]>(`/v1/mail/messages${qs({ ...filter, finance: filter.finance === undefined ? undefined : String(filter.finance) })}`, { signal });
     return { items: res.data, pagination: res.meta?.pagination ?? { limit: filter.limit ?? 50, hasMore: false, nextCursor: null } };
   },
 
@@ -239,4 +242,33 @@ export function formatMailAmount(e: MailExtract): string | null {
     return formatForeign(e.foreignAmount);
   }
   return null;
+}
+
+/** Mail that lists payments or is no payment at all: the server never adds one from it. */
+const NOT_A_PAYMENT: ReadonlySet<MailType> = new Set<MailType>([
+  'statement', 'tax_doc', ...NON_FINANCE_TYPES.filter((t) => t !== 'other'),
+]);
+
+export interface MailRecordStatus {
+  label: 'In transactions' | 'Not paid yet' | 'Being added' | 'Not added';
+  reason: string | null;
+}
+
+/** Whether the amount in a mail reached Transactions; null without an amount or while the mail is being read. */
+export function mailRecordStatus(m: MailMessage): MailRecordStatus | null {
+  const e = m.extract;
+  if (!e || formatMailAmount(e) === null) return null;
+  if (m.posting && m.posting.transaction !== 'none') return { label: 'In transactions', reason: m.posting.note };
+  if (isBeingRead(m)) return null;
+  const canBePayment = m.isFinance !== false && !(m.type && NOT_A_PAYMENT.has(m.type));
+  if (canBePayment && (e.moneyMoved === false || e.direction === 'none')) {
+    return { label: 'Not paid yet', reason: m.posting?.note ?? 'A bill that is due, a quote or a notice.' };
+  }
+  if (!m.posting && m.stage === 'extracted') return { label: 'Being added', reason: null };
+  return { label: 'Not added', reason: m.posting?.note ?? m.error };
+}
+
+/** Still waiting for, or in the middle of, being read. */
+export function isBeingRead(m: Pick<MailMessage, 'stage'>): boolean {
+  return m.stage === 'stored' || m.stage === 'classified';
 }

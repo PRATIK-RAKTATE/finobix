@@ -28,6 +28,8 @@ import {
   FINOBIX_SELECT_CLASS,
   PageHeader,
   Skeleton,
+  SkeletonRows,
+  SkeletonTiles,
 } from '../components/ui';
 import { api, type AiCallKind, type ApiAiCall, type ApiAiCallDetail, type ApiTransaction } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -63,14 +65,6 @@ function usd(n: number | null): string {
   if (n === null) return '—';
   if (n === 0) return '$0';
   return n < 0.01 ? `$${n.toFixed(6)}` : `$${n.toFixed(4)}`;
-}
-
-/** Admins see the provider's cost; customers see their AI usage charge (the server already applied the price). */
-function useCostLabels() {
-  const { user } = useAuth();
-  return user?.isAdmin
-    ? { short: 'Cost', month: 'Cost this month', hint: 'As reported by the provider' }
-    : { short: 'Usage charge', month: 'AI usage charge this month', hint: 'Charge for AI processing of your data' };
 }
 
 function num(n: number | null): string {
@@ -196,7 +190,6 @@ export function DetailDrawer({
   onOpenTransaction: (txId: string) => void;
 }) {
   const { user } = useAuth();
-  const costLabels = useCostLabels();
   const q = useQuery({ queryKey: ['ai-call', id], queryFn: () => api.getAiCall(id!), enabled: !!id });
   useEffect(() => {
     if (!id) return;
@@ -215,7 +208,7 @@ export function DetailDrawer({
         className="absolute inset-0 bg-[#20294C]/35 backdrop-blur-xs"
         onClick={onClose}
       />
-      <aside className="relative flex h-dvh w-full max-w-2xl flex-col overflow-hidden border-l border-[var(--color-border-faded)] bg-[var(--color-surface)] shadow-card">
+      <aside role="dialog" aria-modal="true" aria-label="AI call details" className="relative flex h-dvh w-full max-w-2xl flex-col overflow-hidden border-l border-[var(--color-border-faded)] bg-[var(--color-surface)] shadow-card">
         <header className="flex items-start justify-between gap-3 border-b border-[var(--color-border-faded)] p-5">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-secondary)]">
@@ -281,7 +274,7 @@ export function DetailDrawer({
                     ['Route', `${d.capability}.${d.tier}`],
                     ['Input tokens', num(d.inputTokens)],
                     ['Output tokens', num(d.outputTokens)],
-                    [costLabels.short, usd(d.costUsd)],
+                    ...(user?.isAdmin ? [['Cost', usd(d.costUsd)]] : []),
                     ['Time taken', `${(d.latencyMs / 1000).toFixed(2)} s`],
                     ['About', `${d.subjectType.replace('_', ' ')}`],
                     ['Request id', d.requestId],
@@ -351,7 +344,7 @@ export function AiActivityPage() {
         title="AI activity"
         subtitle={
           tab === 'activity'
-            ? 'Every AI call made for your account: what was sent, what came back, how long it took, what it cost, and what Finobix did with the answer.'
+            ? `Every AI call made for your account: what was sent, what came back, how long it took, ${user?.isAdmin ? 'what it cost, ' : ''}and what Finobix did with the answer.`
             : 'System prompts and categories used by every AI call. Model choice, budgets and limits are set in the Brainer console.'
         }
       />
@@ -388,7 +381,6 @@ export function AiActivityPage() {
 
 function AiActivityLog() {
   const { user } = useAuth();
-  const costLabels = useCostLabels();
   const month = getCurrentMonthRange();
   const [kind, setKind] = useState<AiCallKind | ''>('');
   const [status, setStatus] = useState<'' | 'success' | 'error'>('');
@@ -427,11 +419,16 @@ function AiActivityLog() {
   return (
     <div className="space-y-6">
       {s?.creditsExhausted ? <ErrorBanner title="You have 0 credits" message="Contact the developer to add more credits." /> : null}
+      {summary.isLoading ? (
+        <SkeletonTiles count={4} className="grid grid-cols-2 gap-3 lg:grid-cols-4" />
+      ) : summary.isError ? (
+        <ErrorBanner
+          title="Could not load this month's totals"
+          message={summary.error.message}
+          onRetry={() => void summary.refetch()}
+        />
+      ) : (
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {summary.isLoading ? (
-          Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[100px]" />)
-        ) : (
-          <>
             <StatCard
               icon={Bot}
               label={`AI calls · ${month.label}`}
@@ -445,9 +442,9 @@ function AiActivityLog() {
             />
             <StatCard
               icon={Coins}
-              label={costLabels.month}
+              label={user?.isAdmin ? 'Cost this month' : 'AI usage charge this month'}
               value={usd(s?.costUsd ?? 0)}
-              hint={costLabels.hint}
+              hint={user?.isAdmin ? 'As reported by the provider' : 'Charge for AI processing of your data'}
             />
             <StatCard
               icon={Clock}
@@ -458,9 +455,8 @@ function AiActivityLog() {
                   : '—'
               }
             />
-          </>
-        )}
       </div>
+      )}
 
       {s && s.byKind.length > 0 ? (
         <div className="flex flex-wrap gap-2">
@@ -471,15 +467,15 @@ function AiActivityLog() {
             >
               {KIND_LABELS[k.kind]}:{' '}
               <strong className="font-num font-semibold text-[var(--color-ink-primary)]">{k.calls}</strong> ·{' '}
-              {usd(k.costUsd)} · avg {(k.avgLatencyMs / 1000).toFixed(1)} s
+              {user?.isAdmin ? `${usd(k.costUsd)} · ` : ''}avg {(k.avgLatencyMs / 1000).toFixed(1)} s
             </span>
           ))}
         </div>
-      ) : null}
+      ) : summary.isLoading ? <Skeleton className="h-7 w-52" /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-3">
-          <label className="w-56">
+        <div className="flex w-full gap-3 sm:w-auto">
+          <label className="min-w-0 flex-1 sm:w-56 sm:flex-none">
             <span className="sr-only">Type</span>
             <select
               className={`${FINOBIX_SELECT_CLASS} h-[38px] text-xs`}
@@ -494,7 +490,7 @@ function AiActivityLog() {
               ))}
             </select>
           </label>
-          <label className="w-44">
+          <label className="min-w-0 flex-1 sm:w-44 sm:flex-none">
             <span className="sr-only">Status</span>
             <select
               className={`${FINOBIX_SELECT_CLASS} h-[38px] text-xs`}
@@ -514,15 +510,12 @@ function AiActivityLog() {
 
       {calls.isError ? (
         <ErrorBanner
-          message={calls.error instanceof Error ? calls.error.message : 'Could not load AI activity.'}
+          message={calls.error instanceof Error ? calls.error.message : 'Something went wrong. Please try again.'}
+          title="Could not load AI calls"
           onRetry={() => void calls.refetch()}
         />
       ) : calls.isLoading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 6 }, (_, i) => (
-            <Skeleton key={i} className="h-14" />
-          ))}
-        </div>
+        <SkeletonRows rows={8} />
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Bot className="h-5 w-5" />}
@@ -540,7 +533,7 @@ function AiActivityLog() {
                   {user?.isAdmin ? <th className="hidden px-4 py-3 md:table-cell">Model</th> : null}
                   <th className="px-4 py-3">Status</th>
                   <th className="hidden px-4 py-3 text-right sm:table-cell">Tokens</th>
-                  <th className="hidden px-4 py-3 text-right lg:table-cell">{costLabels.short}</th>
+                  {user?.isAdmin ? <th className="hidden px-4 py-3 text-right lg:table-cell">Cost</th> : null}
                   <th className="hidden px-4 py-3 text-right lg:table-cell">Time</th>
                 </tr>
               </thead>
@@ -553,7 +546,7 @@ function AiActivityLog() {
                       onClick={() => setOpenId(c.id)}
                       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setOpenId(c.id)}
                       tabIndex={0}
-                      className="cursor-pointer transition hover:bg-[var(--color-surface-subtle)] focus:bg-[var(--color-surface-subtle)] focus:outline-none"
+                      className="cursor-pointer transition hover:bg-[var(--color-surface-subtle)] focus-visible:bg-[var(--color-surface-subtle)] focus-visible:-outline-offset-2"
                     >
                       <td
                         className="whitespace-nowrap px-4 py-3 text-xs text-[var(--color-ink-secondary)]"
@@ -578,9 +571,11 @@ function AiActivityLog() {
                       <td className="font-num hidden px-4 py-3 text-right text-xs text-[var(--color-ink-secondary)] sm:table-cell">
                         {c.inputTokens === null ? '—' : `${num(c.inputTokens)} → ${num(c.outputTokens)}`}
                       </td>
-                      <td className="font-num hidden px-4 py-3 text-right text-xs text-[var(--color-ink-secondary)] lg:table-cell">
-                        {usd(c.costUsd)}
-                      </td>
+                      {user?.isAdmin ? (
+                        <td className="font-num hidden px-4 py-3 text-right text-xs text-[var(--color-ink-secondary)] lg:table-cell">
+                          {usd(c.costUsd)}
+                        </td>
+                      ) : null}
                       <td className="font-num hidden px-4 py-3 text-right text-xs text-[var(--color-ink-secondary)] lg:table-cell">
                         {(c.latencyMs / 1000).toFixed(1)} s
                       </td>

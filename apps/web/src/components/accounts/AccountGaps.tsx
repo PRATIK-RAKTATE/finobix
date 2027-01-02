@@ -31,7 +31,7 @@ export function AccountGaps() {
       <ul className="divide-y divide-[var(--color-border-faded)] rounded-[12px] border border-[var(--color-warning-border)]">
         {(gaps.data ?? []).map(describe).map((g) => (
           <li key={g.key} className="flex flex-wrap items-center gap-3 p-3 text-sm">
-            <span className="min-w-0 flex-1 break-words">{g.text}</span>
+            <span className="min-w-0 flex-1 basis-[200px] break-words">{g.text}</span>
             {g.to ? <Link to={g.to} className={FINOBIX_SECONDARY_BTN_CLASS}>{g.action}</Link> : null}
           </li>
         ))}
