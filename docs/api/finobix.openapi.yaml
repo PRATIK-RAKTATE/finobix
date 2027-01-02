@@ -5098,6 +5098,7 @@ components:
                 - stored
                 - too_large
                 - failed
+                - gone
         deletedInGmail:
           type: boolean
         stage:

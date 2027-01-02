@@ -19,7 +19,8 @@ const PAYMENT_TYPES = new Set<MailType>(['bank_alert', 'card_alert', 'bill', 're
 /** Alerts carry the exact time; the 10-minute duplicate check against SMS is enough for them. */
 const ALERT_TYPES = new Set<MailType>(['bank_alert', 'card_alert']);
 /** Why an extracted mail is not added as a transaction, or null when it is. */
-export function transactionSkipReason(doc: Pick<MailMessage, 'extract' | 'mailType'>, now = Date.now()): string | null {
+export function transactionSkipReason(doc: Pick<MailMessage, 'extract' | 'mailType'> & Partial<Pick<MailMessage, 'userCorrected' | 'isFinance'>>, now = Date.now()): string | null {
+  if (doc.userCorrected && doc.isFinance === false) return 'You marked this email as not financial.';
   const e = doc.extract;
   if (!e) return 'Not read yet.';
   if (doc.mailType === 'statement') return 'A statement lists multiple payments.';

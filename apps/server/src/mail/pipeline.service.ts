@@ -5,7 +5,7 @@ import { extractDocumentText, MIN_IMAGE_BYTES } from '../email/services/document
 import { AiPausedError } from '../shared/ai-credits.js';
 import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isRetryableAi, type ClassifyInput, type Extracted, type MailAi } from './ai.service.js';
-import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailCollections, type MailExtract, type MailMessage } from './models.js';
+import { FAILED_RETRY_AFTER_MS, FAILED_RETRY_ROUNDS, MAX_ATTEMPTS, type MailAttachment, type MailCollections, type MailExtract, type MailMessage } from './models.js';
 
 export { MAX_ATTEMPTS };
 import { ruleType } from './rules.js';
@@ -30,6 +30,14 @@ const DECORATIVE_IMAGE = /^(?:image\d*|logo|icon|banner|spacer|signature|footer|
 const MAX_IMAGES = 3;
 
 export type SourceText = { text: string; attachmentsRead: string[]; images: string[]; locked: string[] };
+
+/** The attachments the AI reads with a mail. */
+export function attachmentsAiReads(attachments: MailAttachment[]): MailAttachment[] {
+  return attachments
+    .filter((a) => a.status === 'stored' && a.storageKey && a.size <= MAX_ATTACHMENT_READ_BYTES && READABLE_ATTACHMENT.test(`${a.mimeType} ${a.filename}`))
+    .filter((a) => !/^image\//i.test(a.mimeType) || (a.size >= MIN_IMAGE_BYTES && !DECORATIVE_IMAGE.test(a.filename)))
+    .slice(0, MAX_ATTACHMENTS_READ);
+}
 
 const backoffMs = (attempts: number) => Math.min(60 * 60_000, 30_000 * 2 ** attempts);
 
@@ -177,15 +185,18 @@ export class MailPipeline {
    * Gives mail that failed its AI step a fresh set of attempts, up to
    * FAILED_RETRY_ROUNDS times and at least FAILED_RETRY_AFTER_MS after its last
    * failure, so a fixed bug or a bad hour at the provider doesn't leave it failed.
+   * Includes mail whose last attempt ended with the server stopping (no error saved).
    */
   async retryFailed(now = new Date()): Promise<number> {
     const result = await this.c.messages.updateMany(
       {
         stage: { $in: ['stored', 'classified'] },
         attempts: { $gte: MAX_ATTEMPTS },
-        error: { $ne: null },
         updatedAt: { $lte: new Date(now.getTime() - FAILED_RETRY_AFTER_MS) },
-        $or: [{ failedRetries: { $exists: false } }, { failedRetries: { $lt: FAILED_RETRY_ROUNDS } }],
+        $and: [
+          { $or: [{ claimToken: null }, { claimUntil: { $lte: now } }] },
+          { $or: [{ failedRetries: { $exists: false } }, { failedRetries: { $lt: FAILED_RETRY_ROUNDS } }] },
+        ],
       },
       { $set: { attempts: 0, error: null, claimUntil: null, claimToken: null, updatedAt: now }, $inc: { failedRetries: 1 } },
     );
@@ -326,10 +337,7 @@ export class MailPipeline {
     const attachmentsRead: string[] = [];
     const images: string[] = [];
     const locked: string[] = [];
-    const readable = doc.attachments
-      .filter((a) => a.status === 'stored' && a.storageKey && a.size <= MAX_ATTACHMENT_READ_BYTES && READABLE_ATTACHMENT.test(`${a.mimeType} ${a.filename}`))
-      .filter((a) => !/^image\//i.test(a.mimeType) || (a.size >= MIN_IMAGE_BYTES && !DECORATIVE_IMAGE.test(a.filename)))
-      .slice(0, MAX_ATTACHMENTS_READ);
+    const readable = attachmentsAiReads(doc.attachments);
     const texts: { filename: string; text: string }[] = [];
     let passwords: string[] | undefined;
     for (const a of readable) {

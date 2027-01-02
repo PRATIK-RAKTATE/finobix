@@ -10,6 +10,16 @@ Last updated: 23 Dec 2026
 
 **Legend:** `[x]` done and verified · `[~]` partly done or unverified · `[ ]` not started
 
+## Nothing from 1 December is lost: automatic mail and attachment retry · 2 Jan 2027
+
+- [x] Failed attachments are downloaded again by themselves, old ones included: 5 tries (after 5, 20, 80 and 320 minutes), then once a day. When a file the AI reads arrives, the mail is read again. Files no longer in Gmail are marked `gone`.
+- [x] Mail that fails to download is retried on every run with no limit on the list (it was cut at 5,000).
+- [x] Mail moved out of Spam or Trash is downloaded. Every mailbox is listed once more to find mail missed earlier.
+- [x] The AI retry also picks up mail whose last attempt ended with a server stop.
+- Verification: 237 server tests (236 pass, 1 skipped). Not tested against a real mailbox.
+
+---
+
 ## Accuracy: accounts, matching and totals · 23 Dec 2026 (branch `feat/accuracy`, not deployed)
 
 - [x] Duplicates and references (`finance/transactions.service.ts`): equal payments with different bank references stay apart; both sides of a transfer are kept and linked.

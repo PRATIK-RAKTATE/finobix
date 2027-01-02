@@ -165,7 +165,9 @@ export class MailMatchIndexer {
       .toArray();
     if (!docs.length) return false;
     for (const d of docs) {
-      await this.c.messages.updateOne({ _id: d._id }, { $set: { match: await this.keys(d) } as never });
+      const match = await this.keys(d);
+      // Changed meanwhile (an attachment arrived, the AI read it): its keys are built again on the next pass.
+      await this.c.messages.updateOne({ _id: d._id, updatedAt: d.updatedAt }, { $set: { match } as never });
     }
     return true;
   }

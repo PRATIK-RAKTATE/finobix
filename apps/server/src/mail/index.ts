@@ -289,7 +289,9 @@ export async function createMailModule(options: {
     const m = await own(res, req.params.id);
     const a = m.attachments.find((x) => x.id === req.params.attId);
     if (!a) throw new ApiError('RESOURCE_NOT_FOUND', 'Attachment not found.');
-    if (a.status !== 'stored' || !a.storageKey) throw new ApiError('RESOURCE_NOT_FOUND', a.status === 'too_large' ? 'This attachment is too large to keep a copy.' : 'This attachment could not be copied.');
+    if (a.status !== 'stored' || !a.storageKey) throw new ApiError('RESOURCE_NOT_FOUND', a.status === 'too_large' ? 'This attachment is too large to keep a copy.'
+      : a.status === 'gone' ? 'This attachment is no longer in Gmail, so it could not be copied.'
+        : 'This attachment is not copied yet. Finobix tries again automatically.');
     const bytes = await store.attachmentBytes(m.userId, a.storageKey);
     res.set({
       'Content-Type': 'application/octet-stream',

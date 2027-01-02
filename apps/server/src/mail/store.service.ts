@@ -1,24 +1,50 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import type { Filter } from 'mongodb';
 import type { BlobStore } from '../shared/blob-store.js';
 import { putImmutable } from '../shared/blob-store.js';
 import type { EmailAccount } from '../email/models.js';
-import type { GmailService, ParsedGmailMessage } from '../email/services/gmail.service.js';
+import { logger } from '../brainer/observe.js';
+import { GmailApiError, GmailAuthError, type GmailService, type ParsedGmailMessage } from '../email/services/gmail.service.js';
 import { bodyText, cleanText } from '../email/services/sanitize.service.js';
 import {
   INLINE_BODY_BYTES,
   MAX_ATTACHMENT_BYTES,
   TEXT_HEAD_CHARS,
+  attachmentWaitMs,
   type MailAttachment,
   type MailCollections,
   type MailMessage,
 } from './models.js';
+import { attachmentsAiReads } from './pipeline.service.js';
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 
 /** Attachments above this size are downloaded a few at a time per server, so parallel downloads can't exhaust memory. */
 const LARGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 const LARGE_ATTACHMENTS_AT_ONCE = 4;
+
+/** Mail whose failed attachments are downloaded again per mailbox and run. */
+const RETRY_BATCH = 20;
+/** Wait after an error that says nothing about the attachment (Gmail's rate limit, R2 down); it uses up no try. */
+const RETRY_PAUSE_MS = 5 * 60_000;
+
+/** The file was downloaded but could not be written to R2. */
+class AttachmentStorageError extends Error {
+  constructor(cause: unknown) {
+    super(`Storage: ${cause instanceof Error ? cause.message : 'write failed'}`, { cause });
+    this.name = 'AttachmentStorageError';
+  }
+}
+
+const notTheAttachment = (error: unknown) =>
+  error instanceof AttachmentStorageError || (error instanceof GmailApiError && (error.status === 429 || error.status === 403));
+const reason = (error: unknown) => (error instanceof Error ? error.message.slice(0, 200) : 'unknown');
+
+export type AttachmentRetryDoc = Pick<MailMessage, '_id' | 'userId' | 'gmailId' | 'attachments' | 'stage' | 'updatedAt' | 'isFinance' | 'userCorrected' | 'attachmentTries'>;
+
+/** Not being read by the AI right now. */
+const unclaimed = (now: Date) => ({ $or: [{ claimToken: null }, { claimUntil: null }, { claimUntil: { $lte: now } }] });
 
 /** Gmail tabs whose mail is rarely about money: the AI reads it after everything else. */
 const LOW_PRIORITY_LABELS = ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS'];
@@ -78,6 +104,15 @@ function attachmentId(index: number, filename: string) {
   return sha256(`${index}:${filename}`).slice(0, 16);
 }
 
+type GmailAttachment = ParsedGmailMessage['attachments'][number];
+
+const describe = (index: number, a: GmailAttachment) => ({
+  id: attachmentId(index, a.filename),
+  filename: a.filename.slice(0, 300),
+  mimeType: a.mimeType.slice(0, 200),
+  size: a.size,
+});
+
 /**
  * Saves one Gmail message whole: headers and small bodies in MongoDB, big
  * bodies (gzipped) and every attachment in R2. Writes to R2 are content
@@ -111,10 +146,16 @@ export class MailStore {
     }
 
     // In parallel: the Gmail client's throttle keeps them inside the mailbox's quota.
-    const attachments: MailAttachment[] = await Promise.all(m.attachments.map((a, i) =>
-      a.size > LARGE_ATTACHMENT_BYTES && a.size <= MAX_ATTACHMENT_BYTES
-        ? this.large.use(() => this.copyAttachment(account, m.gmailMessageId, i, a))
-        : this.copyAttachment(account, m.gmailMessageId, i, a)));
+    const attachments: MailAttachment[] = await Promise.all(m.attachments.map(async (a, i) => {
+      try {
+        return await this.copyAttachment(account, m.gmailMessageId, i, a);
+      } catch (error) {
+        // Access was revoked: the mail is not saved, and is downloaded whole once the mailbox is connected again.
+        if (error instanceof GmailAuthError) throw error;
+        logger.warn({ event: 'mail_attachment_failed', accountId, gmailId: m.gmailMessageId, reason: reason(error) });
+        return { ...describe(i, a), status: 'failed' as const };
+      }
+    }));
 
     const now = new Date();
     const doc: MailMessage = {
@@ -173,28 +214,121 @@ export class MailStore {
     }
   }
 
-  private async copyAttachment(
-    account: EmailAccount,
-    gmailId: string,
-    index: number,
-    a: ParsedGmailMessage['attachments'][number],
-  ): Promise<MailAttachment> {
-    const base = {
-      id: attachmentId(index, a.filename),
-      filename: a.filename.slice(0, 300),
-      mimeType: a.mimeType.slice(0, 200),
-      size: a.size,
-    };
+  /** Copies one attachment to R2; throws when Gmail or R2 fails. */
+  private async copyAttachment(account: EmailAccount, gmailId: string, index: number, a: GmailAttachment, signal?: AbortSignal): Promise<MailAttachment> {
+    const base = describe(index, a);
     if (a.size > MAX_ATTACHMENT_BYTES) return { ...base, status: 'too_large' };
-    try {
-      const bytes = await this.gmail.getAttachmentBytes(account, gmailId, a.gmailAttachmentId);
+    const copy = async (): Promise<MailAttachment> => {
+      const bytes = await this.gmail.getAttachmentBytes(account, gmailId, a.gmailAttachmentId, signal);
+      if (!bytes.length && a.size > 0) throw new Error('Gmail returned an empty attachment');
       if (bytes.length > MAX_ATTACHMENT_BYTES) return { ...base, size: bytes.length, status: 'too_large' };
       const hash = sha256(bytes);
       const storageKey = attachmentKey(hash);
-      await putImmutable(this.blobs, account.userId, storageKey, bytes, 'application/octet-stream');
+      try {
+        await putImmutable(this.blobs, account.userId, storageKey, bytes, 'application/octet-stream');
+      } catch (error) {
+        throw new AttachmentStorageError(error);
+      }
       return { ...base, size: bytes.length, status: 'stored', sha256: hash, storageKey };
-    } catch {
-      return { ...base, status: 'failed' };
+    };
+    return a.size > LARGE_ATTACHMENT_BYTES ? this.large.use(copy) : copy();
+  }
+
+  /** Mail of this mailbox with failed attachments whose next try is due, longest waiting first. */
+  attachmentsDue(account: EmailAccount, now = new Date()): Promise<AttachmentRetryDoc[]> {
+    return this.c.messages
+      .find(
+        {
+          userId: account.userId, accountId: account._id, 'attachments.status': 'failed',
+          $and: [{ $or: [{ attachmentRetryAt: null }, { attachmentRetryAt: { $lte: now } }] }, unclaimed(now)],
+        } as Filter<MailMessage>,
+        { projection: { userId: 1, gmailId: 1, attachments: 1, stage: 1, updatedAt: 1, isFinance: 1, userCorrected: 1, attachmentTries: 1 }, sort: { attachmentRetryAt: 1 }, limit: RETRY_BATCH },
+      )
+      .toArray();
+  }
+
+  /**
+   * Downloads the failed attachments of a stored mail again. When a file the AI reads arrives, the mail is read again:
+   * the amount may be in it. `load` fetches the message, as Gmail's attachment ids change on every fetch.
+   * `stop` means the mailbox should wait: the error was not about this mail.
+   */
+  async retryAttachments(account: EmailAccount, doc: AttachmentRetryDoc, load: () => Promise<ParsedGmailMessage>, signal?: AbortSignal): Promise<{ arrived: number; stop: boolean }> {
+    const next = [...doc.attachments];
+    const arrived: MailAttachment[] = [];
+    let counted = false;
+    let halt: unknown;
+    const failed = (error: unknown) => {
+      if (signal?.aborted || error instanceof GmailAuthError || notTheAttachment(error)) halt = error;
+      else counted = true;
+      if (!signal?.aborted) logger.warn({ event: 'mail_attachment_retry_failed', accountId: account._id, id: doc._id, tries: doc.attachmentTries ?? 0, reason: reason(error) });
+    };
+
+    let parts: GmailAttachment[] | null = null;
+    try {
+      parts = (await load()).attachments;
+    } catch (error) {
+      if (error instanceof GmailApiError && error.status === 404) parts = [];
+      else failed(error);
+    }
+    for (let i = 0; parts && i < next.length && halt === undefined; i++) {
+      const old = next[i];
+      if (old.status !== 'failed') continue;
+      const index = parts.findIndex((p, n) => attachmentId(n, p.filename) === old.id);
+      if (index < 0) {
+        next[i] = { ...old, status: 'gone' };
+        continue;
+      }
+      try {
+        next[i] = await this.copyAttachment(account, doc.gmailId, index, parts[index], signal);
+        if (next[i].status === 'stored') arrived.push(next[i]);
+      } catch (error) {
+        failed(error);
+      }
+    }
+
+    const now = new Date();
+    const tries = (doc.attachmentTries ?? 0) + (counted ? 1 : 0);
+    const waiting = next.some((a) => a.status === 'failed');
+    // A shutdown or revoked access leaves the mail due; anything else waits for its next turn.
+    const later = waiting && !signal?.aborted && !(halt instanceof GmailAuthError)
+      ? { attachmentTries: tries, attachmentRetryAt: new Date(now.getTime() + (halt !== undefined ? RETRY_PAUSE_MS : attachmentWaitMs(tries))) } : {};
+    const filter = { _id: doc._id, userId: doc.userId, 'attachments.status': 'failed' } as Filter<MailMessage>;
+    if (next.every((a, i) => a === doc.attachments[i])) {
+      // updatedAt stays: the AI retry counts from it.
+      if (Object.keys(later).length) await this.c.messages.updateOne(filter, { $set: later });
+    } else {
+      const read = new Set(attachmentsAiReads(next).map((a) => a.id));
+      const readAgain = doc.stage === 'extracted' && !(doc.userCorrected && doc.isFinance === false) && arrived.some((a) => read.has(a.id));
+      const unset = { ...(waiting ? {} : { attachmentTries: '', attachmentRetryAt: '' }), ...(arrived.length ? { match: '' } : {}) };
+      const r = await this.c.messages.updateOne({ ...filter, updatedAt: doc.updatedAt, ...unclaimed(now) } as Filter<MailMessage>, {
+        $set: {
+          attachments: next, updatedAt: now, ...later,
+          ...(readAgain ? { stage: 'classified', attempts: 0, error: null, claimUntil: null, claimToken: null } : {}),
+        },
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
+      } as never);
+      if (!r.matchedCount) {
+        // Changed meanwhile: still due, so it is tried again. Deleted meanwhile: leave no file behind.
+        if (!(await this.c.messages.findOne(filter, { projection: { _id: 1 } }))) await this.deleteUnused(doc.userId, arrived.map((a) => a.sha256!));
+        arrived.length = 0;
+      }
+    }
+    if (signal?.aborted || halt instanceof GmailAuthError) throw halt ?? signal?.reason;
+    return { arrived: arrived.length, stop: halt !== undefined };
+  }
+
+  private async deleteUnused(userId: string, hashes: string[]) {
+    for (const hash of new Set(hashes)) {
+      if (!(await this.c.messages.findOne({ userId, 'attachments.sha256': hash }, { projection: { _id: 1 } }))) await this.deleteBlob(userId, attachmentKey(hash));
+    }
+  }
+
+  private async deleteBlob(userId: string, key: string) {
+    try {
+      await this.blobs.delete(userId, key);
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code !== 'NOT_FOUND' && code !== 'ENOENT') throw error;
     }
   }
 
@@ -255,7 +389,17 @@ export class MailStore {
   async purge(userId: string, docs: MailMessage[], options: { tombstone: boolean }): Promise<number> {
     if (!docs.length) return 0;
     const ids = docs.map((d) => d._id);
-    const hashes = [...new Set(docs.flatMap((d) => d.attachments.flatMap((a) => (a.sha256 ? [a.sha256] : []))))];
+    let files = docs.map((d) => d.attachments);
+    if (files.some((list) => list.some((a) => a.status === 'failed'))) {
+      // Ends a retry that is running now: what it saved before this is read below, what comes later it removes itself.
+      await this.c.messages.updateMany(
+        { userId, _id: { $in: ids }, 'attachments.status': 'failed' },
+        { $set: { 'attachments.$[a].status': 'gone' } },
+        { arrayFilters: [{ 'a.status': 'failed' }] },
+      );
+      files = (await this.c.messages.find({ userId, _id: { $in: ids } }, { projection: { attachments: 1 } }).toArray()).map((d) => d.attachments);
+    }
+    const hashes = [...new Set(files.flatMap((list) => list.flatMap((a) => (a.sha256 ? [a.sha256] : []))))];
     const stillUsed = new Set(
       hashes.length
         ? (await this.c.messages
@@ -267,14 +411,7 @@ export class MailStore {
       ...docs.flatMap((d) => [d.textRef, d.htmlRef].filter((k): k is string => !!k)),
       ...hashes.filter((h) => !stillUsed.has(h)).map(attachmentKey),
     ];
-    for (const key of keys) {
-      try {
-        await this.blobs.delete(userId, key);
-      } catch (error) {
-        const code = (error as { code?: string })?.code;
-        if (code !== 'NOT_FOUND' && code !== 'ENOENT') throw error;
-      }
-    }
+    for (const key of keys) await this.deleteBlob(userId, key);
     if (options.tombstone) {
       const now = new Date();
       await this.c.tombstones.bulkWrite(

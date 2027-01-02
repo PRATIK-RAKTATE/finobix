@@ -27,6 +27,11 @@ export const MAX_ATTEMPTS = 5;
 export const FAILED_RETRY_ROUNDS = 3;
 export const FAILED_RETRY_AFTER_MS = 30 * 60_000;
 
+/** Tries to download a failed attachment 5, 20, 80 and 320 minutes apart; after these, once a day. */
+export const ATTACHMENT_TRIES = 5;
+/** When to try again after try number `tries` failed. */
+export const attachmentWaitMs = (tries: number) => (tries >= ATTACHMENT_TRIES ? 24 * 60 * 60_000 : 5 * 60_000 * 4 ** (tries - 1));
+
 export type MailStage = 'stored' | 'classified' | 'extracted' | 'done';
 
 export type MailAttachment = {
@@ -35,8 +40,11 @@ export type MailAttachment = {
   filename: string;
   mimeType: string;
   size: number;
-  /** stored: bytes in R2 · too_large: over MAX_ATTACHMENT_BYTES, listed only · failed: will be retried. */
-  status: 'stored' | 'too_large' | 'failed';
+  /**
+   * stored: bytes in R2 · too_large: over MAX_ATTACHMENT_BYTES, listed only · failed: downloaded again
+   * automatically (see ATTACHMENT_TRIES) · gone: no longer in Gmail, so it can't be copied.
+   */
+  status: 'stored' | 'too_large' | 'failed' | 'gone';
   sha256?: string;
   /** R2 key (content-addressed per user, so the same file in many mails is stored once). */
   storageKey?: string;
@@ -109,6 +117,9 @@ export type MailMessage = {
   htmlRef: string | null;
   htmlBytes: number;
   attachments: MailAttachment[];
+  /** Failed tries to download the failed attachments again, and when the next try is due. Missing = due now. */
+  attachmentTries?: number;
+  attachmentRetryAt?: Date | null;
   deletedInGmail: boolean;
 
   stage: MailStage;
@@ -164,8 +175,10 @@ export type MailSyncState = {
     estimatedTotal: number | null;
     startedAt: Date;
     finishedAt: Date | null;
+    /** LISTING_VERSION it was made with; an older listing is done once more. */
+    version?: number;
   };
-  /** Ids that could not be downloaded; retried on every run. */
+  /** Ids that could not be downloaded; retried on every run, a page at a time. */
   failedIds: string[];
   lease: { owner: string; until: number } | null;
   lastRunAt: Date | null;
@@ -219,6 +232,8 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     // AI order within a user: priority, then newest first.
     messages.createIndex({ stage: 1, userId: 1, aiPriority: 1, date: -1 }),
     messages.createIndex({ userId: 1, 'attachments.sha256': 1 }),
+    // Mail with a failed attachment only, for the automatic download retry.
+    messages.createIndex({ accountId: 1, attachmentRetryAt: 1 }, { name: 'attachment_retry', partialFilterExpression: { 'attachments.status': 'failed' } }),
     // Failed mail only, for the automatic retry.
     messages.createIndex({ updatedAt: 1 }, { name: 'failed_ai_retry', partialFilterExpression: { attempts: { $gte: MAX_ATTEMPTS } } }),
     // Statement matching: by amount and date, in rupees or in the bill's own currency.

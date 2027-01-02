@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -13,11 +13,11 @@ import { createApp, type FinobixApp } from '../src/app.js';
 import { BrainerError, createBrainer } from '../src/brainer/index.js';
 import { mailboxId } from '../src/email/index.js';
 import type { EmailAccount } from '../src/email/models.js';
-import { GmailApiError, type GmailHistoryPage, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
+import { GmailApiError, GmailAuthError, type GmailHistoryPage, type ParsedGmailMessage } from '../src/email/services/gmail.service.js';
 import { EMAIL_SYNC_FLOOR } from '../src/email/services/sync.service.js';
 import { Extracted, type ClassifyInput, type MailAi } from '../src/mail/ai.service.js';
 import { MailFetchService } from '../src/mail/fetch.service.js';
-import { INLINE_BODY_BYTES, mailCollections, type MailCollections } from '../src/mail/models.js';
+import { attachmentWaitMs, INLINE_BODY_BYTES, mailCollections, type MailCollections, type MailSyncState } from '../src/mail/models.js';
 import { grounded, MAX_ATTEMPTS, MailPipeline, toMailExtract } from '../src/mail/pipeline.service.js';
 import { ruleType } from '../src/mail/rules.js';
 import { MailSearch, narrationTerms } from '../src/mail/search.service.js';
@@ -113,6 +113,9 @@ class FakeGmail {
   flaky = new Set<string>();
   /** Page tokens Gmail no longer accepts (400). */
   expired = new Set<string>();
+  /** Attachment downloads, and what each does instead of answering (by file name). */
+  attachmentGets = 0;
+  onAttachment = new Map<string, () => Promise<Buffer>>();
   /** Milliseconds each message download takes. */
   getDelayMs = 0;
   history: GmailHistoryPage['history'] = [];
@@ -155,7 +158,9 @@ class FakeGmail {
 
   async getAttachmentBytes(_a: EmailAccount, messageId: string, attachmentId: string) {
     const index = Number(attachmentId.split('-').at(-2));
-    return this.mail.find((m) => m.id === messageId)!.attachments![index].bytes;
+    const a = this.mail.find((m) => m.id === messageId)!.attachments![index];
+    this.attachmentGets++;
+    return this.onAttachment.get(a.name)?.() ?? a.bytes;
   }
 
   async listHistory(_a: EmailAccount, startHistoryId: string): Promise<GmailHistoryPage> {
@@ -383,7 +388,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     const done = await account('u2g');
     await c.sync.insertOne({
       _id: done._id, userId: 'u2g', historyId: '100', startHistoryId: '100',
-      listing: { query: 'after:0', pageToken: null, done: true, listed: 0, estimatedTotal: 0, startedAt: new Date(), finishedAt: new Date() },
+      listing: { query: 'after:0', pageToken: null, done: true, listed: 0, estimatedTotal: 0, startedAt: new Date(), finishedAt: new Date(), version: 1 },
       failedIds: [], lease: null, lastRunAt: new Date(), lastError: null, createdAt: new Date(), updatedAt: new Date(),
     });
     const gmail = new FakeGmail([{ id: 'one', date: Date.now() - DAY }]);
@@ -598,6 +603,228 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     await c.messages.updateOne({ _id: old._id }, { $set: { ...failed, updatedAt: hourAgo } });
     assert.equal(await pipeline.retryFailed(), 1);
     assert.equal((await get('old')).failedRetries, 2);
+  });
+
+  test('the AI retry also picks up mail whose last attempt ended with a server stop, not mail being read now', async () => {
+    const acc = await account('stuck');
+    const gmail = new FakeGmail(['a', 'b'].map((id) => ({ id, date: Date.now() - DAY })));
+    const store = new MailStore(c, blobs, gmail);
+    await new MailFetchService(accounts(), c, gmail, store).syncAccount(acc._id);
+    const old = { stage: 'classified' as const, attempts: MAX_ATTEMPTS, error: null, claimToken: 't', updatedAt: new Date(Date.now() - 3_600_000) };
+    await c.messages.updateOne({ userId: 'stuck', gmailId: 'a' }, { $set: { ...old, claimUntil: new Date(Date.now() - 1000) } });
+    await c.messages.updateOne({ userId: 'stuck', gmailId: 'b' }, { $set: { ...old, claimUntil: new Date(Date.now() + 60_000) } });
+    assert.equal(await new MailPipeline(c, store, new FakeAi(), async () => [], 0).retryFailed(), 1);
+    assert.equal((await c.messages.findOne({ userId: 'stuck', gmailId: 'a' }))?.attempts, 0);
+    assert.equal((await c.messages.findOne({ userId: 'stuck', gmailId: 'b' }))?.attempts, MAX_ATTEMPTS);
+  });
+
+  /** One mailbox with one mail, its first download done. */
+  const retrySetup = async (userId: string, mail: Partial<FakeMail>, failing: Record<string, () => Promise<Buffer>>, blobStore = blobs) => {
+    const acc = await account(userId);
+    const gmail = new FakeGmail([{ id: 'x', date: Date.now() - DAY, ...mail }]);
+    for (const [name, answer] of Object.entries(failing)) gmail.onAttachment.set(name, answer);
+    const store = new MailStore(c, blobStore, gmail);
+    const fetch = new MailFetchService(accounts(), c, gmail, store);
+    const get = async () => (await c.messages.findOne({ userId, gmailId: 'x' }))!;
+    const due = () => c.messages.updateOne({ userId, gmailId: 'x' }, { $set: { attachmentRetryAt: new Date(0) } });
+    return { acc, gmail, store, fetch, get, due, sync: () => fetch.syncAccount(acc._id) };
+  };
+  const down = async (): Promise<Buffer> => { throw new GmailApiError(500, 'backend error'); };
+  const txt = (name: string, text: string) => ({ name, mime: 'text/plain', bytes: Buffer.from(text) });
+
+  test('a failed attachment is downloaded again, the AI reads the mail again, and its one transaction is corrected', async () => {
+    const s = await retrySetup('att1', { subject: 'Your invoice INV-9', text: 'Receipt from Railway. Total Rs 10.00', attachments: [txt('bill.txt', 'Invoice INV-9 Total ₹2,550.19')] }, { 'bill.txt': down });
+    await s.sync();
+    let m = await s.get();
+    assert.equal(m.attachments[0].status, 'failed');
+    assert.equal(m.attachmentTries, 1, 'tried again in the same run');
+    const fin = await financeCollections(db);
+    const poster = new MailPoster(c, { transactions: new TransactionsService(fin), transactionDocs: fin.transactions });
+    const ai = new FakeAi();
+    const pipeline = new MailPipeline(c, s.store, ai, async () => [{ id: 'shopping', label: 'Shopping' }], 0);
+    const read = async () => { await pipeline.classifyOnce('att1'); await pipeline.extractOnce('att1'); await c.messages.updateOne({ userId: 'att1' }, { $set: { postClaimUntil: null } }); while (await poster.postOnce()); };
+    await read();
+    m = await s.get();
+    assert.equal(m.stage, 'extracted');
+    await new MailMatchIndexer(c, s.store).indexOnce();
+    const before = await fin.transactions.find({ userId: 'att1' }).toArray();
+    assert.deepEqual(before.map((t) => t.amountPaise), [1000]);
+
+    s.gmail.onAttachment.clear();
+    await s.due();
+    await s.sync();
+    m = await s.get();
+    assert.equal(m.attachments[0].status, 'stored');
+    assert.equal(m.stage, 'classified', 'read again, not sorted again');
+    assert.deepEqual([m.attachmentTries, m.attachmentRetryAt, m.match], [undefined, undefined, undefined]);
+    await read();
+    assert.match(ai.texts.at(-1)!, /2,550\.19/, 'the file reached the AI');
+    assert.equal(ai.classifyCalls.length, 1);
+    assert.equal(await fin.transactions.countDocuments({ userId: 'att1' }), 1, 'no second transaction');
+  });
+
+  test('attachments that failed before the retry existed are picked up; tries slow down to once a day and never stop', async () => {
+    const s = await retrySetup('att2', { attachments: [txt('a.txt', 'hello')] }, { 'a.txt': down });
+    await s.sync();
+    await c.messages.updateOne({ userId: 'att2' }, { $unset: { attachmentTries: '', attachmentRetryAt: '' } });
+    const updatedAt = (await s.get()).updatedAt;
+    for (let n = 1; n <= 6; n++) {
+      const at = Date.now();
+      await s.sync();
+      const m = await s.get();
+      assert.equal(m.attachmentTries, n);
+      assert.ok(Math.abs(m.attachmentRetryAt!.getTime() - at - attachmentWaitMs(n)) < 10_000);
+      assert.deepEqual(m.updatedAt, updatedAt, 'the AI retry clock is not touched');
+      const gets = s.gmail.gets;
+      await s.sync();
+      assert.equal(s.gmail.gets, gets, 'not due: no Gmail call');
+      await s.due();
+    }
+    assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => attachmentWaitMs(n) / 60_000), [5, 20, 80, 320, 1440, 1440]);
+    s.gmail.onAttachment.clear();
+    await s.sync();
+    assert.equal((await s.get()).attachments[0].status, 'stored');
+  });
+
+  test('an attachment that can never arrive ends cleanly; an empty download is a failure', async () => {
+    const s = await retrySetup('att3', { attachments: [txt('a.txt', 'one'), txt('b.txt', 'two')] }, { 'a.txt': down, 'b.txt': async () => Buffer.alloc(0) });
+    await s.sync();
+    assert.deepEqual((await s.get()).attachments.map((a) => a.status), ['failed', 'failed']);
+    s.gmail.mail[0].attachments = [{ ...txt('a.txt', 'one'), size: 30 * 1024 * 1024 }];
+    await s.due();
+    await s.sync();
+    assert.deepEqual((await s.get()).attachments.map((a) => a.status), ['too_large', 'gone']);
+
+    const gone = await retrySetup('att3b', { attachments: [txt('a.txt', 'one')] }, { 'a.txt': down });
+    await gone.sync();
+    gone.gmail.mail = [];
+    await gone.due();
+    await gone.sync();
+    assert.equal((await gone.get()).attachments[0].status, 'gone');
+    const gets = gone.gmail.gets;
+    await gone.sync();
+    assert.equal(gone.gmail.gets, gets);
+  });
+
+  test('rate limits, storage trouble and revoked access use up no try', async () => {
+    const limited = await retrySetup('att4', { attachments: [txt('a.txt', 'one')] }, { 'a.txt': async () => { throw new GmailApiError(429, 'slow down'); } });
+    await limited.sync();
+    assert.equal((await limited.get()).attachmentTries, 0);
+    assert.ok((await limited.get()).attachmentRetryAt! > new Date());
+
+    let broken = true;
+    const flakyBlobs: BlobStore = { kind: 'local', get: (u, k) => blobs.get(u, k), delete: (u, k) => blobs.delete(u, k), put: async (...a) => { if (broken) throw new Error('R2 down'); return blobs.put(...a); } };
+    const storage = await retrySetup('att4b', { attachments: [txt('a.txt', 'storage case')] }, {}, flakyBlobs);
+    await storage.sync();
+    assert.equal((await storage.get()).attachmentTries, 0);
+    broken = false;
+    await storage.due();
+    await storage.sync();
+    assert.equal((await storage.get()).attachments[0].status, 'stored');
+
+    const revoked = async (): Promise<Buffer> => { throw new GmailAuthError('revoked'); };
+    const auth = await retrySetup('att4c', { attachments: [txt('a.txt', 'one')] }, { 'a.txt': revoked });
+    await assert.rejects(auth.sync(), GmailAuthError);
+    assert.equal(await c.messages.countDocuments({ userId: 'att4c' }), 0, 'not saved without its file');
+    auth.gmail.onAttachment.clear();
+    await auth.sync();
+    assert.equal((await auth.get()).attachments[0].status, 'stored');
+  });
+
+  test('a recovered file the AI would not read, or a mail it is reading now, causes no extra AI work', async () => {
+    const files = [1, 2, 3].map((n) => txt(`${n}.txt`, `file ${n}`));
+    const s = await retrySetup('att5', { attachments: [...files, txt('4.txt', 'fourth'), { name: 'x.zip', mime: 'application/zip', bytes: Buffer.from('zip') }] }, { '4.txt': down, 'x.zip': down });
+    await s.sync();
+    await c.messages.updateOne({ userId: 'att5' }, { $set: { stage: 'extracted', claimToken: 't', claimUntil: new Date(Date.now() + 60_000) } });
+    s.gmail.onAttachment.clear();
+    await s.due();
+    const gets = s.gmail.gets;
+    await s.sync();
+    assert.equal(s.gmail.gets, gets, 'being read: left alone');
+    await c.messages.updateOne({ userId: 'att5' }, { $set: { claimToken: null, claimUntil: null } });
+    await s.sync();
+    assert.ok((await s.get()).attachments.every((a) => a.status === 'stored'));
+    assert.equal((await s.get()).stage, 'extracted');
+
+    const no = await retrySetup('att5b', { attachments: [txt('a.txt', 'Total ₹5')] }, { 'a.txt': down });
+    await no.sync();
+    await c.messages.updateOne({ userId: 'att5b' }, { $set: { stage: 'extracted', userCorrected: true, isFinance: false } });
+    no.gmail.onAttachment.clear();
+    await no.due();
+    await no.sync();
+    assert.equal((await no.get()).attachments[0].status, 'stored');
+    assert.equal((await no.get()).stage, 'extracted', 'the user said it is not financial');
+    assert.match(transactionSkipReason(await no.get())!, /not financial/);
+  });
+
+  test('a mail deleted while its attachment downloads stays deleted and leaves no file, except one another mail uses', async () => {
+    for (const shared of [false, true]) {
+      const userId = shared ? 'att6s' : 'att6';
+      const s = await retrySetup(userId, { attachments: [txt('a.txt', 'secret bill')] }, { 'a.txt': down });
+      if (shared) s.gmail.mail.push({ id: 'y', date: Date.now() - DAY, attachments: [txt('copy.txt', 'secret bill')] });
+      await s.sync();
+      await s.due();
+      s.gmail.onAttachment.set('a.txt', async () => {
+        await s.store.purge(userId, [await s.get()], { tombstone: true });
+        return Buffer.from('secret bill');
+      });
+      await s.sync();
+      assert.equal(await c.messages.countDocuments({ userId, gmailId: 'x' }), 0);
+      const key = `mail/att/${createHash('sha256').update('secret bill').digest('hex')}`;
+      if (shared) assert.equal((await blobs.get(userId, key)).toString(), 'secret bill');
+      else await assert.rejects(blobs.get(userId, key));
+    }
+  });
+
+  test('bill keys computed before an attachment arrived do not replace the reset', async () => {
+    const s = await retrySetup('att7', { text: 'hello' }, {});
+    await s.sync();
+    await c.messages.updateMany({ userId: { $ne: 'att7' }, match: { $exists: false } }, { $set: { match: { v: 999 } as never } });
+    const slow = { text: async () => { await c.messages.updateOne({ userId: 'att7' }, { $set: { updatedAt: new Date(Date.now() + 1000) } }); return 'hello'; }, html: async () => null } as unknown as MailStore;
+    await new MailMatchIndexer(c, slow).indexOnce();
+    assert.equal((await s.get()).match, undefined);
+    await new MailMatchIndexer(c, s.store).indexOnce();
+    assert.ok((await s.get()).match);
+  });
+
+  test('no failed id is ever dropped; a long list is retried a page at a time behind new mail', async () => {
+    const acc = await account('ids');
+    const gmail = new FakeGmail([{ id: 'n0', date: Date.now() - DAY }]);
+    const fetch = new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail));
+    await fetch.syncAccount(acc._id);
+    await c.sync.updateOne({ _id: acc._id }, { $set: { failedIds: Array.from({ length: 5600 }, (_, i) => `gone${i}`) } });
+    gmail.mail.push({ id: 'n1', date: Date.now() });
+    gmail.historyId = '101';
+    gmail.history = [{ messagesAdded: [{ message: { id: 'n1', labelIds: ['INBOX'] } }] }];
+    await fetch.syncAccount(acc._id);
+    const ids = (await c.sync.findOne({ _id: acc._id }))!.failedIds;
+    assert.equal(ids.length, 5100, 'one page done, none of the rest lost');
+    assert.ok(await c.messages.findOne({ userId: 'ids', gmailId: 'n1' }));
+  });
+
+  test('mail moved out of Spam is downloaded, and an old finished listing is done once more', async () => {
+    const acc = await account('spam');
+    const gmail = new FakeGmail([{ id: 's', date: Date.now() - DAY, labels: ['SPAM'] }, { id: 'k', date: Date.now() - DAY }]);
+    const fetch = new MailFetchService(accounts(), c, gmail, new MailStore(c, blobs, gmail));
+    await fetch.syncAccount(acc._id);
+    assert.equal(await c.messages.countDocuments({ userId: 'spam' }), 1);
+    gmail.mail[0].labels = ['INBOX'];
+    gmail.historyId = '101';
+    gmail.history = [{ labelsRemoved: [{ message: { id: 's' }, labelIds: ['SPAM'] }] }];
+    await fetch.syncAccount(acc._id);
+    assert.ok(await c.messages.findOne({ userId: 'spam', gmailId: 's' }));
+
+    gmail.mail.push({ id: 'missed', date: Date.now() - DAY });
+    await c.sync.updateOne({ _id: acc._id }, { $unset: { 'listing.version': '' } });
+    const gets = gmail.gets;
+    await fetch.syncAccount(acc._id);
+    assert.ok(await c.messages.findOne({ userId: 'spam', gmailId: 'missed' }));
+    assert.equal(gmail.gets - gets, 1, 'only the missing mail is downloaded');
+    const lists = gmail.listCalls;
+    await fetch.syncAccount(acc._id);
+    assert.equal(gmail.listCalls, lists, 'not repeated');
+    const state = (await c.sync.findOne({ _id: acc._id })) as MailSyncState;
+    assert.deepEqual([state.listing.done, state.listing.version], [true, 1]);
   });
 });
 

@@ -18,7 +18,13 @@ const MAX_LIVE_RUNS = 25;
 /** Gmail errors are already retried by the client; this covers storage hiccups. Then the id waits for the next run. */
 const FETCH_ATTEMPTS = 2;
 const LEASE_MS = 5 * 60_000;
-const MAX_FAILED_IDS = 5000;
+/** Time one run spends on failed attachments, so the mailbox is soon free to check for new mail again. */
+const ATTACHMENT_RETRY_BUDGET_MS = 20_000;
+/**
+ * Raise to list every mailbox once more (stored mail is skipped). 1: earlier versions could drop ids that failed
+ * to download and never fetched mail the user moved out of Spam or Trash.
+ */
+const LISTING_VERSION = 1;
 /** How often new mail is fetched while a mailbox's history is still downloading. */
 const LIVE_EVERY_MS = 60_000;
 /** After a gap in Gmail's history, mail is listed again from this long before the last good check. */
@@ -144,6 +150,7 @@ export class MailFetchService {
     // The mailbox that waited longest goes first.
     const lastRun = (id: string) => states.get(id)?.lastRunAt?.getTime() ?? 0;
     backfill.sort((a, b) => lastRun(a) - lastRun(b));
+    live.sort((a, b) => lastRun(a) - lastRun(b));
 
     const running = [...this.runs.values()];
     const liveFree = MAX_LIVE_RUNS - running.filter((r) => !r.backfill).length;
@@ -182,7 +189,7 @@ export class MailFetchService {
             userId: account.userId,
             historyId: null,
             startHistoryId: null,
-            listing: { query: floorQuery(), pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: new Date(), finishedAt: null },
+            listing: { query: floorQuery(), pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: new Date(), finishedAt: null, version: LISTING_VERSION },
             failedIds: [],
             lease: null,
             lastRunAt: null,
@@ -222,18 +229,23 @@ export class MailFetchService {
     try {
       // Mail that failed before is retried first.
       if (failedIds.size) {
-        const result = await this.fetchIds(account, [...failedIds], signal, summary);
-        for (const id of result.done) failedIds.delete(id);
+        // A page per run, so a long list never holds up new mail; what fails again goes to the end.
+        const batch = [...failedIds].slice(0, PAGE_SIZE);
+        const result = await this.fetchIds(account, batch, signal, summary);
+        for (const id of batch) failedIds.delete(id);
+        for (const id of result.failed) failedIds.add(id);
         await save({ failedIds: [...failedIds] });
       }
 
       // A listing that reaches further back than the floor (the floor moved later) starts again at the floor.
       // Its page token belongs to the old query; stored mail is skipped, so this only costs list calls.
       const listingAfter = Number(/after:(\d+)/.exec(state.listing.query)?.[1] ?? 0) * 1000;
-      if (!state.listing.done && listingAfter < EMAIL_SYNC_FLOOR - 1000) {
-        state.listing = { query: floorQuery(), pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: state.listing.startedAt, finishedAt: null };
+      const oldVersion = state.listing.version !== LISTING_VERSION;
+      if (oldVersion || (!state.listing.done && listingAfter < EMAIL_SYNC_FLOOR - 1000)) {
+        state.listing = { query: floorQuery(), pageToken: null, done: false, listed: 0, estimatedTotal: null, startedAt: state.listing.startedAt, finishedAt: null, version: LISTING_VERSION };
         await save({ listing: state.listing });
-        this.note(accountId, 'floor_moved', `Download now starts at ${new Date(EMAIL_SYNC_FLOOR).toISOString()}; listing again from the newest mail`);
+        if (oldVersion) this.note(accountId, 'listed_again', 'Listing the mailbox once more to find mail that was missed');
+        else this.note(accountId, 'floor_moved', `Download now starts at ${new Date(EMAIL_SYNC_FLOOR).toISOString()}; listing again from the newest mail`);
       }
 
       let historyId = state.historyId;
@@ -275,8 +287,9 @@ export class MailFetchService {
       }
 
       if (historyId) await this.followHistory(account, historyId, signal, summary, failedIds, save);
+      await this.retryAttachments(account, signal);
 
-      await save({ failedIds: [...failedIds].slice(-MAX_FAILED_IDS), lastRunAt: new Date(), lastError: failedIds.size ? `${failedIds.size} messages could not be downloaded; retrying.` : null, lease: null });
+      await save({ failedIds: [...failedIds], lastRunAt: new Date(), lastError: failedIds.size ? `${failedIds.size} messages could not be downloaded; retrying.` : null, lease: null });
       return summary;
     } catch (error) {
       if (!(error instanceof LeaseLostError)) {
@@ -289,13 +302,27 @@ export class MailFetchService {
         }
         await this.c.sync.updateOne(
           { _id: accountId, 'lease.owner': owner },
-          { $set: { failedIds: [...failedIds].slice(-MAX_FAILED_IDS), lastRunAt: new Date(), lastError: this.stopping.signal.aborted ? null : message, lease: null, updatedAt: new Date() } },
+          { $set: { failedIds: [...failedIds], lastRunAt: new Date(), lastError: this.stopping.signal.aborted ? null : message, lease: null, updatedAt: new Date() } },
         );
       }
       throw error;
     } finally {
       clearInterval(renew);
     }
+  }
+
+  /** Downloads attachments that failed before again. Runs after new mail, one mail at a time. */
+  private async retryAttachments(account: EmailAccount, signal: AbortSignal) {
+    const until = Date.now() + ATTACHMENT_RETRY_BUDGET_MS;
+    let arrived = 0;
+    for (const doc of await this.store.attachmentsDue(account)) {
+      signal.throwIfAborted();
+      if (Date.now() >= until) break;
+      const r = await this.store.retryAttachments(account, doc, () => this.gmail.getMessage(account, doc.gmailId, signal), signal);
+      arrived += r.arrived;
+      if (r.stop) break;
+    }
+    if (arrived) this.note(account._id, 'attachments_recovered', `${arrived} attachments that had failed are now stored`);
   }
 
   /**
@@ -347,7 +374,7 @@ export class MailFetchService {
         'listing.pageToken': next ?? null,
         'listing.listed': listed,
         'listing.estimatedTotal': estimated,
-        failedIds: [...failedIds].slice(-MAX_FAILED_IDS),
+        failedIds: [...failedIds],
       });
       if (!next) return;
       token = next;
@@ -381,7 +408,11 @@ export class MailFetchService {
           }
           for (const d of h.messagesDeleted ?? []) deleted.add(d.message.id);
           for (const l of h.labelsAdded ?? []) labelOps.push({ id: l.message.id, add: l.labelIds });
-          for (const l of h.labelsRemoved ?? []) labelOps.push({ id: l.message.id, remove: l.labelIds });
+          for (const l of h.labelsRemoved ?? []) {
+            labelOps.push({ id: l.message.id, remove: l.labelIds });
+            // Moved out of Spam or Trash: mail that was never downloaded.
+            if (l.labelIds?.some((x) => x === 'SPAM' || x === 'TRASH')) added.add(l.message.id);
+          }
         }
         if (page.historyId) latest = page.historyId;
         pageToken = page.nextPageToken;
@@ -406,7 +437,7 @@ export class MailFetchService {
       if (op.add?.length) await this.c.messages.updateOne(filter, { $addToSet: { labelIds: { $each: op.add } } });
       if (op.remove?.length) await this.c.messages.updateOne(filter, { $pull: { labelIds: { $in: op.remove } } });
     }
-    await save({ historyId: latest, liveAt: new Date(), failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
+    await save({ historyId: latest, liveAt: new Date(), failedIds: [...failedIds] });
     return latest;
   }
 
@@ -428,7 +459,7 @@ export class MailFetchService {
     } while (pageToken);
     logger.info({ event: 'mail_history_gap_listed', accountId: account._id, since: new Date(since).toISOString() });
     this.note(account._id, 'history_gap', `Gmail's change log had a gap; listed mail since ${new Date(since).toISOString()} again`);
-    await save({ historyId: profile.historyId, liveAt: new Date(), failedIds: [...failedIds].slice(-MAX_FAILED_IDS) });
+    await save({ historyId: profile.historyId, liveAt: new Date(), failedIds: [...failedIds] });
     return profile.historyId;
   }
 
