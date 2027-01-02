@@ -44,7 +44,9 @@ export function StatementDetailPage() {
   const allRows = useMemo(() => rows.data ?? [], [rows.data]);
   const shown = allRows.filter((r) => filter === 'all' || (filter === 'flagged' ? r.flags.length > 0
     : filter === 'has_bill' ? r.bill?.state === 'found' : r.bill !== null && r.bill.state !== 'found' && r.bill.state !== 'no_email'));
-  const showBills = !!statement.data?.billMatching && allRows.some((r) => r.bill);
+  /** Automatic matching; without it the Bill column still opens the mail search. */
+  const auto = !!statement.data?.billMatching;
+  const showBills = allRows.some((r) => r.bill);
   const opened = openRow === null ? null : allRows.find((r) => r.index === openRow) ?? null;
 
   async function act(run: () => Promise<unknown>, done: string) {
@@ -157,8 +159,8 @@ export function StatementDetailPage() {
               Show
               <select className={`${FINOBIX_SELECT_CLASS} min-w-44`} value={filter} onChange={(ev) => setFilter(ev.currentTarget.value as typeof filter)}>
                 <option value="all">All rows</option>
-                {showBills ? <option value="has_bill">Charges with a bill</option> : null}
-                {showBills ? <option value="missing_bill">Charges without a bill</option> : null}
+                {auto && showBills ? <option value="has_bill">Charges with a bill</option> : null}
+                {auto && showBills ? <option value="missing_bill">Charges without a bill</option> : null}
                 {e.flaggedRows > 0 ? <option value="flagged">Rows to check ({e.flaggedRows})</option> : null}
               </select>
             </label>
@@ -182,10 +184,10 @@ export function StatementDetailPage() {
         ) : rows.isError ? (
           <ErrorBanner title="Could not load the transactions" message={rows.error.message} onRetry={() => void rows.refetch()} />
         ) : (
-          <RowsTable rows={shown} showBalance={allRows.some((r) => r.balancePaise !== null)} onOpenBill={showBills ? setOpenRow : null} />
+          <RowsTable rows={shown} showBalance={allRows.some((r) => r.balancePaise !== null)} auto={auto} onOpenBill={showBills ? setOpenRow : null} />
         )}
       </section>
-      {opened ? <RowBillsPanel statementId={id} row={opened} onClose={() => setOpenRow(null)} /> : null}
+      {opened ? <RowBillsPanel statementId={id} row={opened} auto={auto} onClose={() => setOpenRow(null)} /> : null}
     </div>
   );
 }
@@ -240,7 +242,7 @@ function Totals({ e }: { e: StatementExtraction }) {
   );
 }
 
-function RowsTable({ rows, showBalance, onOpenBill }: { rows: StatementRow[]; showBalance: boolean; onOpenBill: ((index: number) => void) | null }) {
+function RowsTable({ rows, showBalance, auto, onOpenBill }: { rows: StatementRow[]; showBalance: boolean; auto: boolean; onOpenBill: ((index: number) => void) | null }) {
   if (!rows.length) return <p className="text-sm text-[var(--color-ink-secondary)]">No rows to show.</p>;
   return (
     <div className="finobix-card overflow-x-auto">
@@ -262,7 +264,7 @@ function RowsTable({ rows, showBalance, onOpenBill }: { rows: StatementRow[]; sh
             {r.flags.length ? <p className="text-xs text-[var(--color-warning-text)]">{r.flags.join(' · ')}</p> : null}
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs tabular-nums text-[var(--color-ink-secondary)]">{showBalance && r.balancePaise !== null ? `Balance ${formatPaise(r.balancePaise)}` : ''}</p>
-              {onOpenBill ? <BillCell row={r} onOpen={() => onOpenBill(r.index)} /> : null}
+              {onOpenBill ? <BillCell row={r} auto={auto} onOpen={() => onOpenBill(r.index)} /> : null}
             </div>
           </li>
         ))}
@@ -295,7 +297,7 @@ function RowsTable({ rows, showBalance, onOpenBill }: { rows: StatementRow[]; sh
               <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.direction === 'debit' ? formatPaise(r.amountPaise) : ''}</td>
               <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-[var(--color-positive-text)]">{r.direction === 'credit' ? formatPaise(r.amountPaise) : ''}</td>
               {showBalance ? <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{r.balancePaise === null ? '' : formatPaise(r.balancePaise)}</td> : null}
-              {onOpenBill ? <td className="px-3 py-2"><BillCell row={r} onOpen={() => onOpenBill(r.index)} /></td> : null}
+              {onOpenBill ? <td className="px-3 py-2"><BillCell row={r} auto={auto} onOpen={() => onOpenBill(r.index)} /></td> : null}
               <td className="px-3 py-2">
                 {r.flags.length
                   ? <AlertTriangle className="h-4 w-4 text-[var(--color-warning-text)]" aria-label="Needs checking" />

@@ -1821,6 +1821,7 @@ paths:
       tags: [Statements]
       operationId: listStatementRowBills
       summary: Bill candidates for one charge, with scores, reasons and the AI verdict
+      description: While automatic matching is off for the user, only the bills they decided on.
       parameters:
         - name: id
           in: path
@@ -1922,7 +1923,7 @@ paths:
     post:
       tags: [Statements]
       operationId: recheckStatementRow
-      summary: Match one charge again now (rules, then the AI); 422 for credits (money in), 503 while AI has no credits
+      summary: Match one charge again now (rules, then the AI); 403 when automatic matching is off for the user, 422 for credits (money in), 503 while AI has no credits
       parameters:
         - name: id
           in: path
@@ -1979,7 +1980,7 @@ paths:
       tags: [Statements]
       operationId: rematchStatement
       summary: Recheck every charge of the statement against mail, in the background
-      description: Rows keep the user's decisions. 409 until the statement has been read.
+      description: Rows keep the user's decisions. 403 when automatic matching is off for the user, 409 until the statement has been read.
       parameters:
         - name: id
           in: path

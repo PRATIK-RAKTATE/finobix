@@ -70,6 +70,8 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
   let close: () => Promise<void>;
   const extractor = new FakeExtractor();
   let uploadDir: string;
+  /** Users with automatic bill matching; tests add theirs. */
+  let autoMatching: string[];
   const dbName = `finobix_test_${Date.now()}`;
   const masterPassword = 'correct horse master password 8f3a1c';
 
@@ -83,8 +85,10 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
       ADMIN_EMAILS: 'boss@example.com',
       MASTER_PASSWORD_ENABLED: 'true',
       MASTER_PASSWORD: masterPassword,
+      BILL_MATCHING: 'user-id-list',
     };
     const config = loadConfig(env);
+    autoMatching = config.billMatching as string[];
     database = await connectDatabase(config.mongoUri, config.mongoDatabase);
     const { brainer, close: closeBrainer } = await createBrainer({ BRAINER_MODE: 'memory' });
     blobs = createBlobStore(env, { production: false, localDir: uploadDir });
@@ -234,6 +238,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     await db.collection('mail_messages').insertMany([mailDoc('mail-1', 'Your invoice', 1), mailDoc('mail-2', 'Old invoice', -60)] as never[]);
 
     const base = `/v1/statements/${sid}/rows/0`;
+    autoMatching.push(userId);
     assert.equal((await call('GET', `${base}/bills`, { token: other })).status, 404);
     assert.equal((await call('POST', `/v1/statements/${sid}/rows/1/recheck`, { token })).status, 422);
     const rechecked = await call('POST', `${base}/recheck`, { token });
@@ -263,6 +268,25 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(again.find((b: { mailId: string }) => b.mailId === 'mail-1').status, 'rejected');
     assert.equal((await call('GET', `/v1/statements/${sid}/rows`, { token })).json.data[0].bill.state, 'found');
     assert.equal((await call('POST', `/v1/statements/${sid}/match`, { token })).status, 202);
+
+    // Matching off or hidden: search, save and decide still work, but nothing automatic is sent or started.
+    autoMatching.splice(autoMatching.indexOf(userId), 1);
+    await db.collection('statement_row_bills').updateOne({ mailId: 'mail-1' }, { $set: { status: 'confirmed', decidedBy: 'rules' } });
+    await db.collection('statement_row_bills').deleteOne({ mailId: 'mail-2' });
+    const seen = async () => (await call('GET', `${base}/bills`, { token })).json.data.map((b: { mailId: string; status: string }) => [b.mailId, b.status]);
+    const firstRow = async () => (await call('GET', `/v1/statements/${sid}/rows`, { token })).json.data[0].bill;
+    assert.deepEqual(await seen(), []);
+    const hidden = await firstRow();
+    assert.deepEqual([hidden.state, hidden.best, hidden.candidates, hidden.funnel, hidden.checkedAt], ['not_checked', null, 0, null, null]);
+    assert.equal((await call('GET', `/v1/statements/${sid}`, { token })).json.data.bills, null);
+    assert.equal((await call('POST', `${base}/recheck`, { token })).status, 403);
+    assert.equal((await call('POST', `/v1/statements/${sid}/match`, { token })).status, 403);
+    assert.deepEqual((await call('GET', `/v1/statements/${sid}/split-suggestions`, { token })).json.data, []);
+    const hit = (await call('GET', `${base}/search?q=old+invoice&from=2026-07-01&to=2026-10-31&amountPaise=100000`, { token })).json.data;
+    assert.deepEqual(hit.map((h: { mailId: string; foundInPdf: boolean }) => [h.mailId, h.foundInPdf]), [['mail-2', false]]);
+    assert.equal((await call('POST', `${base}/bills`, { token, body: { mailId: 'mail-2' } })).status, 201);
+    assert.deepEqual(await seen(), [['mail-2', 'confirmed']], 'the hidden automatic bill it replaced is not shown');
+    assert.equal((await firstRow()).state, 'found');
   });
 
   test('the prepared bills report downloads only for its owner', async () => {

@@ -73,7 +73,7 @@ function statementToApi(doc: WithBillMatch, saved: FinanceAccountDoc[], accounts
   return {
     id: doc._id, filename: doc.filename, sizeBytes: doc.sizeBytes, createdAt: doc.createdAt.toISOString(),
     extraction: extractionToApi(doc.extraction), billMatching,
-    bills: coverageToApi(doc.billMatch),
+    bills: billMatching ? coverageToApi(doc.billMatch) : null,
     account: accounts.linkOf(saved, doc),
   };
 }
@@ -181,9 +181,18 @@ export async function createStatementsModule(options: {
   const queued = await documents.updateMany({ saved: true, extraction: { $exists: false } }, { $set: { extraction: freshExtraction() } });
   if (queued.modifiedCount) logger.info({ event: 'statements_queued', count: queued.modifiedCount });
 
-  /** Off unless the owner turned it on: bills come as a prepared report until then. */
+  /** Automatic matching: off unless the owner turned it on. Searching mail by hand works for everyone. */
   const auto = options.billMatching ?? 'off';
   const autoMatched = (userId: string) => auto === 'on' || (Array.isArray(auto) && auto.includes(userId));
+  /** What a user may see: without automatic matching, only the bills they decided on (not what hidden matching found). */
+  const visibleBills = (userId: string): Filter<RowBill> => (autoMatched(userId) ? { userId } : {
+    userId, decidedBy: 'user',
+    // An automatic bill replaced by the user's own choice is a "user" candidate too, but not their find.
+    $or: [{ status: { $ne: 'candidate' } }, { source: 'search' }],
+  });
+  const requireAuto = (userId: string) => {
+    if (!autoMatched(userId)) throw new ApiError('ACCESS_DENIED', 'Automatic bill matching is off. Search the mail instead.');
+  };
   const toApi = async (doc: WithBillMatch) => statementToApi(doc, await accounts.list(doc.userId), accounts, autoMatched(doc.userId));
 
   const router = express.Router();
@@ -298,10 +307,11 @@ export async function createStatementsModule(options: {
     // Bills are keyed by a row key that survives a re-read, computed over the whole statement.
     const all = await c.rows.find({ statementId: doc._id, userId: doc.userId }, { projection: { index: 1, date: 1, amountPaise: 1, direction: 1 } }).sort({ index: 1 }).toArray();
     const keyOf = new Map(rowKeys(all).map((k, i) => [all[i].index, k]));
-    const bills = await c.bills.find({ statementId: doc._id, userId: doc.userId }).toArray();
+    const bills = await c.bills.find({ ...visibleBills(doc.userId), statementId: doc._id }).toArray();
+    const auto = autoMatched(doc.userId);
     const byKey = new Map<string, RowBill[]>();
     for (const b of bills) byKey.set(b.rowKey, [...(byKey.get(b.rowKey) ?? []), b]);
-    ok(res, page.map((r) => rowToApi(r, byKey.get(keyOf.get(r.index)!) ?? [])), { pagination: { limit, hasMore, nextCursor: hasMore ? String(page.at(-1)!.index) : null } });
+    ok(res, page.map((r) => rowToApi(auto ? r : { ...r, billMatch: undefined }, byKey.get(keyOf.get(r.index)!) ?? [])), { pagination: { limit, hasMore, nextCursor: hasMore ? String(page.at(-1)!.index) : null } });
   });
 
   /** The row, all rows of its statement, and its stable key. */
@@ -313,23 +323,24 @@ export async function createStatementsModule(options: {
     if (at < 0) throw new ApiError('RESOURCE_NOT_FOUND', 'Row not found.');
     return { doc, rows, row: rows[at], key: rowKeys(rows)[at] };
   };
-  const rowBills = async (statementId: string, key: string) =>
-    (await c.bills.find({ statementId, rowKey: key }).toArray()).sort((a, b) => billRank(b) - billRank(a)).map(billToApi);
+  const rowBills = async (doc: StatementDocument, key: string) =>
+    (await c.bills.find({ ...visibleBills(doc.userId), statementId: doc._id, rowKey: key }).toArray()).sort((a, b) => billRank(b) - billRank(a)).map(billToApi);
 
   /** Every candidate for one row (including rejected and AI-"different" ones), best first. */
   router.get('/:id/rows/:index/bills', async (req, res) => {
     const { doc, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
-    ok(res, await rowBills(doc._id, key));
+    ok(res, await rowBills(doc, key));
   });
 
   /** Recheck one row now: candidates again, AI asked again. */
   router.post('/:id/rows/:index/recheck', async (req, res) => {
     const { doc, rows, row, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
     if (row.direction !== 'debit') throw new ApiError('VALIDATION_ERROR', 'Only charges (debits) are matched to bills.');
+    requireAuto(doc.userId);
     await matcher.matchRow(doc, row, rows, key, { forceAi: true }).catch((error: unknown) => {
       throw error instanceof AiPausedError ? new ApiError('SERVICE_UNAVAILABLE', error.message) : error;
     });
-    ok(res, await rowBills(doc._id, key));
+    ok(res, await rowBills(doc, key));
   });
 
   /** Research: search the user's mail for this row (words, dates, amount); results are scored, not saved. */
@@ -371,7 +382,7 @@ export async function createStatementsModule(options: {
       },
       $setOnInsert: { source: 'search', ai: null },
     }, { upsert: true });
-    ok(res, await rowBills(doc._id, key), undefined, 201);
+    ok(res, await rowBills(doc, key), undefined, 201);
   });
 
   /** Confirm, reject, or undo (back to automatic) one candidate. */
@@ -392,13 +403,13 @@ export async function createStatementsModule(options: {
     } else {
       await c.bills.updateOne({ _id: billId }, { $set: { status: 'candidate', decidedBy: 'rules', updatedAt: now } });
     }
-    ok(res, await rowBills(doc._id, key));
+    ok(res, await rowBills(doc, key));
   });
 
   /** Bills that several charges of one merchant add up to. */
   router.get('/:id/split-suggestions', async (req, res) => {
     const doc = await owned(res.locals.user!.id, req.params.id);
-    ok(res, await matcher.splitSuggestions(doc, await c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray()));
+    ok(res, !autoMatched(doc.userId) ? [] : await matcher.splitSuggestions(doc, await c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray()));
   });
 
   /** The user confirms that one bill was paid with several charges. */
@@ -408,19 +419,20 @@ export async function createStatementsModule(options: {
     const rows = await c.rows.find({ statementId: doc._id, userId: doc.userId }).sort({ index: 1 }).toArray();
     await matcher.confirmSplit(doc, rows, body.rowIndexes, body.mailId);
     const keys = rowKeys(rows);
-    ok(res, await rowBills(doc._id, keys[rows.findIndex((r) => r.index === body.rowIndexes[0])]), undefined, 201);
+    ok(res, await rowBills(doc, keys[rows.findIndex((r) => r.index === body.rowIndexes[0])]), undefined, 201);
   });
 
   /** The user confirms that one charge paid several bills. */
   router.post('/:id/rows/:index/combined-bills', json, async (req, res) => {
     const { doc, row, key } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
     await matcher.confirmCombined(doc, row, key, parse(combinedBody, req.body ?? {}).mailIds);
-    ok(res, await rowBills(doc._id, key), undefined, 201);
+    ok(res, await rowBills(doc, key), undefined, 201);
   });
 
   /** Recheck the whole statement against mail (runs in the background). */
   router.post('/:id/match', async (req, res) => {
     const doc = await owned(res.locals.user!.id, req.params.id);
+    requireAuto(doc.userId);
     if (!['verified', 'needs_review'].includes(doc.extraction?.status ?? '')) throw new ApiError('RESOURCE_CONFLICT', 'The statement has not been read yet.');
     await c.documents.updateOne({ _id: doc._id }, { $set: { 'billMatch.status': 'queued', 'billMatch.updatedAt': new Date() } as never });
     ok(res, await toApi((await c.documents.findOne({ _id: doc._id }))!), undefined, 202);

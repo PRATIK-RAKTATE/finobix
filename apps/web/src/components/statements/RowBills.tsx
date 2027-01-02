@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Bot, Check, Download, ExternalLink, FileText, Loader2, Mail, RefreshCw, Search, Undo2, X } from 'lucide-react';
 import type { StatementBillSearchHit, StatementRow, StatementRowBill } from '@finobix/contracts';
 import { FINOBIX_INPUT_CLASS, FINOBIX_SECONDARY_BTN_CLASS } from '../ui';
 import { useToast } from '../Toast';
+import { useMailboxes } from '../../lib/accounts';
 import { formatPaise } from '../../lib/money';
 import { statementsApi } from '../../lib/statements';
 import { StoredMail } from '../mail/SourceMail';
@@ -25,8 +27,8 @@ const NO_EMAIL_LABELS = {
   still_downloading: 'Your email is still being downloaded',
 } as const;
 
-/** The Bill cell of a debit row: download / link / "n possible" / "—". */
-export function BillCell({ row, onOpen }: { row: StatementRow; onOpen: () => void }) {
+/** The Bill cell of a debit row: download / link / "n possible" / "—". Without automatic matching: the user's bill, or "Find mail". */
+export function BillCell({ row, auto, onOpen }: { row: StatementRow; auto: boolean; onOpen: () => void }) {
   const { toast } = useToast();
   const b = row.bill;
   if (!b) return null;
@@ -46,6 +48,7 @@ export function BillCell({ row, onOpen }: { row: StatementRow; onOpen: () => voi
       ) : null}
       <button type="button" onClick={onOpen} className={`${btn} whitespace-nowrap`} aria-label={`Bills for row ${row.index + 1}`}>
         {found ? <><FileText className="h-3.5 w-3.5" aria-hidden="true" /> Bill</>
+          : !auto ? <><Search className="h-3.5 w-3.5" aria-hidden="true" /> Find mail</>
           : b.state === 'possible' ? `${b.candidates} possible`
             : b.state === 'none' ? <><Search className="h-3.5 w-3.5" aria-hidden="true" /> Find</>
               : b.state === 'no_email' ? <span title={b.noEmailReason ? NO_EMAIL_LABELS[b.noEmailReason] : undefined}>No email</span>
@@ -56,7 +59,7 @@ export function BillCell({ row, onOpen }: { row: StatementRow; onOpen: () => voi
 }
 
 /** Side panel: every candidate with its score and reasons, the AI's verdict, and search/recheck for this charge. */
-export function RowBillsPanel({ statementId, row, onClose }: { statementId: string; row: StatementRow; onClose: () => void }) {
+export function RowBillsPanel({ statementId, row, auto, onClose }: { statementId: string; row: StatementRow; auto: boolean; onClose: () => void }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const key = ['statement-row-bills', statementId, row.index] as const;
@@ -91,7 +94,8 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
   };
   const [together, setTogether] = useState<string[]>([]);
   const splitKey = ['statement-split-suggestions', statementId] as const;
-  const splits = useQuery({ queryKey: splitKey, queryFn: () => statementsApi.splitSuggestions(statementId) });
+  const splits = useQuery({ queryKey: splitKey, queryFn: () => statementsApi.splitSuggestions(statementId), enabled: auto });
+  const mailboxes = useMailboxes();
   const toggle = (mailId: string) => setTogether((ids) => (ids.includes(mailId) ? ids.filter((x) => x !== mailId) : [...ids, mailId]));
 
   /** Saves a group, then reads this charge's bills again. */
@@ -180,15 +184,18 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
         ) : null}
 
         <div hidden={reading !== null}>
-          <div className="mt-3">
-            <button type="button" className={btn} disabled={busy !== null} onClick={() => void act('recheck', () => statementsApi.recheckRow(statementId, row.index), 'Checked the mail again.')}>
-              <RefreshCw className={`h-3.5 w-3.5 ${busy === 'recheck' ? 'animate-spin' : ''}`} aria-hidden="true" /> Recheck now (rules + AI)
-            </button>
-          </div>
+          {auto ? (
+            <div className="mt-3">
+              <button type="button" className={btn} disabled={busy !== null} onClick={() => void act('recheck', () => statementsApi.recheckRow(statementId, row.index), 'Checked the mail again.')}>
+                <RefreshCw className={`h-3.5 w-3.5 ${busy === 'recheck' ? 'animate-spin' : ''}`} aria-hidden="true" /> Recheck now (rules + AI)
+              </button>
+            </div>
+  
+          ) : null}
 
-          <h3 className="mt-5 text-sm font-semibold">Candidates</h3>
+          <h3 className="mt-5 text-sm font-semibold">{auto ? 'Candidates' : 'Your choices'}</h3>
           {bills.isPending ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Loading…</p>
-            : !list.length ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">No mail matched this charge automatically. Search below.</p>
+            : !list.length ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">{auto ? 'No mail matched this charge automatically. Search below.' : 'No bill saved for this charge yet. Search your mail below.'}</p>
               : (
                 <ul className="mt-2 space-y-3">
                   {list.map((b) => <Candidate key={b.id} bill={b} busy={busy !== null} onOpen={(button) => open(b.mailId, button)} onDecide={(d) => void decide(b, d)} />)}
@@ -207,6 +214,9 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
 
           <form onSubmit={(ev) => void search(ev)} className="mt-6 space-y-2" aria-label="Search mail for this charge">
             <h3 className="text-sm font-semibold">Search mail</h3>
+            {mailboxes.data?.length === 0 ? (
+              <p className="text-sm text-[var(--color-warning-text)]">No Gmail is connected, so there may be no mail to search. <Link to="/settings#gmail" className="font-semibold underline">Connect Gmail in Settings</Link></p>
+            ) : null}
             <input className={FINOBIX_INPUT_CLASS} value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Words: merchant, order number, invoice…" aria-label="Words to search for" />
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <label className="flex items-center gap-1">From <input type="date" className={FINOBIX_INPUT_CLASS} value={from} onChange={(e) => setFrom(e.currentTarget.value)} /></label>

@@ -61,7 +61,7 @@ export interface StatementRow {
   balancePaise: number | null;
   /** Why this row could not be confirmed; empty when it passed every check. */
   flags: string[];
-  /** null for credits. */
+  /** null for credits. Without automatic matching (`billMatching` false) it holds only what the user decided. */
   bill: StatementRowBillSummary | null;
 }
 
