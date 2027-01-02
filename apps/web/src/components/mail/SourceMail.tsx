@@ -35,8 +35,11 @@ function MailHeader({ subject, from, date }: { subject: string | null; from: str
   );
 }
 
-function StoredMail({ id }: { id: string }) {
-  const q = useQuery({ queryKey: ['mail', 'message', id], queryFn: () => mailApi.get(id) });
+/** One stored email, read in place. */
+export function StoredMail({ id }: { id: string }) {
+  const gone = (error: unknown) => error instanceof ApiClientError && error.status === 404;
+  const q = useQuery({ queryKey: ['mail', 'message', id], queryFn: () => mailApi.get(id), retry: (n, error) => !gone(error) && n < 1 });
+  if (gone(q.error)) return <p className="text-sm text-[var(--color-ink-secondary)]">This email was deleted. Finobix no longer has it.</p>;
   if (q.isError) return <ErrorBanner message="Could not load this email." onRetry={() => void q.refetch()} />;
   if (!q.data) return <Skeleton className="h-64 w-full" />;
   return (

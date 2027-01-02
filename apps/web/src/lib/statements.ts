@@ -1,10 +1,8 @@
-import type { StatementExtractionStatus, StatementReconciliation, StatementRow, StatementRowBill, StatementUpload } from '@finobix/contracts';
+import type { StatementBillSearchHit, StatementExtractionStatus, StatementReconciliation, StatementRow, StatementRowBill, StatementUpload } from '@finobix/contracts';
 import { request } from './api';
 import { mailApi } from './mail';
 
-/** A mail found by searching for a row (not saved until the user picks it). */
 export interface SplitSuggestion { mailId: string; subject: string; from: string; rowIndexes: number[]; totalPaise: number }
-export type BillSearchHit = Pick<StatementRowBill, 'mailId' | 'attachmentId' | 'attachmentName' | 'link' | 'proof' | 'score' | 'band' | 'reasons' | 'mail'>;
 
 
 /** Uploaded statements (`/v1/statements`) and the transactions read from them row by row. */
@@ -43,9 +41,9 @@ export const statementsApi = {
     return (await request<StatementRowBill[]>(`/v1/statements/${encodeURIComponent(id)}/rows/${index}/recheck`, { method: 'POST' })).data;
   },
   /** Search the mail for this charge by words, dates and amount. */
-  async searchRow(id: string, index: number, q: { q?: string; from?: string; to?: string; amountPaise?: number }): Promise<BillSearchHit[]> {
+  async searchRow(id: string, index: number, q: { q?: string; from?: string; to?: string; amountPaise?: number }): Promise<StatementBillSearchHit[]> {
     const params = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
-    return (await request<BillSearchHit[]>(`/v1/statements/${encodeURIComponent(id)}/rows/${index}/search?${params}`)).data;
+    return (await request<StatementBillSearchHit[]>(`/v1/statements/${encodeURIComponent(id)}/rows/${index}/search?${params}`)).data;
   },
   async pickBill(id: string, index: number, mailId: string, attachmentId: string | null): Promise<StatementRowBill[]> {
     return (await request<StatementRowBill[]>(`/v1/statements/${encodeURIComponent(id)}/rows/${index}/bills`, { method: 'POST', body: JSON.stringify({ mailId, attachmentId }) })).data;

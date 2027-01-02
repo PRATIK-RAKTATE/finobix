@@ -1958,13 +1958,19 @@ paths:
           in: path
           required: true
           schema: { type: integer, minimum: 0 }
-        - { name: q, in: query, description: Words (text search over subject, sender, body start), schema: { type: string, minLength: 2, maxLength: 200 } }
+        - { name: q, in: query, description: "Every word must be in the mail: subject, sender, text or PDF attachments. An amount is searched as an amount", schema: { type: string, minLength: 2, maxLength: 200 } }
         - { name: from, in: query, schema: { type: string, format: date } }
         - { name: to, in: query, schema: { type: string, format: date } }
         - { name: amountPaise, in: query, description: Leave out to search any amount (then q is needed), schema: { type: integer, minimum: 1 } }
       responses:
         "200":
-          description: Up to 30 mails, best first
+          description: Up to 30 mails, best first. With q, every word, the dates and the amount must all match
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StatementBillSearchHit" } }
         default:
           $ref: "#/components/responses/Problem"
 
@@ -3541,6 +3547,20 @@ components:
         source: { type: string, enum: [match, search] }
         group: { type: [string, "null"], enum: [split, combined, null], description: "split: one bill, several charges; combined: several bills, one charge" }
         ai: { type: [object, "null"], description: "AI verdict (same_payment / related / different), proof kind, invoice details, and the checks its answer failed" }
+    StatementBillSearchHit:
+      type: object
+      description: A mail found by a search for a charge; scored like StatementRowBill but not saved.
+      properties:
+        mailId: { type: string }
+        attachmentId: { type: [string, "null"] }
+        attachmentName: { type: [string, "null"] }
+        link: { type: [string, "null"] }
+        proof: { type: string, enum: [invoice_pdf, receipt_mail, payment_alert, link_only, mail] }
+        score: { type: integer }
+        band: { type: string, enum: [high, medium, low] }
+        reasons: { type: array, items: { type: string } }
+        foundInPdf: { type: boolean, description: What was typed is in a PDF attachment of the mail }
+        mail: { type: object, description: "from, fromEmail, subject, date, type" }
     StatementRow:
       type: object
       required: [index, page, date, narration, ref, direction, amountPaise, balancePaise, flags, bill]

@@ -100,6 +100,12 @@ export interface StatementRowBill {
   } | null;
 }
 
+/** A mail found by the user's search for a charge; scored like a candidate, not saved. */
+export type StatementBillSearchHit = Pick<StatementRowBill, 'mailId' | 'attachmentId' | 'attachmentName' | 'link' | 'proof' | 'score' | 'band' | 'reasons' | 'mail'> & {
+  /** What was typed is in a PDF attachment of the mail. */
+  foundInPdf: boolean;
+};
+
 /** Bill state of a debit row. Credits have none. */
 export interface StatementRowBillSummary {
   /** no_email: the stored mail cannot hold this bill (see noEmailReason); it does not count as missing. */

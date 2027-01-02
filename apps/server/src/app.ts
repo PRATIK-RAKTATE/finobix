@@ -144,6 +144,7 @@ export async function createApp(options: {
     transactions: finance.transactions, transactionDocs: database.db.collection<TransactionDoc>('transactions'),
     passwords: async (userId) => [...await statements.passwords(userId), ...(await legacyItr?.pdfPasswords(userId) ?? [])],
   }) : undefined;
+  if (mail) statements.matcher.mailSearch = mail.search;
   if (mail) accounts.onPasswordSaved = (userId) => mail.matchIndex.retryLocked(userId);
   if (config.mail.enabled && mail) {
     // The full download already reads every message: the finance-only sync waits until it is done.

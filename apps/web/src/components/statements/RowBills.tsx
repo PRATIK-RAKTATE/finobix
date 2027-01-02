@@ -1,11 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, Download, ExternalLink, FileText, Loader2, RefreshCw, Search, Undo2, X } from 'lucide-react';
-import type { StatementRow, StatementRowBill } from '@finobix/contracts';
+import { ArrowLeft, Bot, Check, Download, ExternalLink, FileText, Loader2, Mail, RefreshCw, Search, Undo2, X } from 'lucide-react';
+import type { StatementBillSearchHit, StatementRow, StatementRowBill } from '@finobix/contracts';
 import { FINOBIX_INPUT_CLASS, FINOBIX_SECONDARY_BTN_CLASS } from '../ui';
 import { useToast } from '../Toast';
 import { formatPaise } from '../../lib/money';
-import { statementsApi, type BillSearchHit } from '../../lib/statements';
+import { statementsApi } from '../../lib/statements';
+import { StoredMail } from '../mail/SourceMail';
 import { formatDay } from './StatementStatus';
 
 const BAND: Record<StatementRowBill['band'], string> = {
@@ -66,7 +67,28 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
   const [from, setFrom] = useState(shift(-35));
   const [to, setTo] = useState(shift(10));
   const [anyAmount, setAnyAmount] = useState(false);
-  const [hits, setHits] = useState<BillSearchHit[] | null>(null);
+  const [hits, setHits] = useState<StatementBillSearchHit[] | null>(null);
+  /** The mail being read. The lists stay mounted but hidden, so Back returns to the same place. */
+  const [reading, setReading] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const cameFrom = useRef<{ button: HTMLElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (reading) {
+      scroller.current?.scrollTo(0, 0);
+      backButton.current?.focus();
+    } else if (cameFrom.current) {
+      scroller.current?.scrollTo(0, cameFrom.current.top);
+      // The result itself is gone when the user said "Not this".
+      if (cameFrom.current.button.isConnected) cameFrom.current.button.focus({ preventScroll: true });
+      else scroller.current?.focus({ preventScroll: true });
+      cameFrom.current = null;
+    }
+  }, [reading]);
+  const open = (mailId: string, button: HTMLElement) => {
+    cameFrom.current = { button, top: scroller.current?.scrollTop ?? 0 };
+    setReading(mailId);
+  };
   const [together, setTogether] = useState<string[]>([]);
   const splitKey = ['statement-split-suggestions', statementId] as const;
   const splits = useQuery({ queryKey: splitKey, queryFn: () => statementsApi.splitSuggestions(statementId) });
@@ -107,9 +129,13 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
 
   const list = bills.data ?? [];
   const known = new Set(list.map((b) => b.mailId));
+  const decide = (b: StatementRowBill, d: 'confirm' | 'reject' | 'undo') => act(b.id, () => statementsApi.decideBill(statementId, row.index, b.id, d), d === 'confirm' ? 'Saved as the bill.' : undefined);
+  const pick = (h: StatementBillSearchHit) => act(`pick-${h.mailId}`, () => statementsApi.pickBill(statementId, row.index, h.mailId, h.attachmentId), 'Saved as the bill.');
+  const readBill = list.find((b) => b.mailId === reading);
+  const readHit = hits?.find((h) => h.mailId === reading);
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/40" role="dialog" aria-modal="true" aria-labelledby="row-bills-title" onClick={onClose}>
-      <div className="h-full w-full max-w-xl overflow-y-auto bg-[var(--color-surface)] p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+      <div ref={scroller} tabIndex={-1} className="h-full w-full max-w-xl overflow-y-auto outline-none bg-[var(--color-surface)] p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 id="row-bills-title" className="text-lg font-semibold">Bill for this charge</h2>
@@ -125,79 +151,117 @@ export function RowBillsPanel({ statementId, row, onClose }: { statementId: stri
           <button type="button" className={btn} onClick={onClose} aria-label="Close"><X className="h-4 w-4" aria-hidden="true" /></button>
         </div>
 
-        <div className="mt-3">
-          <button type="button" className={btn} disabled={busy !== null} onClick={() => void act('recheck', () => statementsApi.recheckRow(statementId, row.index), 'Checked the mail again.')}>
-            <RefreshCw className={`h-3.5 w-3.5 ${busy === 'recheck' ? 'animate-spin' : ''}`} aria-hidden="true" /> Recheck now (rules + AI)
-          </button>
-        </div>
+        {reading ? (
+          <section className="mt-4 space-y-4" aria-label="Email">
+            <div className="flex flex-wrap items-center gap-2">
+              <button ref={backButton} type="button" className={btn} onClick={() => setReading(null)}><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back</button>
+              {readBill?.status === 'confirmed' ? <span className="text-xs font-semibold text-[var(--color-positive-text)]">✓ This is the bill</span> : (
+                <button type="button" className={btn} disabled={busy !== null} onClick={() => void (readBill ? decide(readBill, 'confirm') : readHit && pick(readHit))}>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" /> This is the bill
+                </button>
+              )}
+              {readBill?.status === 'rejected' ? <span className="text-xs font-semibold">Not this</span> : (
+                <button
+                  type="button" className={btn} disabled={busy !== null}
+                  onClick={() => {
+                    if (readBill) { void decide(readBill, 'reject'); return; }
+                    // Only a search result: nothing is saved yet, so it just leaves the list.
+                    setHits((all) => all?.filter((h) => h.mailId !== reading) ?? null);
+                    setTogether((ids) => ids.filter((id) => id !== reading));
+                    setReading(null);
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" /> Not this
+                </button>
+              )}
+            </div>
+            <StoredMail key={reading} id={reading} />
+          </section>
+        ) : null}
 
-        <h3 className="mt-5 text-sm font-semibold">Candidates</h3>
-        {bills.isPending ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Loading…</p>
-          : !list.length ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">No mail matched this charge automatically. Search below.</p>
-            : (
-              <ul className="mt-2 space-y-3">
-                {list.map((b) => <Candidate key={b.id} bill={b} busy={busy !== null} onDecide={(d) => void act(b.id, () => statementsApi.decideBill(statementId, row.index, b.id, d))} />)}
-              </ul>
-            )}
-
-        {(splits.data ?? []).filter((x) => x.rowIndexes.includes(row.index)).map((x) => (
-          <div key={x.mailId} className="finobix-card mt-3 p-3 text-sm">
-            <p className="break-words font-semibold">{x.subject || '(no subject)'}</p>
-            <p className="mt-1 text-xs">One bill of {formatPaise(x.totalPaise)} that rows {x.rowIndexes.map((i) => i + 1).join(' + ')} add up to. Were they all for this bill?</p>
-            <button type="button" className={`${btn} mt-2`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmSplit(statementId, x.rowIndexes, x.mailId))}>
-              <Check className="h-3.5 w-3.5" aria-hidden="true" /> Yes, link all {x.rowIndexes.length} charges
+        <div hidden={reading !== null}>
+          <div className="mt-3">
+            <button type="button" className={btn} disabled={busy !== null} onClick={() => void act('recheck', () => statementsApi.recheckRow(statementId, row.index), 'Checked the mail again.')}>
+              <RefreshCw className={`h-3.5 w-3.5 ${busy === 'recheck' ? 'animate-spin' : ''}`} aria-hidden="true" /> Recheck now (rules + AI)
             </button>
           </div>
-        ))}
 
-        <form onSubmit={(ev) => void search(ev)} className="mt-6 space-y-2" aria-label="Search mail for this charge">
-          <h3 className="text-sm font-semibold">Search mail</h3>
-          <input className={FINOBIX_INPUT_CLASS} value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Words: merchant, order number, invoice…" aria-label="Words to search for" />
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="flex items-center gap-1">From <input type="date" className={FINOBIX_INPUT_CLASS} value={from} onChange={(e) => setFrom(e.currentTarget.value)} /></label>
-            <label className="flex items-center gap-1">To <input type="date" className={FINOBIX_INPUT_CLASS} value={to} onChange={(e) => setTo(e.currentTarget.value)} /></label>
-            <label className="flex items-center gap-1"><input type="checkbox" checked={anyAmount} onChange={(e) => setAnyAmount(e.currentTarget.checked)} /> Any amount</label>
-          </div>
-          <button type="submit" className={btn} disabled={busy !== null || (anyAmount && q.trim().length < 2)}>
-            <Search className="h-3.5 w-3.5" aria-hidden="true" /> Search
-          </button>
-          {anyAmount && q.trim().length < 2 ? <p className="text-xs text-[var(--color-ink-secondary)]">With any amount, type at least two letters to search for.</p> : null}
-        </form>
-        {hits ? (
-          hits.length ? (
-            <ul className="mt-3 space-y-3">
-              {hits.map((h) => (
-                <li key={h.mailId} className="finobix-card p-3 text-sm">
-                  <MailLine bill={h} />
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {known.has(h.mailId) ? <span className="text-xs text-[var(--color-ink-secondary)]">Already a candidate</span> : (
-                      <button type="button" className={btn} disabled={busy !== null} onClick={() => void act(`pick-${h.mailId}`, () => statementsApi.pickBill(statementId, row.index, h.mailId, h.attachmentId), 'Saved as the bill.')}>
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" /> This is the bill
-                      </button>
-                    )}
-                    <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={together.includes(h.mailId)} onChange={() => toggle(h.mailId)} /> One of several bills</label>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Nothing found. Widen the dates, change the words, or tick "Any amount".</p>
-        ) : null}
-        {together.length > 1 ? (
-          <button type="button" className={`${btn} mt-3`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmCombined(statementId, row.index, together))}>
-            <Check className="h-3.5 w-3.5" aria-hidden="true" /> These {together.length} bills together are for this charge
-          </button>
-        ) : null}
+          <h3 className="mt-5 text-sm font-semibold">Candidates</h3>
+          {bills.isPending ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Loading…</p>
+            : !list.length ? <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">No mail matched this charge automatically. Search below.</p>
+              : (
+                <ul className="mt-2 space-y-3">
+                  {list.map((b) => <Candidate key={b.id} bill={b} busy={busy !== null} onOpen={(button) => open(b.mailId, button)} onDecide={(d) => void decide(b, d)} />)}
+                </ul>
+              )}
+
+          {(splits.data ?? []).filter((x) => x.rowIndexes.includes(row.index)).map((x) => (
+            <div key={x.mailId} className="finobix-card mt-3 p-3 text-sm">
+              <p className="break-words font-semibold">{x.subject || '(no subject)'}</p>
+              <p className="mt-1 text-xs">One bill of {formatPaise(x.totalPaise)} that rows {x.rowIndexes.map((i) => i + 1).join(' + ')} add up to. Were they all for this bill?</p>
+              <button type="button" className={`${btn} mt-2`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmSplit(statementId, x.rowIndexes, x.mailId))}>
+                <Check className="h-3.5 w-3.5" aria-hidden="true" /> Yes, link all {x.rowIndexes.length} charges
+              </button>
+            </div>
+          ))}
+
+          <form onSubmit={(ev) => void search(ev)} className="mt-6 space-y-2" aria-label="Search mail for this charge">
+            <h3 className="text-sm font-semibold">Search mail</h3>
+            <input className={FINOBIX_INPUT_CLASS} value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Words: merchant, order number, invoice…" aria-label="Words to search for" />
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="flex items-center gap-1">From <input type="date" className={FINOBIX_INPUT_CLASS} value={from} onChange={(e) => setFrom(e.currentTarget.value)} /></label>
+              <label className="flex items-center gap-1">To <input type="date" className={FINOBIX_INPUT_CLASS} value={to} onChange={(e) => setTo(e.currentTarget.value)} /></label>
+              <label className="flex items-center gap-1"><input type="checkbox" checked={anyAmount} onChange={(e) => setAnyAmount(e.currentTarget.checked)} /> Any amount</label>
+            </div>
+            <button type="submit" className={btn} disabled={busy !== null || (anyAmount && q.trim().length < 2)}>
+              <Search className="h-3.5 w-3.5" aria-hidden="true" /> Search
+            </button>
+            {anyAmount && q.trim().length < 2 ? <p className="text-xs text-[var(--color-ink-secondary)]">With any amount, type at least two letters to search for.</p> : null}
+          </form>
+          {hits ? (
+            hits.length ? (
+              <ul className="mt-3 space-y-3">
+                {hits.map((h) => (
+                  <li key={h.mailId} className="finobix-card p-3 text-sm">
+                    <MailLine bill={h} />
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <OpenMail onOpen={(button) => open(h.mailId, button)} />
+                      {known.has(h.mailId) ? <span className="text-xs text-[var(--color-ink-secondary)]">Already a candidate</span> : (
+                        <button type="button" className={btn} disabled={busy !== null} onClick={() => void pick(h)}>
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" /> This is the bill
+                        </button>
+                      )}
+                      <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={together.includes(h.mailId)} onChange={() => toggle(h.mailId)} /> One of several bills</label>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">Nothing found.{' '}
+              {anyAmount ? 'Widen the dates or change the words.' : `Only mail with this charge's amount (${formatPaise(row.amountPaise)}) was searched. To find another amount, tick "Any amount"; or widen the dates or change the words.`}
+            </p>
+          ) : null}
+          {together.length > 1 ? (
+            <button type="button" className={`${btn} mt-3`} disabled={busy !== null} onClick={() => void saveGroup(() => statementsApi.confirmCombined(statementId, row.index, together))}>
+              <Check className="h-3.5 w-3.5" aria-hidden="true" /> These {together.length} bills together are for this charge
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );
 }
 
-function MailLine({ bill }: { bill: BillSearchHit }) {
+function OpenMail({ onOpen }: { onOpen: (button: HTMLElement) => void }) {
+  return <button type="button" className={btn} onClick={(e) => onOpen(e.currentTarget)}><Mail className="h-3.5 w-3.5" aria-hidden="true" /> Open mail</button>;
+}
+
+function MailLine({ bill }: { bill: Omit<StatementBillSearchHit, 'foundInPdf'> & { foundInPdf?: boolean } }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`rounded-[4px] border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${BAND[bill.band]}`}>{bill.band} · {bill.score}</span>
         <span className="text-xs text-[var(--color-ink-secondary)]">{PROOF[bill.proof]}</span>
+        {bill.foundInPdf ? <span className="text-xs font-semibold">Found in PDF</span> : null}
       </div>
       <p className="mt-1 break-words font-semibold">{bill.mail.subject || '(no subject)'}</p>
       <p className="text-xs text-[var(--color-ink-secondary)]">{bill.mail.from} · {formatDay(bill.mail.date.slice(0, 10))}</p>
@@ -206,7 +270,7 @@ function MailLine({ bill }: { bill: BillSearchHit }) {
   );
 }
 
-function Candidate({ bill, busy, onDecide }: { bill: StatementRowBill; busy: boolean; onDecide: (d: 'confirm' | 'reject' | 'undo') => void }) {
+function Candidate({ bill, busy, onOpen, onDecide }: { bill: StatementRowBill; busy: boolean; onOpen: (button: HTMLElement) => void; onDecide: (d: 'confirm' | 'reject' | 'undo') => void }) {
   const { toast } = useToast();
   const faded = bill.status === 'rejected' || bill.ai?.verdict === 'different';
   return (
@@ -228,6 +292,7 @@ function Candidate({ bill, busy, onDecide }: { bill: StatementRowBill; busy: boo
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
+        <OpenMail onOpen={onOpen} />
         {bill.attachmentId ? (
           <button type="button" className={btn} onClick={() => void statementsApi.downloadBill(bill).catch((e: Error) => toast({ title: 'Download failed', description: e.message, variant: 'error' }))}>
             <Download className="h-3.5 w-3.5" aria-hidden="true" /> {bill.attachmentName ?? 'Download'}

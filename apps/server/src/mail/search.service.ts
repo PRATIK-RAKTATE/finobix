@@ -60,16 +60,17 @@ export function narrationTerms(text: string): string[] {
 export class MailSearch {
   constructor(private readonly c: MailCollections) {}
 
-  /** Mail that has all these words, in its text or a PDF attachment; true = in a PDF. */
-  private async withWords(userId: string, words: string[]): Promise<Map<string, boolean>> {
+  /** Mail that has all these words, in its text or a PDF attachment; true = in a PDF. `within`: only these mails. */
+  private async withWords(userId: string, words: string[], within?: string[]): Promise<Map<string, boolean>> {
     // Quoted: every word must be there. A mail just downloaded is only in the first index of mail_messages yet.
     const $text = { $search: words.map((w) => `"${w.replace(/["\\]/g, ' ').trim()}"`).join(' ') };
+    const only = within ? { _id: { $in: within } } : {};
     const [indexed, fresh] = await Promise.all([
       this.c.searchText.aggregate<{ _id: string; pdf: boolean }>([
-        { $match: { userId, $text } }, { $sort: { score: { $meta: 'textScore' } } }, { $limit: MAX_HITS },
+        { $match: { userId, ...only, $text } }, { $sort: { score: { $meta: 'textScore' } } }, { $limit: MAX_HITS },
         { $project: { pdf: { $and: words.map((w) => ({ $regexMatch: { input: '$pdf', regex: escapeRegex(w), options: 'i' } })) } } },
       ]).toArray(),
-      this.c.messages.find({ userId, $text } as Filter<MailMessage>, { projection: { _id: 1 }, limit: MAX_HITS }).toArray(),
+      this.c.messages.find({ userId, ...only, $text } as Filter<MailMessage>, { projection: { _id: 1 }, limit: MAX_HITS }).toArray(),
     ]);
     return new Map([...fresh.map((m): [string, boolean] => [m._id, false]), ...indexed.map((m): [string, boolean] => [m._id, m.pdf])]);
   }
@@ -90,7 +91,10 @@ export class MailSearch {
     // Ranges and dates are words here: a mail's text says them as they were typed.
     const words = q.ranges.length || q.dates.length ? q.raw.split(/\s+/) : q.words;
     const amounts = q.ranges.length || q.dates.length ? [] : q.amounts;
-    const [hits, ...numbers] = await Promise.all([words, ...amounts.map((a) => [a.raw])].map((w) => (w.length ? this.withWords(base.userId, w) : new Map<string, boolean>())));
+    // With dates, the words are looked up only in mail of those dates: MAX_HITS of a common word could all be from other years.
+    const within = base.date ? (await this.c.messages.find(base, { projection: { _id: 1 } }).toArray()).map((m) => m._id) : undefined;
+    if (within && !within.length) return [];
+    const [hits, ...numbers] = await Promise.all([words, ...amounts.map((a) => [a.raw])].map((w) => (w.length ? this.withWords(base.userId, w, within) : new Map<string, boolean>())));
     const all: object[] = amounts.map((a, i) => ({ $or: [{ 'match.amounts': a.paise }, { 'extract.amountPaise': a.paise }, { _id: { $in: [...numbers[i].keys()] } }] }));
     if (words.length) {
       // Also parts of words ("goog") in what the list shows.

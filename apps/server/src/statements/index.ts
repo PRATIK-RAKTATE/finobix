@@ -336,10 +336,10 @@ export async function createStatementsModule(options: {
   router.get('/:id/rows/:index/search', async (req, res) => {
     const { doc, rows, row } = await ownedRow(res.locals.user!.id, req.params.id, req.params.index);
     const q = parse(searchQuery, req.query);
-    const { scored } = await matcher.candidates(doc, row, rows, q);
+    const { scored, foundInPdf } = await matcher.candidates(doc, row, rows, q);
     ok(res, scored.slice(0, 30).map((s) => ({
       mailId: s.mailId, attachmentId: s.attachmentId, attachmentName: s.attachmentName, link: s.link, proof: s.proof,
-      score: s.score, band: s.band, reasons: s.reasons,
+      score: s.score, band: s.band, reasons: s.reasons, foundInPdf: foundInPdf.has(s.mailId),
       mail: { from: s.mail.from, fromEmail: s.mail.fromEmail, subject: s.mail.subject, date: s.mail.date.toISOString(), type: s.mail.type },
     })));
   });

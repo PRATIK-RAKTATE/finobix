@@ -4,9 +4,11 @@ import type { ForeignAmount } from '../finance/models.js';
 import type { EmailAccount } from '../email/models.js';
 import { EMAIL_SYNC_FLOOR } from '../email/services/sync.service.js';
 import type { MailMessage, MailSyncState, MailType } from '../mail/models.js';
+import type { MailSearch } from '../mail/search.service.js';
 import { ApiError } from '../shared/http.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens, merchantWords } from '../shared/merchant.js';
+import { escapeRegex } from '../shared/search-text.js';
 import { AiPausedError } from '../shared/ai-credits.js';
 import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isTransientAi } from './ai.js';
@@ -289,6 +291,8 @@ export class BillMatcher {
   private readonly mail: Collection<MailMessage>;
   private readonly mailboxes: Collection<EmailAccount>;
   private readonly syncs: Collection<MailSyncState>;
+  /** Full text search of the stored mail, set once the mail module exists; without it subject and sender are searched. */
+  mailSearch?: Pick<MailSearch, 'find'>;
 
   constructor(
     db: Db,
@@ -345,24 +349,20 @@ export class BillMatcher {
     const extractRange = variants.map((v) => ({ 'extract.amountPaise': { $gte: v - AMOUNT_SLACK_PAISE, $lte: v + AMOUNT_SLACK_PAISE } }));
     if (row.foreignAmount) extractRange.push({ 'extract.foreignAmount.currency': row.foreignAmount.currency, 'extract.foreignAmount.amountMinor': row.foreignAmount.amountMinor } as never);
     const tokens = merchantTokens(row.narration);
-    const base: Filter<MailMessage> = { userId: doc.userId, mailType: { $nin: NEVER_BILLS } };
+    const base = { userId: doc.userId, mailType: { $nin: NEVER_BILLS } };
+
+    const ofAmount = { $or: [...amountRange, ...extractRange] };
+    const foundInPdf = new Set<string>();
 
     const searching = !!window;
     const queries: Promise<MailLite[]>[] = [];
     if (window?.q) {
-      const words = window.q;
-      queries.push((this.mail.find({ ...base, date: dateRange, $text: { $search: words } } as Filter<MailMessage>, { projection: MAIL_PROJECTION, limit: 50 }).toArray() as Promise<MailLite[]>)
-        .catch((error: unknown) => {
-          // Without the mail text index (mail store off), match the words in subject and sender instead.
-          if (!/text index required/i.test(error instanceof Error ? error.message : '')) throw error;
-          const pattern = words.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-          return this.mail.find({ ...base, date: dateRange, $or: [{ subject: { $regex: pattern, $options: 'i' } }, { from: { $regex: pattern, $options: 'i' } }] }, { projection: MAIL_PROJECTION, limit: 50 }).toArray() as Promise<MailLite[]>;
-        }));
+      // Everything must hold: the words, the dates and (unless any amount was asked for) the amount.
+      queries.push(this.typed({ ...base, date: dateRange, ...(window.amountPaise ? ofAmount : {}) }, window.q, foundInPdf));
+    } else {
+      queries.push(this.mail.find({ ...base, date: dateRange, ...ofAmount }, { projection: MAIL_PROJECTION, limit: 100 }).toArray() as Promise<MailLite[]>);
     }
-    if (!window?.q || window.amountPaise) {
-      queries.push(this.mail.find({ ...base, date: dateRange, $or: [...amountRange, ...extractRange] }, { projection: MAIL_PROJECTION, limit: 100 }).toArray() as Promise<MailLite[]>);
-    }
-    if (refs.length) queries.push(this.mail.find({ ...base, 'match.refs': { $in: refs } }, { projection: MAIL_PROJECTION, limit: 20 }).toArray() as Promise<MailLite[]>);
+    if (refs.length && !window?.q) queries.push(this.mail.find({ ...base, 'match.refs': { $in: refs } }, { projection: MAIL_PROJECTION, limit: 20 }).toArray() as Promise<MailLite[]>);
     // No amount match (foreign currency, split payments): the merchant's own mail near the date, low confidence.
     if (!searching && tokens.length) {
       queries.push(this.mail.find({
@@ -388,8 +388,20 @@ export class BillMatcher {
     // A customer number fits every bill of that merchant: with two that fit, neither is proven.
     const byCustomer = scored.filter((s) => s.provenByRules && !s.refMatch);
     if (byCustomer.length > 1) for (const s of byCustomer) s.provenByRules = false;
-    scored.sort((a, b) => b.score - a.score);
-    return { scored, funnel: { inWindow, amountOrRef: found.size, kept: scored.filter((s) => s.score >= SHOW_FROM).length } };
+    scored.sort((a, b) => b.score - a.score || Number(foundInPdf.has(b.mailId)) - Number(foundInPdf.has(a.mailId)));
+    return { scored, foundInPdf, funnel: { inWindow, amountOrRef: found.size, kept: scored.filter((s) => s.score >= SHOW_FROM).length } };
+  }
+
+  /** Mail of `filter` that has everything the user typed; the ones that have it in a PDF are added to `foundInPdf`. */
+  private async typed(filter: Filter<MailMessage> & { userId: string }, text: string, foundInPdf: Set<string>): Promise<MailLite[]> {
+    if (!this.mailSearch) {
+      // The mail store is off: no text index, so the words are looked for in subject and sender.
+      const words = text.split(/\s+/).filter(Boolean).map((w) => ({ $regex: escapeRegex(w), $options: 'i' }));
+      return this.mail.find({ $and: [filter, ...words.map((w) => ({ $or: [{ subject: w }, { from: w }] }))] }, { projection: MAIL_PROJECTION, sort: { date: -1 }, limit: 50 }).toArray() as Promise<MailLite[]>;
+    }
+    const hits = await this.mailSearch.find(filter, text);
+    for (const h of hits) if (h.pdf) foundInPdf.add(h.id);
+    return this.mail.find({ userId: filter.userId, _id: { $in: hits.map((h) => h.id) } }, { projection: MAIL_PROJECTION }).toArray() as Promise<MailLite[]>;
   }
 
   /** The references that the user's mail repeats over more than one billing cycle. */

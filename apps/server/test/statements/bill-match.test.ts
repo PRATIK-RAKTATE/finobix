@@ -3,6 +3,8 @@ import { after, before, test } from 'node:test';
 import { MongoClient, type Db } from 'mongodb';
 import { amountsIn, invoiceLinks, last4In, MATCH_VERSION, refsIn, senderDomain } from '../../src/mail/match-index.js';
 import { BillMatcher, billCollections, merchantKeyOf, rowKeys, rowRefs, type BillCollections } from '../../src/statements/bill-matcher.js';
+import { mailCollections } from '../../src/mail/models.js';
+import { MailSearch } from '../../src/mail/search.service.js';
 import { AccountsService } from '../../src/accounts/service.js';
 import { CryptoService } from '../../src/email/services/crypto.service.js';
 import { merchantHit, merchantTokens } from '../../src/shared/merchant.js';
@@ -79,6 +81,7 @@ test('row helpers: merchant words without gateways, refs from narration, stable 
 
 let client: MongoClient;
 let db: Db;
+let search: MailSearch;
 let c: StatementCollections & BillCollections;
 const DAY = 86_400_000;
 const at = (date: string, days = 0) => new Date(Date.parse(`${date}T10:00:00Z`) + days * DAY);
@@ -88,6 +91,7 @@ before(async () => {
   client = await MongoClient.connect(uri);
   db = client.db(`finobix_bills_${process.pid}_${Date.now()}`);
   c = { ...await statementCollections(db), ...await billCollections(db) };
+  search = new MailSearch(await mailCollections(db));
 });
 after(async () => { if (client) { await db.dropDatabase(); await client.close(); } });
 
@@ -205,7 +209,6 @@ test('the AI confirms only what its checks pass; a reference match confirms; the
 
 test('research: a word search finds mail the automatic match could not, scored the same way', { skip }, async () => {
   const doc = await statement('u4', [{ date: '2026-09-26', narration: 'NAS.COM* MARKETING SCHMIDDLETOWN', ref: null, direction: 'debit', amountPaise: 137056 }]);
-  await db.collection('mail_messages').createIndex({ userId: 1, subject: 'text', textHead: 'text' });
   await db.collection('mail_messages').insertOne(mail('u4', { date: at('2026-09-26'), from: 'billing@registrar.example', subject: 'Domain renewal receipt', text: 'USD 15.98 paid', body: '' }) as never);
   const matcher = new BillMatcher(db, c, null);
   const rows = await c.rows.find({ statementId: doc._id }).toArray();
@@ -213,6 +216,74 @@ test('research: a word search finds mail the automatic match could not, scored t
   const found = await matcher.candidates(doc, rows[0], rows, { q: 'domain renewal', from: '2026-09-20', to: '2026-10-05' });
   assert.equal(found.scored.length, 1);
   assert.equal(found.scored[0].mail.subject, 'Domain renewal receipt');
+});
+
+/** What the indexer keeps of a mail for text search. */
+const indexText = (m: { _id: string; userId: string; subject: string }, text: { body?: string; pdf?: string }) =>
+  db.collection('mail_search').insertOne({ _id: m._id, userId: m.userId, pdf: text.pdf ?? '', body: `${m.subject}\n${text.body ?? ''}` } as never);
+
+test('typed search: every word, the dates and the amount must hold; PDF text counts; only the own mail', { skip }, async () => {
+  const user = 'typed';
+  const doc = await statement(user, [{ date: '2026-10-14', narration: 'POS 1234 SOMEWHERE', ref: '628709911111', direction: 'debit', amountPaise: 59900 }]);
+  const day = at('2026-10-14');
+  const add = async (owner: string, subject: string, body: string, text: { pdf?: string } = {}, date = day, type = 'receipt') => {
+    const m = mail(owner, { date, from: 'x@shop.example', subject, body, type });
+    await db.collection('mail_messages').insertOne(m as never);
+    await indexText(m, { body, ...text });
+  };
+  await add(user, 'In the PDF', 'Rs 599.00', { pdf: 'Airtel broadband zebra' });
+  await add(user, 'Airtel broadband', 'Rs 599.00');
+  await add(user, 'Airtel only', 'Rs 599.00');
+  await add(user, 'Airtel broadband dearer', 'Rs 799.00');
+  await add(user, 'Airtel broadband old', 'Rs 599.00', {}, at('2026-10-14', -90));
+  await add(user, 'Airtel broadband code', 'Rs 599.00', {}, day, 'otp_security');
+  await add(user, 'Same reference', 'Ref 628709911111');
+  await add('typed-other', 'Airtel broadband zebra', 'Rs 599.00', { pdf: 'zebra' });
+  const matcher = new BillMatcher(db, c, null);
+  matcher.mailSearch = search;
+  const rows = await c.rows.find({ statementId: doc._id }).toArray();
+  const look = async (q: string, over = {}) => {
+    const { scored, foundInPdf } = await matcher.candidates(doc, rows[0], rows, { q, from: '2026-09-09', to: '2026-10-24', amountPaise: 59900, ...over });
+    return scored.map((s) => s.mail.subject + (foundInPdf.has(s.mailId) ? ' (pdf)' : ''));
+  };
+  assert.deepEqual(await look('zebra'), ['In the PDF (pdf)']);
+  assert.deepEqual(await look('airtel broadband'), ['In the PDF (pdf)', 'Airtel broadband'], 'equal scores: PDF first');
+  assert.deepEqual((await look('airtel broadband', { amountPaise: undefined })).sort(), ['Airtel broadband', 'Airtel broadband dearer', 'In the PDF (pdf)']);
+  assert.deepEqual(await look('799'), [], 'another amount needs "Any amount"');
+  assert.deepEqual(await look('airtel 799', { amountPaise: undefined }), ['Airtel broadband dearer']);
+  assert.deepEqual(await look('airtel broadband', { from: '2026-07-01', to: '2026-07-31' }), ['Airtel broadband old']);
+  matcher.mailSearch = undefined;
+  assert.deepEqual(await look('airtel broadband'), ['Airtel broadband'], 'mail store off: subject and sender');
+});
+
+test('typed search: a foreign charge finds its exact foreign bill', { skip }, async () => {
+  const doc = await statement('typed-usd', [{ date: '2026-10-14', narration: 'CLOUDCO', ref: null, direction: 'debit', amountPaise: 168000, foreignAmount: { currency: 'USD', amountMinor: 2000, decimals: 2 } }]);
+  for (const amountMinor of [2000, 3000]) {
+    const m = { ...mail('typed-usd', { date: at('2026-10-14'), from: 'x@cloudco.example', subject: `Cloudco ${amountMinor}` }), extract: { amountPaise: null, foreignAmount: { currency: 'USD', amountMinor, decimals: 2 } } };
+    await db.collection('mail_messages').insertOne(m as never);
+    await indexText(m, {});
+  }
+  const matcher = new BillMatcher(db, c, null);
+  matcher.mailSearch = search;
+  const rows = await c.rows.find({ statementId: doc._id }).toArray();
+  const { scored } = await matcher.candidates(doc, rows[0], rows, { q: 'cloudco', amountPaise: 168000 });
+  assert.deepEqual(scored.map((s) => s.mail.subject), ['Cloudco 2000']);
+});
+
+test('typed search: a common word in a large mailbox does not push the right mail out', { skip }, async () => {
+  const doc = await statement('big-box', [{ date: '2026-10-14', narration: 'SHOP', ref: null, direction: 'debit', amountPaise: 45600 }]);
+  const old = Array.from({ length: 2500 }, () => mail('big-box', { date: at('2026-10-14', -400), from: 'x@shop.example', subject: 'order order order' }));
+  const right = mail('big-box', { date: at('2026-10-14'), from: 'x@shop.example', subject: 'Receipt', body: 'Rs 456.00' });
+  await db.collection('mail_messages').insertMany([...old, right] as never[]);
+  await db.collection('mail_search').insertMany([...old.map((m) => ({ _id: m._id, userId: m.userId, pdf: 'order order', body: 'order order order' })),
+    { _id: right._id, userId: 'big-box', pdf: '', body: `your order ${'and other words '.repeat(50)}` }] as never[]);
+  const matcher = new BillMatcher(db, c, null);
+  matcher.mailSearch = search;
+  const rows = await c.rows.find({ statementId: doc._id }).toArray();
+  for (const amountPaise of [45600, undefined]) {
+    const { scored } = await matcher.candidates(doc, rows[0], rows, { q: 'order', amountPaise });
+    assert.deepEqual(scored.map((s) => s.mailId), [right._id]);
+  }
 });
 
 test('rules results are saved for every charge before the AI runs, and a failing AI never leaves rows unchecked', { skip }, async () => {
