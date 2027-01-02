@@ -32,6 +32,38 @@ test('card digits: masked phone and customer numbers are not cards; common accou
   assert.deepEqual(last4In('your account ...1234 was debited'), ['1234']);
 });
 
+test('amounts: whole rupees before punctuation, one decimal, currency after, and amount labels', () => {
+  for (const [text, paise] of [
+    ['Total ₹499.', 49900], ['Total ₹499, paid by UPI', 49900], ['1499 INR', 149900], ['₹ 2,500.5', 250050], ['Amount paid: 499', 49900],
+    ['Rs. 499/-', 49900], ['Total ₹1,23,456.78.', 12345678],
+  ] as const) assert.deepEqual(amountsIn(text), [paise], text);
+  for (const text of ['Win ₹1.5 lakh', '₹499.567', 'Amount paid: 499 USD', 'Amount: 499 points', 'Total: 3 items']) assert.deepEqual(amountsIn(text), [], text);
+  assert.deepEqual(amountsIn('Qty 2 INR 500'), [50000], 'the quantity is not an amount');
+});
+
+test('card digits: dotted cards are read, a year after "account" is not a card', () => {
+  assert.deepEqual(last4In('Mastercard •••• 1234'), ['1234']);
+  assert.deepEqual(last4In('Your account 2026 summary. Credit card 2025 offers'), []);
+  assert.deepEqual(last4In('Card ending 2026, A/c XX2025'), ['2026', '2025'], 'a real card can look like a year');
+});
+
+test('company names on statements match the brand in the mail; short brands match only as whole words', () => {
+  for (const [narration, sender] of [
+    ['RAZ*BUNDL TECHNOLOGIES BANGALORE', 'swiggy.in noreply@swiggy.in Swiggy'],
+    ['ANI TECHNOLOGIES PVT LTD', 'olacabs.com noreply@olacabs.com'],
+    ['UPI-OLA-OLAMONEY@AXIS', 'noreply@olacabs.com Ola'],
+    ['AMZN MKTP IN', 'auto-confirm@amazon.in'],
+    ['IND*ONE97 COMMUNICATIONS', 'noreply@paytm.com'],
+    ['JIO PREPAID RECHARGE', 'donotreply@jio.com'],
+    ['SWIGGY', 'Bundl Technologies Pvt Ltd'],
+  ]) assert.ok(merchantHit(merchantTokens(narration), sender), `${narration} ↔ ${sender}`);
+  assert.equal(merchantHit(merchantTokens('OLA'), 'offers@cocacola.com'), undefined);
+  assert.equal(merchantHit(merchantTokens('COLABS'), 'noreply@ola.com Ola'), undefined);
+  assert.equal(merchantHit(merchantTokens('ANI TECHNOLOGIES'), 'Zeta Technologies'), undefined);
+  // Saved with the user's confirmed senders: must not change.
+  assert.equal(merchantKeyOf('RAZ*BUNDL TECHNOLOGIES BANGALORE'), 'bundl technologies');
+});
+
 test('row helpers: merchant words without gateways, refs from narration, stable keys for identical rows', () => {
   assert.deepEqual(merchantTokens('EMI RAZ*Hashlabs India PriGurgaon'), ['hashlabs', 'prigurgaon']);
   assert.deepEqual(merchantTokens('WWW AIRTEL IN SINEW DELHI'), ['airtel', 'sinew']);
@@ -117,6 +149,23 @@ test('a receipt before the charge is excluded, a bill weeks before is kept, othe
   assert.equal(row.billMatch.funnel.kept, 2);
 });
 
+test('another card number never hides a bill of the same shop and amount; a short brand finds only its own mail', { skip }, async () => {
+  const doc = await statement('u-brand', [
+    { date: '2026-10-14', narration: 'RAZ*BUNDL TECHNOLOGIES', ref: null, direction: 'debit', amountPaise: 49900 },
+    { date: '2026-10-14', narration: 'OLA', ref: null, direction: 'debit', amountPaise: 24900 },
+  ]);
+  await db.collection('mail_messages').insertMany([
+    mail('u-brand', { date: at('2026-10-14'), from: 'noreply@swiggy.in', subject: 'Your order', body: 'Total ₹499. Card XX9999' }),
+    mail('u-brand', { date: at('2026-10-14'), from: 'news@othershop.in', subject: 'Your order', body: 'Total ₹499. Card XX9999' }),
+    mail('u-brand', { date: at('2026-10-14'), from: 'noreply@olacabs.com', subject: 'Your ride', body: 'Fare ₹249.' }),
+  ] as never[]);
+  await new BillMatcher(db, c, null).matchStatement(doc);
+  const bills = await billsOf(doc._id);
+  assert.deepEqual(bills.map((b) => [b.rowIndex, b.mail.fromEmail, b.status]).sort(), [[0, 'noreply@swiggy.in', 'candidate'], [1, 'noreply@olacabs.com', 'candidate']]);
+  const rows = await c.rows.find({ statementId: doc._id }).sort({ index: 1 }).toArray() as never as { billMatch: { funnel: { amountOrRef: number } } }[];
+  assert.equal(rows[1].billMatch.funnel.amountOrRef, 1, 'a short name does not pull in every mail near the date');
+});
+
 test('the AI confirms only what its checks pass; a reference match confirms; the user wins over a recheck', { skip }, async () => {
   const doc = await statement('u3', [
     { date: '2026-10-01', narration: 'BSNL 628709907000 UTILITIES', ref: null, direction: 'debit', amountPaise: 483700 },
@@ -142,7 +191,8 @@ test('the AI confirms only what its checks pass; a reference match confirms; the
   assert.equal(good.status, 'confirmed');
   assert.equal(good.decidedBy, 'ai');
   assert.deepEqual(good.ai?.checks, []);
-  assert.equal(bills.find((b) => b.mail.subject === 'Another order'), undefined, 'a different card number drops it below 30');
+  const other = bills.find((b) => b.mail.subject === 'Another order')!;
+  assert.deepEqual([other.band, other.status], ['low', 'candidate'], 'a different card number keeps it low, but same shop and amount stay visible');
   assert.ok(verifier.calls.every((call) => !/PAYMENT RECEIVED/.test(call.row.narration)), 'credits are never matched');
 
   // The user rejects the AI's choice; a recheck keeps it rejected and does not ask the AI again for an unchanged set.

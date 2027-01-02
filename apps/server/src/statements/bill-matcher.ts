@@ -6,7 +6,7 @@ import { EMAIL_SYNC_FLOOR } from '../email/services/sync.service.js';
 import type { MailMessage, MailSyncState, MailType } from '../mail/models.js';
 import { ApiError } from '../shared/http.js';
 import type { AccountsService } from '../accounts/service.js';
-import { merchantHit, merchantTokens } from '../shared/merchant.js';
+import { merchantHit, merchantTokens, merchantWords } from '../shared/merchant.js';
 import { AiPausedError } from '../shared/ai-credits.js';
 import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isTransientAi } from './ai.js';
@@ -121,7 +121,11 @@ export function rowKeys(rows: Pick<StoredRow, 'date' | 'amountPaise' | 'directio
 /** Regex for senders whose address may contain one of these merchant words, glued words included (prefixes of 4+). */
 function senderPattern(tokens: string[]): string {
   const parts = new Set<string>();
-  for (const t of tokens) for (let n = 4; n <= t.length; n++) parts.add(t.slice(0, n).replace(/[^a-z0-9]/g, ''));
+  for (const t of tokens) {
+    // "ola" starts a word of the address (olacabs.com); it is not in "cola".
+    if (t.length < 4) parts.add(`\\b${t}`);
+    for (let n = 4; n <= t.length; n++) parts.add(t.slice(0, n).replace(/[^a-z0-9]/g, ''));
+  }
   return [...parts].filter(Boolean).join('|');
 }
 
@@ -161,7 +165,7 @@ export type MatchContext = {
   customerNumbers: ReadonlySet<string>;
 };
 
-export const merchantKeyOf = (narration: string) => merchantTokens(narration).join(' ') || null;
+export const merchantKeyOf = (narration: string) => merchantWords(narration).join(' ') || null;
 
 export type Scored = Omit<RowBill, '_id' | 'userId' | 'statementId' | 'rowKey' | 'rowIndex' | 'merchantKey' | 'group' | 'status' | 'decidedBy' | 'source' | 'ai' | 'updatedAt'> & {
   refMatch: boolean;
@@ -247,6 +251,8 @@ export function scoreCandidate(
   else if (mail.mailType === 'card_alert' || mail.mailType === 'bank_alert') { proof = 'payment_alert'; score += 1; }
 
   score = Math.max(0, Math.min(100, score));
+  // Another card number in the mail (a saved card, a footer) lowers a bill of the same shop and amount, but never hides it.
+  if (exactAmount && hit && inWindow) score = Math.max(score, SHOW_FROM);
   return {
     mailId: mail._id, attachmentId: proof === 'invoice_pdf' ? stored!.id : null, attachmentName: proof === 'invoice_pdf' ? stored!.filename : null,
     link, proof, score, band: bandOf(score), reasons,
@@ -655,7 +661,7 @@ export class BillMatcher {
       if (row.direction === 'debit' && merchant && !done.has(keys[i])) byMerchant.set(merchant, [...byMerchant.get(merchant) ?? [], row]);
     }
     const out: { mailId: string; subject: string; from: string; rowIndexes: number[]; totalPaise: number }[] = [];
-    for (const [merchant, all] of byMerchant) {
+    for (const all of byMerchant.values()) {
       const list = all.slice(0, 12);
       const groups = list.flatMap((a, i) => list.slice(i + 1).flatMap((b, j) => [[a, b], ...list.slice(i + j + 2).map((c) => [a, b, c])]));
       const totals = new Map(groups.map((g) => [g.reduce((n, r) => n + r.amountPaise, 0), g]));
@@ -667,7 +673,7 @@ export class BillMatcher {
       }, { projection: MAIL_PROJECTION, limit: 50 }).toArray() as MailLite[];
       for (const m of mails) {
         const total = this.billAmounts(m).find((a) => totals.has(a));
-        if (total === undefined || !merchantHit(merchant.split(' '), `${m.fromEmail} ${m.from} ${m.extract?.merchant ?? ''}`)) continue;
+        if (total === undefined || !merchantHit(merchantTokens(list[0].narration), `${m.fromEmail} ${m.from} ${m.extract?.merchant ?? ''}`)) continue;
         out.push({ mailId: m._id, subject: m.subject, from: m.from, rowIndexes: totals.get(total)!.map((r) => r.index), totalPaise: total });
       }
     }

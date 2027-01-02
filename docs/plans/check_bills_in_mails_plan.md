@@ -71,7 +71,7 @@ Each surviving mail gets points; the total (capped at 100) is its **confidence**
 | Exact amount in the mail body or `extract` | +30 |
 | Amount ±₹1, ±5 % foreign, or sum-of-lines | +15 |
 | Card/account last 4 of the statement found in the mail (`extract.accountLast4` or "ending 5270") | +20 |
-| A **different** card/account last 4 in the mail | −40 |
+| A **different** card/account last 4 in the mail | −40, but never below 30 when the shop, amount and date fit |
 | Merchant match: narration token vs sender domain / `extract.merchant` / alias table (gateways `RAZ*`, `PAYU*`, `EBZ*`, `CYBS`, `WWW`, city names stripped) | +20 |
 | Date: mail on the row date or the day after +10, each further day −1 (min 0) | 0…+10 |
 | Proof type: tax invoice/invoice PDF +10, receipt mail +6, order confirmation +3, bank/card alert +1 | +1…+10 |

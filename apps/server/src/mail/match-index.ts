@@ -7,7 +7,7 @@ import type { MailStore } from './store.service.js';
  * Bill-matching keys of a mail, computed without AI from the subject, body and PDF attachments.
  * Bump MATCH_VERSION when the extraction changes: mail with an older version is indexed again.
  */
-export const MATCH_VERSION = 2;
+export const MATCH_VERSION = 3;
 
 export type MailMatch = {
   v: number;
@@ -32,15 +32,29 @@ const MAX_PDF_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS = 3;
 const BATCH = 25;
 
-/** Amounts in paise: ₹/Rs/INR and plain "1,23,456.78" numbers (2 decimals) or currency-marked whole rupees. */
+const RUPEES = String.raw`(\d{1,3}(?:,\d{2,3})+|\d{1,9})`;
+/** The number ends here: "₹499." and "₹499, paid" do, "₹499.567" and "₹12345,678" do not. */
+const NUMBER_END = String.raw`(?!\d|[.,]\d)`;
+/** Paise after whole rupees; "₹1.5 lakh" is not ₹1.50. */
+const PAISE = String.raw`(?:\.(\d{2}|\d(?!\d|\s*(?:lakh|lac|cr|k\b))))?`;
+const AMOUNT_FORMS = [
+  // ₹499 · Rs. 2,500.5 · INR 1499
+  new RegExp(String.raw`(?:₹|rs\.?|inr)\s*${RUPEES}${PAISE}${NUMBER_END}`, 'gi'),
+  // 1499 INR, but not the quantity in "2 INR 500"
+  new RegExp(String.raw`(?<![\d.,])${RUPEES}${PAISE}\s*(?:inr|rupees)\b(?!\s*[.:]?\s*\d)`, 'gi'),
+  // Amount paid: 499, without a currency, but not "Amount paid: 499 USD" or "Amount: 499 points"
+  new RegExp(String.raw`\b(?:amount|amt|grand total|total (?:paid|amount|payable|due))(?: (?:paid|payable|due|charged|debited|received))?\s*:\s*${RUPEES}${PAISE}${NUMBER_END}(?![a-z/-]|\s*(?:[%$€£]|usd|eur|gbp|aed|sgd|cad|aud|jpy|dollars?|euros?|pounds?|points?|coins?|miles|items?)(?![a-z]))`, 'gi'),
+];
+
+/** Amounts in paise: plain "1,23,456.78" numbers (2 decimals), and whole or part rupees with a currency or an amount label. */
 export function amountsIn(text: string): number[] {
   const found = new Set<number>();
   const unglued = text.replace(/\d{1,2}[/-]\d{1,2}[/-]\d{4}/g, ' ');
   for (const m of unglued.matchAll(/(?<![\d.])(\d{1,3}(?:,\d{2,3})+|\d{1,9})\.(\d{2})(?!\d)/g)) {
     found.add(Number(m[1].replace(/,/g, '')) * 100 + Number(m[2]));
   }
-  for (const m of unglued.matchAll(/(?:₹|rs\.?|inr)\s*(\d{1,3}(?:,\d{2,3})+|\d{1,9})(?![\d.,])/gi)) {
-    found.add(Number(m[1].replace(/,/g, '')) * 100);
+  for (const form of AMOUNT_FORMS) {
+    for (const m of unglued.matchAll(form)) found.add(Number(m[1].replace(/,/g, '')) * 100 + Number((m[2] ?? '').padEnd(2, '0')));
   }
   found.delete(0);
   return [...found];
@@ -55,14 +69,17 @@ export function refsIn(text: string): string[] {
   return [...refs].slice(0, 100);
 }
 
-/** XX1234, ending 1234, card no. 1234, A/c X9876, A/c no. 1234, account ...1234. */
-const ACCOUNT_DIGITS = /(?:\b(?:a\/c|acct|account|card)\s*(?:no\.?|number)?\s*:?\s*[x*.]*|x{2,}|\*{2,}|\bending(?: in| with)?)\s*(\d{4})\b/gi;
+/** XX1234, •••• 1234, ending 1234, card no. 1234, A/c X9876, A/c no. 1234, account ...1234. */
+const ACCOUNT_DIGITS = /(?:\b(?:a\/c|acct|account|card)\s*(?:no\.?|number)?\s*:?\s*[x*.]*|x{2,}|\*{2,}|[•●·∙]{2,}|\bending(?: in| with)?)\s*(\d{4})\b/gi;
+/** "Your account 2026 summary", "Credit card 2025 offers": a year, unless it is masked or labelled as a number. */
+const YEAR_AFTER_WORD = /^(?:a\/c|acct|account|card)\s*(?:19|20)\d{2}$/i;
 /** The words right before a masked number that say it is a phone or customer number. */
 const NOT_AN_ACCOUNT = /\b(?:mobile|phone|mob|tel|contact|customer|consumer|cust|crn)\b(?:\s*(?:no|number|id)\b\.?)?[^.,;\n\d]{0,25}$/i;
 
 export function last4In(text: string): string[] {
   const out = new Set<string>();
   for (const m of text.matchAll(ACCOUNT_DIGITS)) {
+    if (YEAR_AFTER_WORD.test(m[0])) continue;
     // "Registered mobile XXXXXX4321", "Customer ID XXXX9999": masked, but not a card or account.
     if (!NOT_AN_ACCOUNT.test(text.slice(Math.max(0, m.index - 40), m.index))) out.add(m[1]);
   }

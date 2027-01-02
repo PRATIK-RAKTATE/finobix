@@ -8,6 +8,11 @@ const AMOUNT = /(?:₹|\brs\.?|\binr\b|\$|€|£|\busd\b)\s*\d|\d[\d,]*\.\d{2}\b
 const TOTAL_WORDS = /\b(?:grand total|total|amount|paid|payable|debited|charged|premium|net payable|balance due|bill amount)\b/i;
 /** Words that only payment / bill mail uses. Promotions say "₹499 off" but not "amount paid". */
 const PAYMENT_WORDS = /\b(?:paid|debited|charged|invoice|receipt|grand total|order total|total (?:paid|amount|payable|due)|amount (?:paid|payable|due|charged|debited)|payment (?:of|received|successful|confirmed|done)|premium (?:paid|receipt)|txn|transaction (?:id|ref|reference|no))\b/i;
+/** A line that starts as the total of a receipt: "Total ₹499", "Total: ₹499", "Trip fare ₹249". */
+const TOTAL_LINE = /^\W*(?:(?:bill |trip |ride )?total|(?:trip |ride )?fare)\b(?! (?:savings?|discount|cashback|off)\b)/i;
+/** Words of a receipt that can stand on another line than its amount. */
+const RECEIPT_PHRASE = /\b(?:thank(?:s| you) for (?:your |the )?(?:purchase|order|payment|booking|ride|trip)|you rode with|your (?:ride|trip) with)\b/i;
+const PROMO_LINE = /\b(?:off|save|savings?|discount|cashback|coupon|offers?|up ?to|above|starting|from)\b/i;
 const BILL_FILE = /invoice|receipt|bill|statement|premium|tax|payment/i;
 
 /** Lines that carry an amount next to a total-like word, in order, without repeats. */
@@ -45,10 +50,12 @@ export function classifyText(text: string, budget = 1500): string {
 }
 
 /**
- * Safety net for the sorting step: a mail that shows an amount with payment words, or carries a
- * bill-like file, is read anyway when the model called it non-financial.
+ * Safety net for the sorting step: a mail that shows an amount with payment words, a receipt's total,
+ * or carries a bill-like file, is read anyway when the model called it non-financial.
  */
 export function looksLikePayment(text: string, attachmentNames: string[]): boolean {
   if (attachmentNames.some(name => /\.pdf$/i.test(name) && BILL_FILE.test(name))) return true;
-  return text.split('\n').some(line => AMOUNT.test(line) && PAYMENT_WORDS.test(line));
+  const receipt = RECEIPT_PHRASE.test(text);
+  return text.split('\n').some((line, i, lines) => AMOUNT.test(line) && (PAYMENT_WORDS.test(line)
+    || (!PROMO_LINE.test(line) && (receipt || TOTAL_LINE.test(line) || /^\W*total\W*$/i.test(lines[i - 1] ?? '')))));
 }

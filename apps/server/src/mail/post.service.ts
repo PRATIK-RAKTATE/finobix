@@ -3,7 +3,7 @@ import type { Collection, Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
 import type { TransactionDoc } from '../finance/models.js';
 import type { NewTransaction, TransactionsService } from '../finance/transactions.service.js';
-import { merchantHit, merchantTokens } from '../shared/merchant.js';
+import { merchantHit, merchantTokens, merchantWords } from '../shared/merchant.js';
 import { istDate } from './pipeline.service.js';
 import type { MailCollections, MailMessage, MailPosting, MailType } from './models.js';
 
@@ -84,7 +84,7 @@ function agreement(receipt: NewTransaction, t: Pick<TransactionDoc, 'reference' 
   const words = merchantTokens(t.counterparty ?? '');
   if (merchantHit(words, `${receipt.counterparty ?? ''} ${sender}`)) return points + 2;
   // Two names without a common word are two merchants; a UPI ID often does not name the merchant at all.
-  const named = words.length > 0 && !t.counterparty!.includes('@') && merchantTokens(receipt.counterparty ?? '').length > 0;
+  const named = merchantWords(t.counterparty ?? '').length > 0 && !t.counterparty!.includes('@') && merchantWords(receipt.counterparty ?? '').length > 0;
   return named && points < 4 ? null : points;
 }
 

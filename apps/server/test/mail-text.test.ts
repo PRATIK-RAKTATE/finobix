@@ -63,4 +63,6 @@ test('payment mail is read even when the sorter calls it non-financial; promotio
   assert.equal(looksLikePayment('Hello', ['Invoice_Dec.pdf']), true);
   assert.equal(looksLikePayment('Flat ₹200 off on orders above ₹999! Shop now', []), false);
   assert.equal(looksLikePayment('Your weekly newsletter', ['logo.png']), false);
+  for (const text of ['Thank you for your purchase\nTotal ₹499', 'Total: ₹499', 'Total\n₹499', 'You rode with Ola\n₹249']) assert.equal(looksLikePayment(text, []), true, text);
+  for (const text of ['Total savings ₹500', 'Thank you for your order! Get ₹200 off next time', 'New arrivals\n₹499']) assert.equal(looksLikePayment(text, []), false, text);
 });
