@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Download, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Download, RotateCcw, Search, X } from 'lucide-react';
 import type { StatementExtraction, StatementRow } from '@finobix/contracts';
 import { StatementReconciliation } from '../components/statements/StatementReconciliation';
 import { StatementAccount } from '../components/statements/StatementAccount';
@@ -14,6 +14,7 @@ import { requestBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatPaise } from '../lib/money';
 import { isInProgress, statementsApi } from '../lib/statements';
+import { searchRows } from '../lib/statementSearch';
 import { BillCell, RowBillsPanel } from '../components/statements/RowBills';
 
 const POLL_MS = 4_000;
@@ -24,6 +25,7 @@ export function StatementDetailPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<'all' | 'flagged' | 'has_bill' | 'missing_bill'>('all');
+  const [search, setSearch] = useState('');
   const [openRow, setOpenRow] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -42,7 +44,8 @@ export function StatementDetailPage() {
     enabled: !!extraction && extraction.rowCount > 0,
   });
   const allRows = useMemo(() => rows.data ?? [], [rows.data]);
-  const shown = allRows.filter((r) => filter === 'all' || (filter === 'flagged' ? r.flags.length > 0
+  const found = useMemo(() => searchRows(allRows, search), [allRows, search]);
+  const shown = found.filter((r) => filter === 'all' || (filter === 'flagged' ? r.flags.length > 0
     : filter === 'has_bill' ? r.bill?.state === 'found' : r.bill !== null && r.bill.state !== 'found' && r.bill.state !== 'no_email'));
   /** Automatic matching; without it the Bill column still opens the mail search. */
   const auto = !!statement.data?.billMatching;
@@ -166,6 +169,23 @@ export function StatementDetailPage() {
             </label>
           </div>
         </div>
+        {allRows.length ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-0 flex-1 basis-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-ink-secondary)]" aria-hidden="true" />
+              <input
+                type="text" inputMode="search" enterKeyHint="search" className={`${FINOBIX_INPUT_CLASS} !pl-9 !pr-9`} value={search} onChange={(ev) => setSearch(ev.currentTarget.value)}
+                placeholder="Merchant, reference, 500, 500-1000, 12 dec…" aria-label="Search this statement"
+              />
+              {search ? (
+                <button type="button" className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]" onClick={() => setSearch('')} aria-label="Clear the search">
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            <p role="status" className="text-sm tabular-nums text-[var(--color-ink-secondary)]">{search.trim() || filter !== 'all' ? `${shown.length} of ${allRows.length} rows` : ''}</p>
+          </div>
+        ) : null}
         {showBills && bills ? (
           <p className="text-sm text-[var(--color-ink-secondary)]">
             Bills in mail: <span className="font-semibold text-[var(--color-ink-primary)]">{bills.withBill} of {bills.debitRows} charges</span>
@@ -183,6 +203,13 @@ export function StatementDetailPage() {
           <SkeletonRows rows={Math.min(e.rowCount, 12)} />
         ) : rows.isError ? (
           <ErrorBanner title="Could not load the transactions" message={rows.error.message} onRetry={() => void rows.refetch()} />
+        ) : search.trim() && !shown.length ? (
+          <EmptyState
+            icon={<Search className="h-5 w-5" aria-hidden="true" />}
+            title="No rows match"
+            description={`Nothing in ${filter === 'all' ? 'this statement' : 'the rows shown'} matches "${search.trim()}".`}
+            action={<button type="button" className={FINOBIX_SECONDARY_BTN_CLASS} onClick={() => { setSearch(''); setFilter('all'); }}>Show all rows</button>}
+          />
         ) : (
           <RowsTable rows={shown} showBalance={allRows.some((r) => r.balancePaise !== null)} auto={auto} onOpenBill={showBills ? setOpenRow : null} />
         )}

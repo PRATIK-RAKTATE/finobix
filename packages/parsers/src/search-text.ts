@@ -1,4 +1,4 @@
-/** What a person typed in a search box: words, amounts and dates. Used by the transaction and the mail search. */
+/** What a person typed in a search box: words, amounts and dates. Used by the transaction, mail and statement search. */
 export type SearchAmount = { raw: string; paise: number; digits: string; /** "₹50" and "50.00" mean that amount only; "50" also its neighbours. */ exact: boolean };
 export type SearchQuery = {
   raw: string;
@@ -49,9 +49,9 @@ export function parseSearch(input: string, now = new Date()): SearchQuery {
   };
   take(/(?<![\w.])(\d{4})-(\d{1,2})-(\d{1,2})(?![\w.])/g, (m) => period(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   take(/(?<![\w.])(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?![\w.])/g, (m) => latest(m[3], Number(m[2]) - 1, Number(m[1])));
-  take(new RegExp(`(?<![\\w.,₹])(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTHS})(?:,?\\s+(20\\d{2}))?(?!\\w)`, 'g'), (m) => latest(m[3], monthIndex(m[2]), Number(m[1])));
-  take(new RegExp(`(?<!\\w)(${MONTHS})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?(?![\\w.,]\\d|\\w)`, 'g'), (m) => latest(m[3], monthIndex(m[1]), Number(m[2])));
-  take(new RegExp(`(?<!\\w)(${MONTHS})(?:\\s+(20\\d{2}))?(?!\\w)`, 'g'), (m) => latest(m[2], monthIndex(m[1])));
+  take(new RegExp(`(?<![\\w.,₹])(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTHS})(?:,?\\s+(20\\d{2}))?(?!\\w)`, 'g'), (m) => latest(m[3], monthIndex(m[2]!), Number(m[1])));
+  take(new RegExp(`(?<!\\w)(${MONTHS})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?(?![\\w.,]\\d|\\w)`, 'g'), (m) => latest(m[3], monthIndex(m[1]!), Number(m[2])));
+  take(new RegExp(`(?<!\\w)(${MONTHS})(?:\\s+(20\\d{2}))?(?!\\w)`, 'g'), (m) => latest(m[2], monthIndex(m[1]!)));
 
   rest = rest.replace(new RegExp(`(?<!\\S)(>=?|<=?|(?:above|over|below|under)\\s)\\s*(${AMOUNT})(?!\\S)`, 'g'), (all: string, op: string, n: string) => {
     if (!isAmount(n)) return all;
@@ -80,10 +80,10 @@ function distance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1]! + 1, row[j]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
     row = next;
   }
-  return row[b.length];
+  return row[b.length]!;
 }
 
 /** The name is what was typed with a small typo ("amazn"), or a bank's shortened form of it ("GOOGLEWORKSP"). */

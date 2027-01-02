@@ -11,7 +11,7 @@ import { mailCollections, type MailCollections, type MailMessage } from '../src/
 import { MailSearch } from '../src/mail/search.service.js';
 import { MailStore } from '../src/mail/store.service.js';
 import { createBlobStore, type BlobStore } from '../src/shared/blob-store.js';
-import { parseSearch } from '../src/shared/search-text.js';
+import { parseSearch } from '@finobix/parsers';
 
 const uri = process.env.FINOBIX_TEST_MONGODB_URI;
 const skip = !uri && 'set FINOBIX_TEST_MONGODB_URI to run';

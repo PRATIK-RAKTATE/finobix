@@ -371,6 +371,9 @@ importers:
       '@finobix/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@finobix/parsers':
+        specifier: workspace:*
+        version: link:../../packages/parsers
       '@tanstack/react-query':
         specifier: ^5.108.4
         version: 5.108.4(@types/react@19.3.3)(react@19.3.0)

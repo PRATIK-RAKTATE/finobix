@@ -7,3 +7,5 @@ export { categorize } from './categorize';
 export type { CategorizeInput } from './categorize';
 export { dedupeTransactions, latestBalances, referencesConflict, summarize } from './aggregate';
 export type { PeriodSummary } from './aggregate';
+export { escapeRegex, parseSearch, soundsLike } from './search-text';
+export type { SearchAmount, SearchQuery } from './search-text';

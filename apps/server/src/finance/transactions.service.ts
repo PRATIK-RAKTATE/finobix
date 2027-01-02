@@ -1,10 +1,9 @@
 import { INSTITUTIONS } from '@finobix/constants';
-import { referencesConflict } from '@finobix/parsers';
+import { parseSearch, referencesConflict, soundsLike } from '@finobix/parsers';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import type { AccountBalance, AccountKind, Transaction } from '@finobix/contracts';
 import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
-import { parseSearch, soundsLike } from '../shared/search-text.js';
 import { searchFilter, searchRank, similarFilter, type CategoryName, type MailHits } from './transaction-search.js';
 import { CategoryRulesService } from './category-rules.service.js';
 import type { AccountsService } from '../accounts/service.js';

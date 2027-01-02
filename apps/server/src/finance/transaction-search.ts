@@ -1,6 +1,6 @@
 import { CATEGORIES, INSTITUTIONS } from '@finobix/constants';
 import type { Filter } from 'mongodb';
-import { escapeRegex, type SearchAmount, type SearchQuery } from '../shared/search-text.js';
+import { escapeRegex, type SearchAmount, type SearchQuery } from '@finobix/parsers';
 import type { TransactionDoc } from './models.js';
 
 export type CategoryName = { id: string; label: string };

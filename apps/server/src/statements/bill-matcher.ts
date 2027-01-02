@@ -8,7 +8,7 @@ import type { MailSearch } from '../mail/search.service.js';
 import { ApiError } from '../shared/http.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens, merchantWords } from '../shared/merchant.js';
-import { escapeRegex } from '../shared/search-text.js';
+import { escapeRegex } from '@finobix/parsers';
 import { AiPausedError } from '../shared/ai-credits.js';
 import { FreeAiIncompleteError } from '../shared/free-ai.js';
 import { isTransientAi } from './ai.js';

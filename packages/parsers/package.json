@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "main": "src/index.ts",
+  "sideEffects": false,
   "types": "src/index.ts",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

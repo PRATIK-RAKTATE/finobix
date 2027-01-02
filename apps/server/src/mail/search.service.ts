@@ -1,5 +1,5 @@
 import type { Filter } from 'mongodb';
-import { escapeRegex, parseSearch } from '../shared/search-text.js';
+import { escapeRegex, parseSearch } from '@finobix/parsers';
 import type { MailCollections, MailMessage } from './models.js';
 
 const DAY = 86_400_000;
