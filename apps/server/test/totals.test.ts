@@ -4,7 +4,10 @@ import { MongoClient, type Db } from 'mongodb';
 import { parseSms } from '@finobix/parsers';
 import { AccountsService, type AccountInput } from '../src/accounts/service.js';
 import { CryptoService } from '../src/email/services/crypto.service.js';
+import { z } from 'zod';
 import { confirmWaitingPayments } from '../src/finance/auto-confirm.js';
+import { CapturesService } from '../src/finance/captures.service.js';
+import { requeueUnreadable } from '../src/finance/requeue-unreadable.js';
 import { CategoryRulesService } from '../src/finance/category-rules.service.js';
 import { financeCollections, type FinanceCollections } from '../src/finance/models.js';
 import { TransactionsService, fromParsed, type NewTransaction } from '../src/finance/transactions.service.js';
@@ -136,6 +139,39 @@ test('an AI-read payment counts at once and better evidence still confirms it', 
   const proven = await add('a3', auto);
   await reconciler.run(await statement('a3', 'a3', [{ date: '2026-10-05', amountPaise: 10000 }]));
   assert.equal((await service.get('a3', proven.doc._id)).confirmedBy, 'statement');
+});
+
+test('messages whose AI answer was rejected are read again, once, up to five times', { skip }, async () => {
+  const rejected = '[\n  {\n    "code": "invalid_format",\n    "path": [ "occurredOn" ]\n  }\n]';
+  const raw = (id: string, over: object) => ({
+    _id: id, userId: 'rq', source: 'email', sourceRef: id, deviceId: null, sender: 'bank', subject: 's', body: 'paid', receivedAt: new Date(), status: 'failed',
+    transactionId: null, attempts: 1, claimUntil: null, error: rejected, createdAt: new Date(), updatedAt: new Date(), ...over,
+  }) as never;
+  const purged = raw('rq3', {});
+  delete (purged as { body?: string }).body;
+  await c.rawMessages.insertMany([raw('rq1', {}), raw('rq2', { error: 'error 500' }), purged]);
+  const letter = (id: string, over: object) => ({ _id: id, userId: 'rq', accountId: 'rq', gmailId: id, stage: 'classified', attempts: 5, failedRetries: 3, error: rejected, ...over }) as unknown as MailMessage;
+  await mail.messages.insertMany([letter('rqm1', {}), letter('rqm2', { error: 'timeout' })]);
+  await requeueUnreadable(db, c);
+  const status = async (id: string) => (await c.rawMessages.findOne({ _id: id }))!;
+  assert.deepEqual([(await status('rq1')).status, (await status('rq1')).attempts], ['pending_ai', 0]);
+  assert.equal((await status('rq2')).status, 'failed', 'failed for another reason');
+  assert.equal((await status('rq3')).status, 'failed', 'its text is gone');
+  const read = (await mail.messages.findOne({ _id: 'rqm1' }))!;
+  assert.deepEqual([read.attempts, read.failedRetries, read.error], [0, 0, null]);
+  assert.equal((await mail.messages.findOne({ _id: 'rqm2' }))!.attempts, 5);
+
+  const worker = new CapturesService(c, service, {} as never, {
+    fromText: async () => z.object({ amount: z.number() }).parse({}) as never, fromImage: async () => { throw new Error(); }, categorize: async () => 'uncategorized',
+  } as never);
+  for (let n = 1; n <= 5; n++) {
+    await c.rawMessages.updateOne({ _id: 'rq1' }, { $set: { claimUntil: null } });
+    await worker.processNextRawMessage();
+    assert.deepEqual([(await status('rq1')).attempts, (await status('rq1')).status], [n, n < 5 ? 'pending_ai' : 'failed']);
+  }
+  await requeueUnreadable(db, c);
+  assert.equal((await status('rq1')).status, 'failed', 'runs once');
+  await mail.messages.deleteMany({ userId: 'rq' });
 });
 
 test('payments that waited for review are confirmed once, except the doubtful ones', { skip }, async () => {

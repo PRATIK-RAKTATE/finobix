@@ -9,7 +9,7 @@ import { localKeys, PayloadVault } from '../src/brainer/payload.js';
 import { OpenRouter } from '../src/brainer/provider.js';
 import { MemoryRepository } from '../src/brainer/repository.js';
 import { CaptureStorage } from '../src/brainer/storage.js';
-import { BrainerExtractor, currencyProblem, isRetryable } from '../src/finance/extraction.service.js';
+import { BrainerExtractor, currencyProblem, Extracted, isRetryable } from '../src/finance/extraction.service.js';
 import { BrainerMailAi } from '../src/mail/ai.service.js';
 import { AiCredits, AiPausedError } from '../src/shared/ai-credits.js';
 import { AiMode, type AiModeName } from '../src/shared/ai-mode.js';
@@ -137,6 +137,19 @@ describe('Free AI mode', () => {
     assert.equal(quotedAmount('Rs 20', 'USD'), null);
     assert.deepEqual(['02-12-26', '2/12/2026', '2nd December 2026', '02Dec26', 'Dec 2, 2026', '2026-12-02T10:00', 'Wed, 02 Dec 2026 10:33'].map(quotedDate), Array(7).fill('2026-12-02'));
     assert.deepEqual(['31-02-2026', '02 Dec', '02 Dec 10:33', '12/2026', 'today'].map(quotedDate), Array(5).fill(null));
+  });
+
+  it('keeps an answer that writes the date or card as the message does', () => {
+    const answer = {
+      isTransaction: true, direction: 'debit', amount: 48, currency: 'USD', occurredOn: '23-12-2026', merchant: 'NOTION LABS INC',
+      categoryId: 'shopping', accountLast4: 'XX1000', institution: 'American Express', channel: 'card',
+    };
+    const read = Extracted.parse(answer);
+    assert.deepEqual([read.occurredOn, read.accountLast4, read.amount, read.currency], ['2026-12-23', '1000', 48, 'USD']);
+    assert.equal(Extracted.parse({ ...answer, occurredOn: '2026-12-23' }).occurredOn, '2026-12-23');
+    for (const unclear of [null, 'yesterday', '31-02-2026']) assert.equal(Extracted.parse({ ...answer, occurredOn: unclear }).occurredOn, null);
+    assert.equal(Extracted.parse({ ...answer, merchant: 'x'.repeat(500) }).merchant?.length, 120);
+    assert.throws(() => Extracted.parse({ ...answer, amount: null }), 'an answer without an amount is still refused');
   });
 
   it('never takes an unknown currency for rupees', async () => {

@@ -73,6 +73,7 @@ test('over-long or oddly written fields from the model are clipped, not rejected
   assert.equal(e.accountLast4, '4821');
   assert.equal(e.currency, 'INR');
   assert.equal(Extracted.parse({ ...e, accountLast4: 'not shown' }).accountLast4, null);
+  assert.equal(Extracted.parse({ ...e, txnDate: '23-12-2026' }).txnDate, '2026-12-23');
 });
 
 test('bank narrations become search words without UPI noise', () => {

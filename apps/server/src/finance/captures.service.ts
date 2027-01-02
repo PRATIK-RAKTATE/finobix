@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import { logger } from '../brainer/observe.js';
 import type { BlobStore } from '../shared/blob-store.js';
 import { AiPausedError } from '../shared/ai-credits.js';
@@ -289,7 +290,8 @@ export class CapturesService {
       else await this.c.rawMessages.updateOne({ _id: id }, release);
       return;
     }
-    const retry = isRetryable(error) && attempts < MAX_ATTEMPTS;
+    // An unreadable answer for a message may be fine from the next model. Uploads fail at once: the user is waiting.
+    const retry = (isRetryable(error) || (collection === 'rawMessages' && error instanceof ZodError)) && attempts < MAX_ATTEMPTS;
     const message = error instanceof Error ? error.message.slice(0, 200) : 'Extraction failed';
     logger.warn({ event: 'finance_extraction_failed', collection, id, attempts, retry, reason: message });
     const set = retry

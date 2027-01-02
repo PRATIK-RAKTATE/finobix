@@ -12,6 +12,7 @@ import type { UserDataProvider } from '../shared/user-data.js';
 import { AiLogService } from './ai-log.service.js';
 import { AiSettingsService } from './ai-settings.service.js';
 import { confirmWaitingPayments } from './auto-confirm.js';
+import { requeueUnreadable } from './requeue-unreadable.js';
 import { CategoryRulesService } from './category-rules.service.js';
 import { CapturesService } from './captures.service.js';
 import { hasMailboxSourceRefs, migrateEmailSourceRefs } from './email-source-ref.js';
@@ -63,6 +64,7 @@ export async function createFinanceModule(options: {
   if (options.mailboxSourceRefs && !migrated) await migrateEmailSourceRefs(options.db, collections);
   const scoped = options.mailboxSourceRefs || migrated;
   await confirmWaitingPayments(options.db, collections);
+  await requeueUnreadable(options.db, collections);
   const categoryRules = new CategoryRulesService(collections);
   const transactions = new TransactionsService(collections, categoryRules, options.accounts);
   const aiLog = new AiLogService(collections);

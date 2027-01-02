@@ -45,7 +45,8 @@ export const Extracted = z.object({
   currency: z.string().max(10).transform((v) => v.trim().toUpperCase()).transform((v) => (['₹', 'RS', 'RS.'].includes(v) ? 'INR' : v)),
   /** The amount exactly as written in the mail, e.g. "1,23,456.00". */
   amountText: text(60),
-  txnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  /** YYYY-MM-DD; models often copy the date as the mail writes it ("23-12-2026"). */
+  txnDate: z.string().nullable().transform(quotedDate),
   merchant: text(120).nullable(),
   invoiceNo: text(80).nullable(),
   reference: text(80).nullable(),

@@ -17,6 +17,9 @@ import { AiSettingsService, DEFAULT_CATEGORIES, DEFAULT_PROMPTS, type AiCategory
  * in the user message only, and the output is forced into a strict schema.
  */
 
+/** Free text from the model, clipped: a long name is not a reason to throw the answer away. */
+const text = (max: number) => z.string().transform((v) => v.trim().slice(0, max));
+
 export const Extracted = z.object({
   isTransaction: z.boolean(),
   direction: TransactionDirection,
@@ -28,13 +31,14 @@ export const Extracted = z.object({
     .max(10)
     .transform((v) => v.trim().toUpperCase())
     .transform((v) => (['₹', 'RS', 'RS.'].includes(v) ? 'INR' : v)),
-  /** YYYY-MM-DD or null if not visible. */
-  occurredOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
-  merchant: z.string().max(120).nullable(),
+  /** YYYY-MM-DD or null if not visible. Models often copy the date as the message writes it ("23-12-2026"). */
+  occurredOn: z.string().nullable().transform(quotedDate),
+  merchant: text(120).nullable(),
   /** Checked against the enabled categories after parsing; unknown ids become "uncategorized". */
   categoryId: z.string().max(40),
-  accountLast4: z.string().regex(/^\d{3,4}$/).nullable(),
-  institution: z.string().max(60).nullable(),
+  // "XX1234" and "ending 1234" are answers too.
+  accountLast4: z.string().nullable().transform((v) => /(\d{3,4})\D*$/.exec(v ?? '')?.[1] ?? null),
+  institution: text(60).nullable(),
   channel: PaymentChannel,
 });
 export type Extracted = z.infer<typeof Extracted>;
