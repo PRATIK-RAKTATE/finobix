@@ -153,6 +153,7 @@ export async function createMailModule(options: {
   const pipeline = new MailPipeline(c, store, ai, categories, options.dailyLimit, options.passwords,
     async (doc) => { await poster.post(doc); }, options.aiPaused);
   const search = new MailSearch(c);
+  if (options.transactions) options.transactions.mailSearch = (uid, words) => search.transactions(uid, words);
 
   const router = express.Router();
   router.use(options.requireUser);
@@ -255,8 +256,19 @@ export async function createMailModule(options: {
     if (q.finance) filter.isFinance = q.finance === 'true';
     if (q.stage === 'failed') Object.assign(filter, { attempts: { $gte: MAX_ATTEMPTS }, error: { $ne: null } });
     else if (q.stage) filter.stage = q.stage;
-    if (q.q) filter.$text = { $search: q.q };
     if (q.transactionId) filter['posting.transactionId'] = q.transactionId;
+    if (q.q) {
+      const found = await search.find({ ...filter, userId: userId(res) }, q.q);
+      const from = q.cursor ? found.findIndex((m) => m.id === decodeCursor(q.cursor!).id) + 1 : 0;
+      const ids = found.slice(from, from + q.limit);
+      const docs = new Map((await c.messages.find({ userId: userId(res), _id: { $in: ids.map((m) => m.id) } }, { projection: LIST_PROJECTION }).toArray()).map((m) => [m._id, m as MailMessage]));
+      const hasMore = found.length > from + q.limit;
+      const last = ids.at(-1);
+      ok(res, ids.flatMap((m) => (docs.has(m.id) ? [{ ...messageToApi(docs.get(m.id)!), foundInPdf: m.pdf }] : [])), {
+        pagination: { limit: q.limit, hasMore, nextCursor: hasMore && last ? encodeCursor(last.date.toISOString(), last.id) : null, total: found.length },
+      });
+      return;
+    }
     if (q.cursor) {
       const { sortValue, id: lastId } = decodeCursor(q.cursor);
       const at = new Date(sortValue);

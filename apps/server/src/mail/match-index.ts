@@ -1,13 +1,13 @@
 import { extractDocumentText } from '../email/services/document.service.js';
 import type { Filter } from 'mongodb';
-import type { MailCollections, MailMessage } from './models.js';
+import type { MailCollections, MailMessage, MailSearchText } from './models.js';
 import type { MailStore } from './store.service.js';
 
 /**
  * Bill-matching keys of a mail, computed without AI from the subject, body and PDF attachments.
  * Bump MATCH_VERSION when the extraction changes: mail with an older version is indexed again.
  */
-export const MATCH_VERSION = 3;
+export const MATCH_VERSION = 4;
 
 export type MailMatch = {
   v: number;
@@ -31,6 +31,9 @@ export type MailMatch = {
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS = 3;
 const BATCH = 25;
+/** Kept per mail for searching. */
+const SEARCH_BODY_CHARS = 20_000;
+const SEARCH_PDF_CHARS = 100_000;
 
 const RUPEES = String.raw`(\d{1,3}(?:,\d{2,3})+|\d{1,9})`;
 /** The number ends here: "₹499." and "₹499, paid" do, "₹499.567" and "₹12345,678" do not. */
@@ -114,6 +117,10 @@ export class MailMatchIndexer {
   ) {}
 
   async keys(m: MailMessage): Promise<MailMatch> {
+    return (await this.read(m)).match;
+  }
+
+  private async read(m: MailMessage): Promise<{ match: MailMatch; search: Omit<MailSearchText, '_id'> }> {
     const text = await this.store.text(m).catch(() => m.textHead);
     const html = await this.store.html(m).catch(() => null);
     const body = `${m.subject}\n${text}`;
@@ -134,7 +141,7 @@ export class MailMatchIndexer {
     const amounts = new Set([...amountsIn(body), ...attachmentAmounts.flatMap((a) => a.amounts)]);
     if (m.extract?.amountPaise) amounts.add(m.extract.amountPaise);
     const refs = new Set([...refsIn(`${body}\n${attachmentText}`), ...[m.extract?.reference, m.extract?.invoiceNo].filter((r): r is string => !!r).map((r) => r.toUpperCase())]);
-    return {
+    const match: MailMatch = {
       v: MATCH_VERSION,
       amounts: [...amounts].slice(0, 300),
       attachmentAmounts,
@@ -145,6 +152,8 @@ export class MailMatchIndexer {
       locked,
       indexedAt: new Date(),
     };
+    const about = [m.subject, m.from, m.fromEmail, m.summary, m.extract?.title, m.extract?.merchant, m.extract?.invoiceNo, m.extract?.reference, ...m.attachments.map((a) => a.filename)];
+    return { match, search: { userId: m.userId, pdf: attachmentText.trim().slice(0, SEARCH_PDF_CHARS), body: `${about.filter(Boolean).join('\n')}\n${text}`.slice(0, SEARCH_BODY_CHARS) } };
   }
 
   /** The user saved a new PDF password: index and read their locked mail again. Returns how many mails wait. */
@@ -165,9 +174,12 @@ export class MailMatchIndexer {
       .toArray();
     if (!docs.length) return false;
     for (const d of docs) {
-      const match = await this.keys(d);
+      const { match, search } = await this.read(d);
+      await this.c.searchText.replaceOne({ _id: d._id }, search, { upsert: true });
       // Changed meanwhile (an attachment arrived, the AI read it): its keys are built again on the next pass.
-      await this.c.messages.updateOne({ _id: d._id, updatedAt: d.updatedAt }, { $set: { match } as never });
+      const r = await this.c.messages.updateOne({ _id: d._id, updatedAt: d.updatedAt }, { $set: { match } as never });
+      // Deleted meanwhile: leave none of its text behind.
+      if (!r.matchedCount && !(await this.c.messages.findOne({ _id: d._id }, { projection: { _id: 1 } }))) await this.c.searchText.deleteOne({ _id: d._id });
     }
     return true;
   }

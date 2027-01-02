@@ -202,6 +202,17 @@ export type MailCollections = {
   messages: Collection<MailMessage>;
   sync: Collection<MailSyncState>;
   tombstones: Collection<MailTombstone>;
+  searchText: Collection<MailSearchText>;
+};
+
+/** The words of one mail for searching, apart from mail_messages to keep those documents small. _id is the mail's. */
+export type MailSearchText = {
+  _id: string;
+  userId: string;
+  /** Text of its PDF attachments. */
+  pdf: string;
+  /** Subject, sender, summary, file names and the mail text. */
+  body: string;
 };
 
 /** Creates every collection up front: a full cluster then fails at start, not silently later. */
@@ -218,11 +229,13 @@ export async function ensureCollections(db: Db, names: string[]): Promise<void> 
 }
 
 export async function mailCollections(db: Db): Promise<MailCollections> {
-  await ensureCollections(db, ['mail_messages', 'mail_sync', 'mail_tombstones']);
+  await ensureCollections(db, ['mail_messages', 'mail_sync', 'mail_tombstones', 'mail_search']);
   const messages = db.collection<MailMessage>('mail_messages');
   const sync = db.collection<MailSyncState>('mail_sync');
   const tombstones = db.collection<MailTombstone>('mail_tombstones');
+  const searchText = db.collection<MailSearchText>('mail_search');
   await Promise.all([
+    searchText.createIndex({ userId: 1, pdf: 'text', body: 'text' }, { name: 'mail_search_text', weights: { pdf: 10, body: 1 }, default_language: 'none' }),
     messages.createIndex({ userId: 1, accountId: 1, gmailId: 1 }, { unique: true }),
     messages.createIndex({ userId: 1, date: -1, _id: -1 }),
     messages.createIndex({ userId: 1, mailType: 1, date: -1 }),
@@ -262,5 +275,5 @@ export async function mailCollections(db: Db): Promise<MailCollections> {
     sync.createIndex({ userId: 1 }),
     tombstones.createIndex({ userId: 1, accountId: 1 }),
   ]);
-  return { messages, sync, tombstones };
+  return { messages, sync, tombstones, searchText };
 }

@@ -1,4 +1,5 @@
 import type { Filter } from 'mongodb';
+import { escapeRegex, parseSearch } from '../shared/search-text.js';
 import type { MailCollections, MailMessage } from './models.js';
 
 const DAY = 86_400_000;
@@ -28,6 +29,11 @@ export type BillCandidate = {
   reasons: string[];
 };
 
+/** Mail the text index returns for one search, and mail one search lists. */
+const MAX_HITS = 2000;
+const MAX_FOUND = 2000;
+const SHOWN_FIELDS = ['subject', 'from', 'fromEmail', 'summary', 'extract.title', 'extract.merchant', 'extract.invoiceNo', 'extract.reference', 'attachments.filename'];
+
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (date: string) => Date.parse(`${date}T00:00:00Z`);
 
@@ -53,6 +59,49 @@ export function narrationTerms(text: string): string[] {
  */
 export class MailSearch {
   constructor(private readonly c: MailCollections) {}
+
+  /** Mail that has all these words, in its text or a PDF attachment; true = in a PDF. */
+  private async withWords(userId: string, words: string[]): Promise<Map<string, boolean>> {
+    // Quoted: every word must be there. A mail just downloaded is only in the first index of mail_messages yet.
+    const $text = { $search: words.map((w) => `"${w.replace(/["\\]/g, ' ').trim()}"`).join(' ') };
+    const [indexed, fresh] = await Promise.all([
+      this.c.searchText.aggregate<{ _id: string; pdf: boolean }>([
+        { $match: { userId, $text } }, { $sort: { score: { $meta: 'textScore' } } }, { $limit: MAX_HITS },
+        { $project: { pdf: { $and: words.map((w) => ({ $regexMatch: { input: '$pdf', regex: escapeRegex(w), options: 'i' } })) } } },
+      ]).toArray(),
+      this.c.messages.find({ userId, $text } as Filter<MailMessage>, { projection: { _id: 1 }, limit: MAX_HITS }).toArray(),
+    ]);
+    return new Map([...fresh.map((m): [string, boolean] => [m._id, false]), ...indexed.map((m): [string, boolean] => [m._id, m.pdf])]);
+  }
+
+  /** Transactions read from, or linked to, mail that has all these words. */
+  async transactions(userId: string, words: string[]): Promise<{ pdf: string[]; mail: string[] }> {
+    const hits = await this.withWords(userId, words);
+    const found = { pdf: [] as string[], mail: [] as string[] };
+    if (!hits.size) return found;
+    const linked = await this.c.messages.find({ userId, _id: { $in: [...hits.keys()] }, 'posting.transactionId': { $type: 'string' } } as Filter<MailMessage>, { projection: { posting: 1 } }).toArray();
+    for (const m of linked) found[hits.get(m._id) ? 'pdf' : 'mail'].push(m.posting!.transactionId!);
+    return found;
+  }
+
+  /** Mail of `base` that matches the text, newest first, mail with the match in a PDF attachment before the rest. */
+  async find(base: Filter<MailMessage> & { userId: string }, text: string): Promise<{ id: string; date: Date; pdf: boolean }[]> {
+    const q = parseSearch(text);
+    // Ranges and dates are words here: a mail's text says them as they were typed.
+    const words = q.ranges.length || q.dates.length ? q.raw.split(/\s+/) : q.words;
+    const amounts = q.ranges.length || q.dates.length ? [] : q.amounts;
+    const [hits, ...numbers] = await Promise.all([words, ...amounts.map((a) => [a.raw])].map((w) => (w.length ? this.withWords(base.userId, w) : new Map<string, boolean>())));
+    const all: object[] = amounts.map((a, i) => ({ $or: [{ 'match.amounts': a.paise }, { 'extract.amountPaise': a.paise }, { _id: { $in: [...numbers[i].keys()] } }] }));
+    if (words.length) {
+      // Also parts of words ("goog") in what the list shows.
+      const shown = words.map((w) => ({ $or: SHOWN_FIELDS.map((f) => ({ [f]: { $regex: escapeRegex(w), $options: 'i' } })) }));
+      all.push({ $or: [{ _id: { $in: [...hits.keys()] } }, { $and: shown }] });
+    }
+    if (!all.length) return [];
+    const docs = await this.c.messages.find({ $and: [base, ...all] } as Filter<MailMessage>, { projection: { date: 1, 'match.attachmentAmounts': 1 }, sort: { date: -1, _id: -1 }, limit: MAX_FOUND }).toArray();
+    const inPdf = (m: MailMessage) => !!hits.get(m._id) || numbers.some((n) => n.get(m._id)) || amounts.some((a) => m.match?.attachmentAmounts?.some((x) => x.amounts.includes(a.paise)));
+    return docs.map((m) => ({ id: m._id, date: m.date, pdf: inPdf(m as MailMessage) })).sort((a, b) => Number(b.pdf) - Number(a.pdf));
+  }
 
   async findBills(userId: string, q: BillQuery): Promise<BillCandidate[]> {
     const limit = Math.min(q.limit ?? 10, 50);

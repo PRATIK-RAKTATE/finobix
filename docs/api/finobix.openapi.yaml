@@ -443,6 +443,10 @@ paths:
             type: string
             minLength: 1
             maxLength: 100
+          description: >-
+            Merchant, note, reference, bank, category, account number, amount (50, ₹50, 18,478.80, >5000, 100-500), date
+            (31 dec, december) and the text of the payment's email and PDF attachments. Best match first: exact amount,
+            then the closest; for words, matches in a PDF first. Items then have foundInPdf; pagination has total and similar.
         - name: institution
           in: query
           schema:
@@ -2676,7 +2680,7 @@ paths:
           type: string
           minLength: 2
           maxLength: 200
-        description: Full-text search over subject, sender, summary and payment fields
+        description: Searches the mail text, PDF attachments, subject, sender, summary and amounts. Matches in a PDF come first (foundInPdf).
       responses:
         '200':
           description: Successful response
@@ -3360,6 +3364,12 @@ components:
           type:
             - string
             - "null"
+        total:
+          type: integer
+          description: Number of matches; only for a search
+        similar:
+          type: boolean
+          description: Nothing matched the search; these come close to it
     FinanceAccountInput:
       type: object
       properties:

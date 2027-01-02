@@ -270,7 +270,7 @@ export function createFinanceRouter(deps: {
 
   router.get('/transactions', async (req, res) => {
     const q = parse(listQuery, req.query);
-    const { items, pagination } = await transactions.list(userId(res), q);
+    const { items, pagination } = await transactions.list(userId(res), q, q.search ? await aiSettings.enabledCategories() : []);
     ok(res, items, { pagination });
   });
 

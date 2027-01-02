@@ -426,6 +426,7 @@ export class MailStore {
       );
     }
     const r = await this.c.messages.deleteMany({ userId, _id: { $in: ids } });
+    await this.c.searchText.deleteMany({ userId, _id: { $in: ids } });
     return r.deletedCount;
   }
 }

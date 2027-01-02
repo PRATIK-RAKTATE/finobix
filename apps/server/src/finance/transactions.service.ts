@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Filter } from 'mongodb';
 import type { AccountBalance, AccountKind, Transaction } from '@finobix/contracts';
 import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
+import { parseSearch, soundsLike } from '../shared/search-text.js';
+import { searchFilter, searchRank, similarFilter, type CategoryName, type MailHits } from './transaction-search.js';
 import { CategoryRulesService } from './category-rules.service.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens } from '../shared/merchant.js';
@@ -115,7 +117,6 @@ export interface ListQuery {
   accountLast4?: string;
 }
 
-const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export class TransactionsService {
   constructor(
@@ -377,7 +378,44 @@ export class TransactionsService {
     return doc;
   }
 
-  async list(userId: string, q: ListQuery) {
+  /** Set by the mail module: transactions whose mail or PDF attachment has all these words. */
+  mailSearch: (userId: string, words: string[]) => Promise<MailHits> = async () => ({ pdf: [], mail: [] });
+
+  /** One page of `base` that matches the text, best match first. `similar`: nothing matched, these come close. */
+  private async search(userId: string, base: Filter<TransactionDoc>, text: string, page: Pick<ListQuery, 'limit' | 'cursor'>, categories: readonly CategoryName[]) {
+    const q = parseSearch(text);
+    const mail = q.words.length ? await this.mailSearch(userId, q.words) : { pdf: [], mail: [] };
+    let filter: Filter<TransactionDoc> = { $and: [base, searchFilter(q, categories, mail)] };
+    let total = await this.c.transactions.countDocuments(filter);
+    let similar = false;
+    if (!total && (q.words.length || q.amounts.length)) {
+      const names = q.words.length ? (await this.c.transactions.distinct('counterparty', { userId, deletedAt: null })).filter((n): n is string => !!n && soundsLike(q.words, n)) : [];
+      filter = { $and: [base, similarFilter(q, names)] };
+      total = await this.c.transactions.countDocuments(filter);
+      similar = total > 0;
+    }
+    const after: object[] = [];
+    if (page.cursor) {
+      const { sortValue, id } = decodeCursor(page.cursor);
+      const [rank, iso] = sortValue.split('|');
+      const at = new Date(iso ?? '');
+      if (Number.isNaN(at.getTime()) || !Number.isFinite(Number(rank))) throw new ApiError('VALIDATION_ERROR', 'Invalid cursor.', [{ pointer: '/cursor', code: 'INVALID_CURSOR', message: 'Invalid cursor' }]);
+      after.push({ $match: { $or: [{ rank: { $gt: Number(rank) } }, { rank: Number(rank), occurredAt: { $lt: at } }, { rank: Number(rank), occurredAt: at, _id: { $lt: id } }] } });
+    }
+    const docs = await this.c.transactions.aggregate<TransactionDoc & { rank: number }>([
+      { $match: filter }, { $addFields: { rank: searchRank(q, mail) } }, ...after, { $sort: { rank: 1, occurredAt: -1, _id: -1 } }, { $limit: page.limit + 1 },
+    ]).toArray();
+    const hasMore = docs.length > page.limit;
+    const items = docs.slice(0, page.limit);
+    const last = items.at(-1);
+    const inPdf = new Set(mail.pdf);
+    return {
+      items: items.map((d) => ({ ...toApi(d), foundInPdf: inPdf.has(d._id) })),
+      pagination: { limit: page.limit, hasMore, nextCursor: hasMore && last ? encodeCursor(`${last.rank}|${last.occurredAt.toISOString()}`, last._id) : null, total, similar },
+    };
+  }
+
+  async list(userId: string, q: ListQuery, categories: readonly CategoryName[] = []) {
     const filter: Filter<TransactionDoc> = { userId, deletedAt: null };
     if (q.from || q.to) filter.occurredAt = { ...(q.from ? { $gte: q.from } : {}), ...(q.to ? { $lt: q.to } : {}) };
     if (q.direction) filter.direction = q.direction;
@@ -386,7 +424,7 @@ export class TransactionsService {
     if (q.status) filter.status = q.status;
     if (q.institution) filter.institution = q.institution;
     if (q.accountLast4) filter.accountLast4 = q.accountLast4;
-    if (q.search) filter.counterparty = { $regex: escapeRegex(q.search), $options: 'i' };
+    if (q.search) return this.search(userId, filter, q.search, q, categories);
     if (q.cursor) {
       const { sortValue, id } = decodeCursor(q.cursor);
       const at = new Date(sortValue);

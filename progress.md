@@ -10,6 +10,15 @@ Last updated: 23 Dec 2026
 
 **Legend:** `[x]` done and verified · `[~]` partly done or unverified · `[ ]` not started
 
+## Search that finds things · 2 Jan 2027
+
+- [x] Transactions search (`finance/transaction-search.ts`): merchant, note, reference, bank, category, account, amount, range, date, several words, small typos. An amount shows exactly it first, then the closest.
+- [x] Email and PDF text (`mail_search` collection, filled by the mail indexer): mail search and transaction search both use it, PDF matches first. Existing mail is indexed again by itself after the deploy.
+- [~] Web page for it (highlights, counts, "more in all time"): in progress.
+- Verification: 242 server tests (241 pass, 1 skipped); about 0.1 s or less per search with 5,000 mails and 5,000 payments on a local database. Scanned PDFs (pictures without text) are not searchable.
+
+---
+
 ## Nothing from 1 December is lost: automatic mail and attachment retry · 2 Jan 2027
 
 - [x] Failed attachments are downloaded again by themselves, old ones included: 5 tries (after 5, 20, 80 and 320 minutes), then once a day. When a file the AI reads arrives, the mail is read again. Files no longer in Gmail are marked `gone`.
