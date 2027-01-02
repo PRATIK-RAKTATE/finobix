@@ -42,10 +42,12 @@ export function TransactionLinks({ transaction: tx, onUpdated }: { transaction: 
   const otherLine = other.data ? <span className="block break-words text-xs text-[var(--color-ink-secondary)]">{title(other.data)}</span> : null;
   return (
     <section aria-label="About this payment" className="divide-y divide-[var(--color-border-faded)] rounded-[10px] border border-[var(--color-border-faded)] text-sm">
-      {tx.confirmedBy ? (
+      {tx.confirmedBy === 'auto' ? (
+        <p className="p-3">Read by AI and added automatically<span className="block text-xs text-[var(--color-ink-secondary)]">If something is wrong, correct it below or delete it.</span></p>
+      ) : tx.confirmedBy ? (
         <div className={row}>
           <span className="min-w-0 flex-1">Confirmed automatically<span className="block text-xs text-[var(--color-ink-secondary)]">{tx.confirmedBy === 'statement' ? 'Your bank statement has it.' : 'A bank message and an email agree.'}</span></span>
-          {button('Undo', 'Moved back to review', () => api.patchTransaction(tx.id, { status: 'needs_review' }))}
+          {button('Undo', 'Confirmation undone. It is not counted until you confirm it.', () => api.patchTransaction(tx.id, { status: 'needs_review' }))}
         </div>
       ) : null}
       {tx.link ? (

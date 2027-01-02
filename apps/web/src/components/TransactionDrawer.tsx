@@ -10,6 +10,7 @@ import { formatIstDateTime, isoToIstInputs, istInputsToIso } from '../lib/date';
 import { formatPaise, formatForeign, formatSignedTxAmount, paiseToRupeeInput, parseRupeesToPaise } from '../lib/money';
 import { invalidateFinanceQueries, queryKeys } from '../lib/queries';
 import { CaptureImage } from './CaptureImage';
+import { SourceMail } from './mail/SourceMail';
 import { useToast } from './Toast';
 import { TransactionLinks } from './TransactionLinks';
 import {
@@ -57,6 +58,19 @@ async function patchTransactionsInBatches(ids: string[], categoryId: string): Pr
     );
   }
   return updated;
+}
+
+/** The email the payment was read from, loaded only when asked for. */
+function ViewMail({ transactionId }: { transactionId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section aria-label="Source email" className="space-y-3">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={FINOBIX_SECONDARY_BTN_CLASS}>
+        {open ? 'Hide mail' : 'View mail'}
+      </button>
+      {open ? <SourceMail transactionId={transactionId} /> : null}
+    </section>
+  );
 }
 
 export function TransactionDrawer({
@@ -172,6 +186,7 @@ export function TransactionDrawer({
     transaction &&
       (transaction.source === 'manual' ||
         transaction.status === 'needs_review' ||
+        transaction.confirmedBy === 'auto' ||
         transaction.foreignAmount),
   );
 
@@ -468,6 +483,8 @@ export function TransactionDrawer({
             ) : null}
 
             <TransactionLinks key={transaction.id} transaction={transaction} onUpdated={onUpdated} />
+
+            {transaction.source === 'email' ? <ViewMail key={`mail-${transaction.id}`} transactionId={transaction.id} /> : null}
 
             <form id="drawer-edit-form" onSubmit={(e) => handleSaveDetails(e, false)} className="space-y-4">
               {formError ? (

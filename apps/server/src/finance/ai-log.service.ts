@@ -80,6 +80,7 @@ export class AiLogService {
 
   /** Current state of the thing the call was about, described for the user. */
   private async outcome(d: AiCallDoc): Promise<{ summary: string; transactionId: string | null }> {
+    if (d.errorCode === 'BUSY') return { summary: 'The AI was busy. Finobix tries again by itself.', transactionId: null };
     if (d.status === 'error') return { summary: `Failed: ${d.errorCode ?? 'error'}. Rules stayed in place.`, transactionId: null };
     if (d.kind.startsWith('itr_')) return { summary: 'ITR processing call completed.', transactionId: null };
     if (d.subjectType === 'transaction') {

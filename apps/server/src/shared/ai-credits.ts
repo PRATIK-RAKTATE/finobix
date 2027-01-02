@@ -11,9 +11,9 @@ export const AI_PAUSED_MESSAGE = 'AI is paused: you have 0 credits. Contact the 
 /** AI cannot run now (no credits, or no free model). Work that hits this goes back to waiting: it is not a failure and uses up no attempt. */
 export class AiPausedError extends BrainerError {
   /** sent: the provider was really asked (and refused), so the call belongs in the AI activity log. */
-  /** retryAfterMs: only this item must wait that long; without it all AI work is paused. */
+  /** retryAfterMs: only this item must wait that long (BUSY); without it all AI work is paused (BUDGET). */
   constructor(readonly sent = false, message = AI_PAUSED_MESSAGE, retryAfterMs?: number) {
-    super('BUDGET', true, undefined, retryAfterMs);
+    super(retryAfterMs === undefined ? 'BUDGET' : 'BUSY', true, undefined, retryAfterMs);
     this.message = message;
   }
 }

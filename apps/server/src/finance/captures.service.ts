@@ -213,7 +213,8 @@ export class CapturesService {
           ...fromExtracted(extracted, doc.createdAt),
           source: doc.kind,
           sourceRef: doc._id,
-          status: 'needs_review',
+          status: 'confirmed',
+          confirmedBy: 'auto',
           note: doc.note,
           captureId: doc._id,
         },
@@ -262,8 +263,9 @@ export class CapturesService {
           ...fromExtracted(extracted, doc.receivedAt),
           source: doc.source,
           sourceRef: doc.sourceRef,
-          // Bank alerts are reliable; merchant emails read by AI get a review flag.
-          status: doc.source === 'sms' && extracted.currency === 'INR' ? 'confirmed' : 'needs_review',
+          status: 'confirmed',
+          // Bank alerts are reliable; what AI reads from merchant emails stays open to correction.
+          confirmedBy: doc.source === 'sms' && extracted.currency === 'INR' ? null : 'auto',
           rawMessageId: doc._id,
         },
         { checkDuplicates: true },

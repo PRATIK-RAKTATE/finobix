@@ -208,7 +208,7 @@ Finobix 1.1.0 uses Android version code `2`. The debug build and standalone QA b
 - [ ] 🔒 The owner supplies the production signing keystore and credentials.
 - [x] Built and verified a debug-signed universal APK for device QA.
 - [ ] 🔒 Build the owner-signed Play `.aab` and `finobix-v<version>-universal.apk`, then replace the stale APK.
-- [x] The production JavaScript bundle includes `https://finobixserver-production.up.railway.app` from `apps/android/.env`.
+- [ ] Rebuild the app with `EXPO_PUBLIC_API_URL=https://finobix-api.k9arobix.com` in `apps/android/.env`. Earlier builds contain the old Railway address, which no longer works.
 - [ ] 🔒 Verify login against the production API on a device.
 - [ ] 🔒 Play listing: Data Safety form, Financial Features declaration, SMS Permissions Declaration (with demo video and privacy policy), screenshots.
 
@@ -238,7 +238,7 @@ Finobix 1.1.0 uses Android version code `2`. The debug build and standalone QA b
 | Android redesign (`ui_reference` light theme) | Rebuild the dev client, then do a visual pass of all 10 screens on a real phone (Redmi 12 5G available). Fix overflow, clipped text and contrast. |
 | Gmail connect (web Settings) | 🔒 Google Cloud OAuth client and consent screen; set `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI` and `WEB_APP_ORIGINS`/`WEB_APP_URL`. Then connect a real mailbox and confirm bank alerts arrive as transactions. Restricted-scope verification / CASA is a client task. |
 | Brainer AI routes | 🔒 In `/internal/brainer`, confirm `decisions.low` and `vision.low` point at the chosen model and set the monthly budget. Then run 10 real receipts and 10 pasted texts and tune the prompts in web **AI activity → AI settings**. |
-| Production deploy | Server is on Railway (`finobixserver-production`). The web app isn't deployed yet. CI/CD, monitoring and backups are deferred for now (see `progress.md`). |
+| Production deploy | Server is on a Hostinger VPS at `https://finobix-api.k9arobix.com` (PM2, behind a Cloudflare Tunnel); settings are in the `.env` at the root of its checkout. The web app isn't deployed yet. CI/CD, monitoring and backups are deferred for now (see `progress.md`). |
 
 ---
 

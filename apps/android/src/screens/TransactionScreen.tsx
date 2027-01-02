@@ -19,9 +19,9 @@ interface Props {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The server allows amount/date/direction edits only for manual entries, AI-read ones awaiting review and foreign payments. */
+/** The server allows amount/date/direction edits only for manual entries, payments AI read or that are not confirmed, and foreign payments. */
 export function canEditCore(tx: ApiTransaction): boolean {
-  return tx.source === 'manual' || tx.status === 'needs_review' || !!tx.foreignAmount;
+  return tx.source === 'manual' || tx.status === 'needs_review' || tx.confirmedBy === 'auto' || !!tx.foreignAmount;
 }
 
 interface Draft {
@@ -175,7 +175,7 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
           {tx.status === 'needs_review' && (
             <View style={styles.reviewBox}>
               <Ionicons name="sparkles-outline" size={15} color={colors.warning} />
-              <Text style={styles.reviewTag}>Read by AI from your {tx.source === 'image' ? 'receipt' : 'text'}. Check the details and confirm.</Text>
+              <Text style={styles.reviewTag}>Not counted in your totals yet. Check the details and confirm.</Text>
             </View>
           )}
         </View>
@@ -199,9 +199,9 @@ export function TransactionScreen({ client, id, onChanged, onDeleted }: Props) {
           {tx.link ? <Detail label="Linked" value={tx.link.kind === 'self_transfer' ? 'Transfer between your accounts' : 'Seems reversed'} /> : null}
           {tx.refundOf ? <Detail label="Linked" value="Refund of a purchase" /> : null}
           {tx.notOnStatement ? <Detail label="Please check" value="Not on your bank statement" /> : null}
-          <Detail label="Status" value={tx.status === 'needs_review' ? 'Needs review' : tx.confirmedBy ? 'Confirmed automatically' : 'Confirmed'} last />
+          <Detail label="Status" value={tx.status === 'needs_review' ? 'Needs review' : tx.confirmedBy === 'auto' ? 'Added by AI' : tx.confirmedBy ? 'Confirmed automatically' : 'Confirmed'} last />
         </Card>
-        {tx.confirmedBy ? (
+        {tx.confirmedBy && tx.confirmedBy !== 'auto' ? (
           <Button label="Undo automatic confirmation" tone="secondary" onPress={() => void run('confirm', { status: 'needs_review' })} disabled={!!saving} />
         ) : null}
 

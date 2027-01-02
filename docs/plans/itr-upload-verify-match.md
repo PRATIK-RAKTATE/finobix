@@ -156,7 +156,7 @@ HDFC_CC_Apr2026.zip
 
 ## 4. Owner actions
 
-1. Railway: `ITR_ENABLED=true`, `ITR_AI_MONTHLY_USD`. Run `seed-itr-routes.mjs` (writes to the live Brainer DB). Raise the Brainer / OpenRouter budget.
+1. Server `.env` on the VPS: `ITR_ENABLED=true`, `ITR_AI_MONTHLY_USD`. Run `seed-itr-routes.mjs` (writes to the live Brainer DB). Raise the Brainer / OpenRouter budget.
 2. Add `tesseract` (English data) to the server image for scanned documents.
 3. Provide 2–3 anonymized statements per bank / card issuer and a set of real bills.
 4. Get the SOW change request for ITR approved; update the Gmail consent / privacy text for attachment reading.

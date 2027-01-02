@@ -107,7 +107,7 @@ function StatusPill({ status, code }: { status: ApiAiCall['status']; code: strin
     </span>
   ) : (
     <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--color-danger-text)]">
-      <AlertCircle className="h-3 w-3" aria-hidden="true" /> {code ?? 'Error'}
+      <AlertCircle className="h-3 w-3" aria-hidden="true" /> {code === 'BUSY' ? 'Busy, will retry' : code ?? 'Error'}
     </span>
   );
 }

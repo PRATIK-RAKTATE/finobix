@@ -19,7 +19,7 @@ interface Props {
   itrEnabled?: boolean;
   submit: Submit;
   onCreated: () => void;
-  /** A capture produced a transaction to review. */
+  /** A capture produced a transaction. */
   onOpenTransaction: (id: string) => void;
 }
 
@@ -199,7 +199,7 @@ function ManualForm({ submitItem, onCreated }: { submitItem: Submit; onCreated: 
 // ── Captures ───────────────────────────────────────────────────────────────
 
 const POLL_MS = 2_000;
-/** Stop polling after this long; the result still shows up in Needs review later. */
+/** Stop polling after this long; the result still shows up in the ledger later. */
 const POLL_GIVE_UP_MS = 3 * 60_000;
 
 type PollState =
@@ -285,7 +285,7 @@ function CaptureResult({ state, onOpenTransaction, onReset }: { state: PollState
       return <Status text="Saved — will sync when online" />;
     case 'timeout':
       return (
-        <Status text="This is taking longer than usual. It keeps processing on the server; check Needs review in a few minutes." onReset={onReset} />
+        <Status text="This is taking longer than usual. It keeps processing on the server; check your ledger in a few minutes." onReset={onReset} />
       );
     case 'error':
       return <Status tone="bad" text={state.message} onReset={onReset} />;
@@ -296,7 +296,7 @@ function CaptureResult({ state, onOpenTransaction, onReset }: { state: PollState
         return (
           <View style={styles.status}>
             <Text style={styles.statusText}>Done. Check the details and confirm.</Text>
-            <Button label="Review transaction" onPress={() => onOpenTransaction(id)} style={{ marginTop: 10 }} />
+            <Button label="View transaction" onPress={() => onOpenTransaction(id)} style={{ marginTop: 10 }} />
             <Button label="Add another" tone="secondary" onPress={onReset} style={{ marginTop: 8 }} />
           </View>
         );
@@ -329,7 +329,7 @@ function TextCapture({ client, submitItem, initial, onOpenTransaction }: {
 
   return (
     <Card>
-      <Text style={ui.muted}>Paste a bank message, UPI alert or receipt text. AI reads it and adds a transaction for you to review.</Text>
+      <Text style={ui.muted}>Paste a bank message, UPI alert or receipt text. AI reads it and adds the transaction. You can correct it later.</Text>
       <FieldLabel>Text</FieldLabel>
       <TextInput
         style={[ui.input, styles.textBox]}
@@ -402,7 +402,7 @@ function ImageCapture({ client, submitItem, initial, onOpenTransaction }: {
 
   return (
     <Card>
-      <Text style={ui.muted}>Take a photo of a receipt or pick a screenshot of a payment. AI reads it and adds a transaction for you to review.</Text>
+      <Text style={ui.muted}>Take a photo of a receipt or pick a screenshot of a payment. AI reads it and adds the transaction. You can correct it later.</Text>
       <View style={styles.pickRow}>
         <Button label="Gallery" tone="secondary" onPress={() => void pick('gallery')} disabled={cap.busy} style={styles.flex} />
         <Button label="Camera" tone="secondary" onPress={() => void pick('camera')} disabled={cap.busy} style={styles.flex} />

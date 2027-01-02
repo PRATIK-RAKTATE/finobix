@@ -336,7 +336,7 @@ function MailDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                     ) : (
                       <p>
                         {d.posting.transaction === 'created' ? (
-                          <>New transaction, waiting for you to confirm it in <Link to="/review" className="font-semibold underline">Review</Link>.</>
+                          <>New transaction added. {d.posting.note} See <Link to="/transactions" className="font-semibold underline">Transactions</Link>.</>
                         ) : d.posting.transaction === 'linked' ? (
                           <>Matched to a transaction already in Finobix (from SMS, email or a manual entry). See <Link to="/transactions" className="font-semibold underline">Transactions</Link>.</>
                         ) : (

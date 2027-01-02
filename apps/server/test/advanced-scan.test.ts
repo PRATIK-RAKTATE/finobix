@@ -196,7 +196,7 @@ describe('Advanced scanning', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to r
     assert.equal((await txns.findOne({ _id: txnId }))?.amountPaise, 36645, 'the transaction is corrected');
     assert.equal(await txns.countDocuments({ userId, deletedAt: null }), 1, 'no second transaction');
 
-    await txns.updateOne({ _id: txnId }, { $set: { status: 'confirmed' } });
+    await txns.updateOne({ _id: txnId }, { $set: { status: 'confirmed', confirmedBy: null } });
     total = '1.00';
     await c.messages.updateOne({ _id: mail._id }, { $set: { stage: 'classified', attempts: 0 } });
     while (await pipeline.extractOnce()) { /* read again */ }

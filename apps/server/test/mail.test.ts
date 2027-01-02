@@ -498,7 +498,7 @@ describe('Full-mailbox store', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to 
     assert.equal(created.posting?.transaction, 'created');
     const newTxn = (await txns.findOne({ _id: created.posting!.transactionId! }))!;
     assert.equal(newTxn.amountPaise, 118000);
-    assert.equal(newTxn.status, 'needs_review');
+    assert.deepEqual([newTxn.status, newTxn.confirmedBy], ['confirmed', 'auto']);
     assert.equal(newTxn.source, 'email');
     assert.equal(newTxn.sourceRef, `${acc._id}:${created.gmailId}`);
     const due = await get('due');
@@ -722,13 +722,13 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     contract('/mail/messages/{id}', detail.json);
     contract('/mail/search', found.json);
 
-    // The invoice was added as a transaction for the user to confirm, and shows in the stats and the mail.
+    // The invoice was added as a transaction, and shows in the stats and the mail.
     assert.equal(inv.posting.transaction, 'created');
-    const txns = await call('GET', '/v1/transactions?status=needs_review', me.token);
+    const txns = await call('GET', '/v1/transactions?status=confirmed', me.token);
     assert.equal(txns.status, 200, JSON.stringify(txns.json));
     assert.ok(txns.json.data.some((t: { id: string; amountPaise: number }) => t.id === inv.posting.transactionId && t.amountPaise === 100000));
     assert.equal((await call('GET', '/v1/mail/stats', me.token)).json.data.totals.transactionsCreated, 1);
-    // The review page opens the mail behind a transaction, for its owner only.
+    // The transaction page opens the mail behind a transaction, for its owner only.
     const source = await call('GET', `/v1/mail/messages?transactionId=${inv.posting.transactionId}`, me.token);
     assert.deepEqual(source.json.data.map((m: { id: string }) => m.id), [inv.id]);
     assert.deepEqual((await call('GET', `/v1/mail/messages?transactionId=${inv.posting.transactionId}`, other.token)).json.data, []);

@@ -14,16 +14,13 @@ interface Props {
   dataVersion: number;
   syncing: boolean;
   onOpen: (id: string) => void;
-  onReview: () => void;
   onSeeAll: () => void;
   onInsights: () => void;
-  /** Reports the needs-review count so the tab bar can show a badge. */
-  onReviewCount: (n: number) => void;
 }
 
 const STALE_MS = 7 * 86_400_000;
 
-export function DashboardScreen({ client, dataVersion, syncing, onOpen, onReview, onSeeAll, onInsights, onReviewCount }: Props) {
+export function DashboardScreen({ client, dataVersion, syncing, onOpen, onSeeAll, onInsights }: Props) {
   const categories = useCategories();
   const [summary, reloadSummary] = useLoadable<ApiSummary>(() => {
     const { from, to } = periodRange('thisMonth');
@@ -31,11 +28,10 @@ export function DashboardScreen({ client, dataVersion, syncing, onOpen, onReview
   });
   const [balances, reloadBalances] = useLoadable<ApiBalance[]>(() => client.balances());
   const [recent, reloadRecent] = useLoadable<Page<ApiTransaction>>(() => client.listTransactions({ limit: 6 }));
-  const [review, reloadReview] = useLoadable<Page<ApiTransaction>>(() => client.listTransactions({ status: 'needs_review', limit: 100 }));
 
   const reloadAll = useCallback(
-    () => Promise.all([reloadSummary(), reloadBalances(), reloadRecent(), reloadReview()]).then(() => undefined),
-    [reloadSummary, reloadBalances, reloadRecent, reloadReview],
+    () => Promise.all([reloadSummary(), reloadBalances(), reloadRecent()]).then(() => undefined),
+    [reloadSummary, reloadBalances, reloadRecent],
   );
   useOnChange(dataVersion, () => void reloadAll());
   const wasSyncing = useRef(syncing);
@@ -43,9 +39,6 @@ export function DashboardScreen({ client, dataVersion, syncing, onOpen, onReview
     if (wasSyncing.current && !syncing) void reloadAll();
     wasSyncing.current = syncing;
   }, [syncing, reloadAll]);
-
-  const reviewCount = review.data?.items.length ?? 0;
-  useEffect(() => onReviewCount(reviewCount), [reviewCount, onReviewCount]);
 
   const s = summary.data;
   const net = s ? s.receivedPaise - s.spentPaise : 0;
@@ -107,20 +100,6 @@ export function DashboardScreen({ client, dataVersion, syncing, onOpen, onReview
           </>
         )}
       </View>
-
-      {reviewCount > 0 && (
-        <Pressable onPress={onReview} style={({ pressed }) => [styles.reviewBanner, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-          <View style={styles.reviewIcon}>
-            <Ionicons name="alert-circle" size={18} color={colors.warning} />
-          </View>
-          <Text style={styles.reviewText}>
-            {review.data?.pagination.hasMore ? `${reviewCount}+` : reviewCount} {reviewCount === 1 ? 'transaction needs' : 'transactions need'} review
-          </Text>
-          <View style={styles.reviewCta}>
-            <Text style={styles.reviewCtaText}>REVIEW</Text>
-          </View>
-        </Pressable>
-      )}
 
       <View style={styles.sectionRow}>
         <Text style={styles.section}>BALANCES</Text>
@@ -252,34 +231,6 @@ const styles = StyleSheet.create({
   heroFlowLabel: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.6 },
   heroAmount: { color: colors.text, fontSize: 20, fontWeight: '600', fontVariant: ['tabular-nums'] },
   heroError: { color: colors.debit, fontSize: 14 },
-  reviewBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginHorizontal: 16,
-    marginBottom: 8,
-    padding: 12,
-    borderRadius: radius.md,
-    backgroundColor: colors.warningSoft,
-    borderWidth: 1,
-    borderColor: colors.warningBorder,
-  },
-  reviewIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: radius.sm,
-    backgroundColor: colors.card,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  reviewText: { flex: 1, color: colors.warning, fontSize: 13, fontWeight: '600' },
-  reviewCta: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.xs + 2,
-    backgroundColor: colors.primary,
-  },
-  reviewCtaText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
   sectionRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginHorizontal: 16, marginTop: 18, marginBottom: 10 },
   section: { fontSize: 12, fontWeight: '700', color: colors.muted, letterSpacing: 0.7 },
   sectionMeta: { fontSize: 12, color: colors.text, fontWeight: '600', fontVariant: ['tabular-nums'] },

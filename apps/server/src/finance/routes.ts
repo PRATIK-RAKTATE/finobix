@@ -12,7 +12,7 @@ import { captureToApi, type CapturesService } from './captures.service.js';
 import { EMAIL_STATUSES, type EmailLogService } from './email-log.service.js';
 import type { IngestService } from './ingest.service.js';
 import { requestHash, toApi, type TransactionsService } from './transactions.service.js';
-import type { TransactionDoc } from './models.js';
+import { isUnproven, type TransactionDoc } from './models.js';
 
 /** Shape only; whether the category exists and is enabled is checked against the admin's list (see assertCategory). */
 const CategoryId = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
@@ -283,7 +283,7 @@ export function createFinanceRouter(deps: {
     const body = parse(patchBody, req.body);
     await assertCategory(body.categoryId);
     const current = await transactions.get(userId(res), req.params.id);
-    const editableCore = current.source === 'manual' || current.status === 'needs_review' || !!current.foreignAmount;
+    const editableCore = current.source === 'manual' || isUnproven(current) || !!current.foreignAmount;
     if (!editableCore && (body.amountPaise !== undefined || body.direction !== undefined || body.occurredAt !== undefined)) {
       throw new ApiError('VALIDATION_ERROR', 'Amount, direction and date come from the bank message and cannot be edited.', [
         { pointer: '/amountPaise', code: 'READ_ONLY', message: 'Read-only for bank-sourced transactions' },
@@ -296,10 +296,12 @@ export function createFinanceRouter(deps: {
     if (body.direction !== undefined) set.direction = body.direction;
     if (body.amountPaise !== undefined) set.amountPaise = body.amountPaise;
     if (body.occurredAt !== undefined) set.occurredAt = new Date(body.occurredAt);
+    // The user corrected what AI read: reading the mail again must not overwrite it.
+    if (isUnproven(current) && [body.amountPaise, body.direction, body.occurredAt, body.counterparty].some((v) => v !== undefined)) set.categorySource = 'user';
     if (body.status === 'needs_review') {
       if (!current.confirmedBy) throw new ApiError('VALIDATION_ERROR', 'Only an automatic confirmation can be taken back.');
       Object.assign(set, { status: 'needs_review', confirmedBy: null, keepInReview: true });
-    } else if (body.status) set.status = body.status;
+    } else if (body.status) Object.assign(set, { status: body.status, confirmedBy: null }); // the user's word, no longer automatic
     ok(res, toApi(await transactions.update(userId(res), req.params.id, set)));
   });
 

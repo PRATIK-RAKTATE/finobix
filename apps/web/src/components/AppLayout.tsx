@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import {
-  CheckSquare,
   FileText,
   Landmark,
   LayoutDashboard,
@@ -19,13 +18,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { refreshCategories } from '../lib/categories';
-import { useNeedsReviewTransactions } from '../lib/queries';
 import { useTheme } from '../lib/theme';
 
 const NAV_ITEMS = [
   { to: '/', label: 'HOME', mobileLabel: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/transactions', label: 'TRANSACTIONS', mobileLabel: 'Transactions', icon: ReceiptText },
-  { to: '/review', label: 'REVIEW', mobileLabel: 'Needs review', icon: CheckSquare, showReviewBadge: true },
   { to: '/add', label: 'ADD', mobileLabel: 'Add entry', icon: PlusCircle },
   { to: '/mails', label: 'MAILS', mobileLabel: 'Mails', icon: Mail },
   { to: '/statements', label: 'STATEMENTS', mobileLabel: 'Upload statements', icon: FileText },
@@ -59,11 +56,6 @@ export function AppLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
-
-  const reviewQuery = useNeedsReviewTransactions();
-  const reviewCount = reviewQuery.data?.items.length ?? 0;
-  const reviewHasMore = reviewQuery.data?.pagination.hasMore ?? false;
-  const reviewBadgeLabel = reviewHasMore ? `${reviewCount}+` : String(reviewCount);
 
   useEffect(() => {
     if (!mobileMenuOpen && !userMenuOpen) return;
@@ -166,18 +158,6 @@ export function AppLayout() {
                       <>
                         <Icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.85} aria-hidden="true" />
                         <span className="whitespace-nowrap">{item.label}</span>
-                        {item.showReviewBadge && reviewCount > 0 ? (
-                          <span
-                            aria-label={`${reviewBadgeLabel} items need review`}
-                            className={`ml-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-bold tabular-nums ${
-                              isActive
-                                ? 'bg-white text-[#20294C] dark:bg-[#20294C] dark:text-white'
-                                : 'bg-[#20294C] text-white dark:bg-white dark:text-[#20294C]'
-                            }`}
-                          >
-                            {reviewBadgeLabel}
-                          </span>
-                        ) : null}
                       </>
                     )}
                   </NavLink>
@@ -294,9 +274,6 @@ export function AppLayout() {
               className="relative flex h-9 w-9 items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-subtle"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-              {reviewCount > 0 && !mobileMenuOpen ? (
-                <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[var(--color-danger-text)] ring-2 ring-[var(--color-surface)]" />
-              ) : null}
             </button>
           </div>
         </div>
@@ -358,17 +335,6 @@ export function AppLayout() {
                           <Icon className="h-4 w-4" strokeWidth={1.85} />
                           <span>{item.mobileLabel}</span>
                         </span>
-                        {item.showReviewBadge && reviewCount > 0 ? (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                              isActive
-                                ? 'bg-white text-[#20294C] dark:bg-[#20294C] dark:text-white'
-                                : 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]'
-                            }`}
-                          >
-                            {reviewBadgeLabel}
-                          </span>
-                        ) : null}
                       </>
                     )}
                   </NavLink>

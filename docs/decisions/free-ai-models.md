@@ -13,6 +13,7 @@ One switch on the AI activity page (admins only) runs every AI call on free mode
 - `openrouter/free` (the provider's random free router) is not used. On 27 Dec 2026 GLM 5.3 was the only free chat model that keeps no data and supports our answer format, so with our privacy rules the router has nothing else to pick; without them, bank mail would go to models that may keep it.
 - Payments are read by the Perplexity deciders first, then GLM (27 Dec 2026). GLM alone answered "busy" (429) almost every time in production. Deciders write no summary, so those mails have none.
 - The Perplexity deciders accept only yes/no, choice, score and text questions; a number or date question fails the whole request with a 400. Amounts and dates are asked as quoted text and worked out in `apps/server/src/shared/quoted-text.ts`. Text that is not in the message, or an unclear amount, counts as no answer.
+- A busy model is left alone for 10 seconds, then twice as long after each further failure, up to 2 minutes. The model that answered most often lately is asked first. AI activity shows "Busy, will retry" when every model was busy.
 - Statements still have only GLM: the deciders cannot return a table of rows. They wait while it is busy.
 - Images and scanned statements wait in free mode: no free model that keeps no data can read them.
 - Customers do not see model names.

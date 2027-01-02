@@ -180,6 +180,38 @@ describe('Free AI mode', () => {
     assert.equal(await mode.paused('text', 'waiting'), false);
   });
 
+  it('leaves a busy model alone for a while instead of asking it for every item', async () => {
+    const { t, brainer } = setup();
+    const asked = () => t.sent.splice(0).map((r) => r.freeModel![0]).join('');
+    t.answer = (r) => { if (r.freeModel === 'b/chat:free') throw new BrainerError('PROVIDER', true, 429); return { n: 1 }; };
+    await read(brainer('waiting'), 'r1');
+    await read(brainer('waiting'), 'r2');
+    assert.equal(asked(), 'bcc');
+    t.now += 11_000;
+    await read(brainer('waiting'), 'r3');
+    t.now += 11_000;
+    await read(brainer('waiting'), 'r4');
+    assert.equal(asked(), 'bcc');
+  });
+
+  it('asks the model that answers most often first', async () => {
+    const { t, brainer } = setup();
+    t.answer = (r) => { if (r.freeModel === 'b/chat:free') throw new BrainerError('PROVIDER', true, 429); return { n: 1 }; };
+    for (let i = 0; i < 5; i++) { await read(brainer('waiting'), `r${i}`); t.now += 3 * 60_000; }
+    t.sent.length = 0;
+    await read(brainer('waiting'), 'last');
+    assert.deepEqual(t.sent.map((r) => r.freeModel), ['c/chat:free']);
+  });
+
+  it('says busy, not budget, and lets the item try again soon', async () => {
+    const { t, brainer } = setup();
+    t.answer = () => { throw new BrainerError('PROVIDER', true, 429); };
+    await assert.rejects(read(brainer('waiting')), (e) => e instanceof AiPausedError && e.sent && e.code === 'BUSY' && e.retryAfterMs === 10_000);
+    t.now += 10_000;
+    t.answer = () => ({ n: 1 });
+    await read(brainer('waiting'), 'r2');
+  });
+
   it('keeps the last fifth of the day for work a user waits on, and stops at zero', async () => {
     const { t, mode, brainer } = setup({ remaining: 200 });
     t.answer = () => ({ n: 1 });

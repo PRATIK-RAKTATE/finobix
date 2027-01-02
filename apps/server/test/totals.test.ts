@@ -4,6 +4,7 @@ import { MongoClient, type Db } from 'mongodb';
 import { parseSms } from '@finobix/parsers';
 import { AccountsService, type AccountInput } from '../src/accounts/service.js';
 import { CryptoService } from '../src/email/services/crypto.service.js';
+import { confirmWaitingPayments } from '../src/finance/auto-confirm.js';
 import { CategoryRulesService } from '../src/finance/category-rules.service.js';
 import { financeCollections, type FinanceCollections } from '../src/finance/models.js';
 import { TransactionsService, fromParsed, type NewTransaction } from '../src/finance/transactions.service.js';
@@ -69,7 +70,7 @@ const statement = async (userId: string, id: string, rows: R[], meta: object = {
 };
 const live = (userId: string) => c.transactions.find({ userId, deletedAt: null }).sort({ occurredAt: 1 }).toArray();
 
-test('two equal payments to different merchants keep the correct receipts; an unclear one waits for review (D3)', { skip }, async () => {
+test('two equal payments to different merchants keep the correct receipts; an unclear one is not counted (D3)', { skip }, async () => {
   const music = await add('d3', { amountPaise: 49900, counterparty: 'TUNEBOX', occurredAt: day('05', '09:00') });
   const books = await add('d3', { amountPaise: 49900, counterparty: 'BOOKBARN', occurredAt: day('05', '10:59') });
   assert.equal((await receipt('d3', 'a', { merchant: 'Tunebox' })).transactionId, music.doc._id, 'not the nearest one');
@@ -81,7 +82,7 @@ test('two equal payments to different merchants keep the correct receipts; an un
   await add('d3b', { amountPaise: 49900, occurredAt: day('05', '13:00') });
   const unclear = await receipt('d3b', 'a', { merchant: 'Tunebox' });
   assert.equal(unclear.transaction, 'created');
-  assert.match(unclear.note!, /waits for review/);
+  assert.match(unclear.note!, /not counted until you confirm/);
   assert.equal((await service.get('d3b', unclear.transactionId!)).status, 'needs_review');
 });
 
@@ -118,6 +119,39 @@ test('paying the card bill is a transfer: 10,000 of purchases count once (E2)', 
   // Deleting one side frees the other.
   await service.softDelete('e2', got.doc._id);
   assert.equal((await service.get('e2', paid.doc._id)).link, null);
+});
+
+test('an AI-read payment counts at once and better evidence still confirms it', { skip }, async () => {
+  const auto = { source: 'email' as const, confirmedBy: 'auto' as const, categorySource: 'ai' as const };
+  const read = await add('a1', auto);
+  assert.deepEqual(await service.summary('a1').then((x) => [x.spentPaise, x.waitingCount]), [10000, 0]);
+  await add('a1', { occurredAt: day('05', '10:02') });
+  assert.equal((await service.get('a1', read.doc._id)).confirmedBy, 'sources');
+  assert.equal((await service.summary('a1')).spentPaise, 10000, 'counted once');
+  // AI reading an email does not vouch for a bank message from a plain mobile number.
+  const held = await add('a2', { status: 'needs_review' });
+  await add('a2', auto);
+  assert.equal((await service.get('a2', held.doc._id)).status, 'needs_review');
+  await accounts.create('a3', input());
+  const proven = await add('a3', auto);
+  await reconciler.run(await statement('a3', 'a3', [{ date: '2026-10-05', amountPaise: 10000 }]));
+  assert.equal((await service.get('a3', proven.doc._id)).confirmedBy, 'statement');
+});
+
+test('payments that waited for review are confirmed once, except the doubtful ones', { skip }, async () => {
+  const waiting = { status: 'needs_review' as const, source: 'email' as const };
+  const plain = await add('m1', { ...waiting, amountPaise: 100 });
+  const sms = await add('m1', { ...waiting, source: 'sms', amountPaise: 200 });
+  const back = await add('m1', { ...waiting, amountPaise: 300, keepInReview: true });
+  const unclear = await add('m1', { ...waiting, amountPaise: 400 });
+  await mail.messages.insertOne({ _id: 'm1-unclear', userId: 'm1', accountId: 'm1', gmailId: 'm1', posting: { transaction: 'created', transactionId: unclear.doc._id, billIds: [], note: 'Several payments of this amount fit this receipt, so it waits for review.', postedAt: new Date() } } as unknown as MailMessage);
+  await confirmWaitingPayments(db, c);
+  const status = async (t: typeof plain) => { const x = await service.get('m1', t.doc._id); return [x.status, x.confirmedBy ?? null]; };
+  assert.deepEqual(await status(plain), ['confirmed', 'auto']);
+  for (const t of [sms, back, unclear]) assert.deepEqual(await status(t), ['needs_review', null]);
+  const later = await add('m1', { ...waiting, amountPaise: 500 });
+  await confirmWaitingPayments(db, c);
+  assert.deepEqual(await status(later), ['needs_review', null], 'runs once');
 });
 
 test('an AI-read payment is confirmed when a bank message agrees, and can be taken back for good (E3)', { skip }, async () => {

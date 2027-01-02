@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
-const UPDATED = '25 December 2026';
+const UPDATED = '2 January 2027';
 /** Set VITE_SUPPORT_EMAIL at build time to show a contact address. */
 const SUPPORT_EMAIL = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim();
 
@@ -104,7 +104,7 @@ export function PrivacyPage() {
         <ul className={list}>
           <li>Account data, transactions, and email text up to 8 KB per message: MongoDB Atlas.</li>
           <li>Larger email bodies, attachments, receipts and statements: Cloudflare R2 object storage.</li>
-          <li>The Finobix server runs on Railway. Data is encrypted in transit (HTTPS). Gmail access tokens and saved PDF passwords are stored encrypted.</li>
+          <li>The Finobix server runs on a Hostinger virtual server, reached through Cloudflare. Data is encrypted in transit (HTTPS). Gmail access tokens and saved PDF passwords are stored encrypted.</li>
         </ul>
         <p>These providers process the data only to host and run Finobix for us.</p>
       </Section>
@@ -156,7 +156,7 @@ export function TermsPage() {
         <p>
           Amounts, categories and documents found by Finobix, including by AI, can be wrong or incomplete. Check them before you rely
           on them. Finobix does not give financial, legal or tax advice, and you remain responsible for your tax return and for what
-          you file. Transactions read by AI are marked for your review.
+          you file. Transactions read by AI are added to your totals automatically; you can correct or delete them.
         </p>
       </Section>
 

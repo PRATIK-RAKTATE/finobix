@@ -17,7 +17,6 @@ import { InsightsScreen } from './screens/InsightsScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { PermissionScreen } from './screens/PermissionScreen';
-import { ReviewScreen } from './screens/ReviewScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { TransactionScreen } from './screens/TransactionScreen';
 import { TransactionsScreen } from './screens/TransactionsScreen';
@@ -45,7 +44,6 @@ const TITLES: Record<Route['name'], string> = {
 
 const TAB_TITLES: Record<Tab, string> = {
   dashboard: 'Finobix',
-  review: 'Needs review',
   insights: 'Insights',
   transactions: 'Transactions',
 };
@@ -60,8 +58,6 @@ function Main() {
   /** Bumped after any add/edit/delete so server-backed lists reload. */
   const [dataVersion, setDataVersion] = useState(0);
   const [tab, setTab] = useState<Tab>('dashboard');
-  const [reviewCount, setReviewCount] = useState(0);
-  const onReviewCount = useCallback((n: number) => setReviewCount(n), []);
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set(['dashboard']));
   const selectTab = (t: Tab) => {
     setVisited((v) => (v.has(t) ? v : new Set(v).add(t)));
@@ -276,14 +272,10 @@ function Main() {
             dataVersion={dataVersion + cloud.outbox.version}
             syncing={cloud.syncing}
             onOpen={openTx}
-            onReview={() => selectTab('review')}
             onSeeAll={() => selectTab('transactions')}
             onInsights={() => selectTab('insights')}
-            onReviewCount={onReviewCount}
           />
         );
-      case 'review':
-        return <ReviewScreen client={cloud.client} dataVersion={dataVersion} onOpen={openTx} onChanged={changed} />;
       case 'insights':
         return <InsightsScreen client={cloud.client} dataVersion={dataVersion} />;
       case 'transactions':
@@ -326,7 +318,7 @@ function Main() {
       )}
       {/* Tabs stay mounted once visited, so filters and scroll position survive switching. */}
       <View style={top ? styles.hidden : styles.flex}>
-        {(['dashboard', 'review', 'insights', 'transactions'] as const).map((t) =>
+        {(['dashboard', 'insights', 'transactions'] as const).map((t) =>
           t === tab || visited.has(t) ? (
             <View key={t} style={t === tab ? styles.flex : styles.hidden}>
               {tabScreen(t)}
@@ -335,7 +327,7 @@ function Main() {
         )}
       </View>
       {overlay}
-      {!top && <TabBar active={tab} onChange={selectTab} onAdd={() => push({ name: 'add', key: newIdempotencyKey() })} reviewCount={reviewCount} />}
+      {!top && <TabBar active={tab} onChange={selectTab} onAdd={() => push({ name: 'add', key: newIdempotencyKey() })} />}
     </>
   );
 }

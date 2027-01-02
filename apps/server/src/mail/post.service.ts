@@ -1,7 +1,7 @@
 import { institutionForEmail, referencesConflict } from '@finobix/parsers';
 import type { Collection, Filter } from 'mongodb';
 import { logger } from '../brainer/observe.js';
-import type { TransactionDoc } from '../finance/models.js';
+import { UNPROVEN, type TransactionDoc } from '../finance/models.js';
 import type { NewTransaction, TransactionsService } from '../finance/transactions.service.js';
 import { merchantHit, merchantTokens, merchantWords } from '../shared/merchant.js';
 import { istDate } from './pipeline.service.js';
@@ -32,6 +32,9 @@ export function transactionSkipReason(doc: Pick<MailMessage, 'extract' | 'mailTy
   if (Date.parse(`${e.txnDate}T00:00:00+05:30`) > now + DAY) return 'The payment date is in the future.';
   return null;
 }
+
+/** Counting this receipt could count one payment twice, so it stays out of totals until the user confirms it. */
+export const UNCLEAR_NOTE = 'Several payments of this amount fit this receipt, so it is not counted until you confirm it.';
 
 /** When the payment happened: the mail's own time when it is about the same day, else noon IST on the stated date. */
 export function occurredAt(doc: Pick<MailMessage, 'date' | 'extract'>): Date {
@@ -64,8 +67,9 @@ export function toNewTransaction(doc: MailMessage): NewTransaction {
     ...(doc.mailType === 'refund' && e.direction === 'credit' ? { refund: true } : {}),
     categoryId: doc.categoryId ?? 'uncategorized',
     categorySource: 'ai',
-    // Read by AI from an email: the user confirms it, like other AI-extracted records.
-    status: 'needs_review',
+    // Read by AI from an email: counted at once, like other AI-extracted records.
+    status: 'confirmed',
+    confirmedBy: 'auto',
     note: e.title.slice(0, 200),
   };
 }
@@ -138,10 +142,10 @@ export class MailPoster {
         transaction = 'created';
         transactionId = own;
       } else if (linked === 'unclear') {
-        const stored = await this.links.transactions.insert(doc.userId, { ...toNewTransaction(doc), status: 'needs_review' }, { checkDuplicates: false });
+        const stored = await this.links.transactions.insert(doc.userId, { ...toNewTransaction(doc), status: 'needs_review', confirmedBy: null }, { checkDuplicates: false });
         transaction = 'created';
         transactionId = stored.doc._id;
-        note = 'Several payments of this amount fit this receipt, so it waits for review.';
+        note = UNCLEAR_NOTE;
       } else if (linked) {
         transaction = 'linked';
         transactionId = linked;
@@ -171,7 +175,7 @@ export class MailPoster {
     if (!same) return null;
     const { direction, amountPaise, foreignAmount, occurredAt: at, institution, accountKind, accountLast4, channel, counterparty, reference, note } = next;
     await txns.updateOne(
-      { _id: same._id, userId: doc.userId, status: 'needs_review', categorySource: { $ne: 'user' }, deletedAt: null },
+      { _id: same._id, userId: doc.userId, ...UNPROVEN, categorySource: { $ne: 'user' }, deletedAt: null },
       { $set: { direction, amountPaise, foreignAmount, occurredAt: at, institution, accountKind, accountLast4, financeAccountId: await this.links.transactions?.financeAccountId(doc.userId, next) ?? null, channel, counterparty, reference, note, updatedAt: new Date() } },
     );
     return same._id;
@@ -216,11 +220,11 @@ export class MailPoster {
     return best?.id ?? null;
   }
 
-  /** Remove the unconfirmed transaction when the user marks the mail as nonfinancial. */
+  /** Remove the transaction only this mail reports when the user marks the mail as nonfinancial. */
   async undo(doc: MailMessage): Promise<void> {
     if (doc.posting?.transaction === 'created' && doc.posting.transactionId && this.links.transactionDocs) {
       await this.links.transactionDocs.updateOne(
-        { _id: doc.posting.transactionId, userId: doc.userId, status: 'needs_review', categorySource: { $ne: 'user' }, deletedAt: null },
+        { _id: doc.posting.transactionId, userId: doc.userId, ...UNPROVEN, categorySource: { $ne: 'user' }, deletedAt: null },
         { $set: { deletedAt: new Date(), updatedAt: new Date() } },
       );
     }

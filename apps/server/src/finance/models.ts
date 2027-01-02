@@ -1,4 +1,4 @@
-import type { Collection, Db } from 'mongodb';
+import type { Collection, Db, Filter } from 'mongodb';
 import type { AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
 
 /** An amount paid in another currency, as integer minor units (USD 6.45 = 645, decimals 2). Never converted. */
@@ -41,8 +41,11 @@ export interface TransactionDoc {
   refundOf?: string | null;
   /** The user chose or removed the transfer or refund link; it is not changed automatically again. */
   relationByUser?: boolean;
-  /** Confirmed without the user: two independent sources agree, or a verified statement has it. */
-  confirmedBy?: 'sources' | 'statement' | null;
+  /**
+   * Confirmed without the user. auto: read by AI and counted at once, still editable and corrected by better evidence;
+   * sources: two independent sources agree; statement: a verified statement has it.
+   */
+  confirmedBy?: 'auto' | 'sources' | 'statement' | null;
   /** The user took an automatic confirmation back; it is not confirmed automatically again. */
   keepInReview?: boolean;
   /** The statement row that proves it. `seen`: a message about a payment added from a statement arrived later. */
@@ -59,7 +62,10 @@ export interface TransactionDoc {
   /** Who chose the category. User choices are never overwritten. */
   categorySource: 'rule' | 'ai' | 'user';
   categoryRuleId?: string | null;
-  /** AI-extracted records (images, free text) wait for the user to confirm. */
+  /**
+   * needs_review is not counted in totals. Only for what may not be a separate real payment: bank messages from a plain
+   * mobile number, receipts that fit several recorded payments, and confirmations the user took back.
+   */
   status: 'confirmed' | 'needs_review';
   note: string | null;
   rawMessageId: string | null;
@@ -71,6 +77,11 @@ export interface TransactionDoc {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** No bank message, statement or user has confirmed it yet, so better evidence may still confirm or correct it. */
+export const isUnproven = (t: Pick<TransactionDoc, 'status' | 'confirmedBy'>) => t.status === 'needs_review' || t.confirmedBy === 'auto';
+/** The same as a query. */
+export const UNPROVEN: Filter<TransactionDoc> = { $or: [{ status: 'needs_review' }, { confirmedBy: 'auto' }] };
 
 /** A bank SMS or financial email as received, kept so it can be re-parsed later. */
 export interface RawMessageDoc {

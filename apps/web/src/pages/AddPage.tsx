@@ -91,12 +91,12 @@ function CapturePoller({ captureId }: { captureId: string }) {
           <div>
             <p className="text-sm font-semibold">Transaction extracted!</p>
             <p className="text-xs text-[var(--color-ink-secondary)]">
-              It has been added to your Needs Review queue to verify and confirm.
+              It is in your transactions. Open it there to correct or delete it.
             </p>
           </div>
         </div>
-        <Link to="/review" className={FINOBIX_PRIMARY_BTN_CLASS}>
-          Open review queue
+        <Link to="/transactions" className={FINOBIX_PRIMARY_BTN_CLASS}>
+          See transactions
         </Link>
       </div>
     );
@@ -908,10 +908,10 @@ export function AddPage() {
                   </div>
                   {cap.status === 'done' ? (
                     <Link
-                      to="/review"
+                      to="/transactions"
                       className="shrink-0 font-semibold text-[var(--color-positive-text)] hover:underline"
                     >
-                      Review
+                      View
                     </Link>
                   ) : null}
                 </li>

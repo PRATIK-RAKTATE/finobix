@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Db } from 'mongodb';
 import type { User } from '../auth/index.js';
@@ -10,6 +11,14 @@ import { MAX_ATTEMPTS } from '../mail/pipeline.service.js';
 /** No new mail copy for this long while a download holds its mailbox: shown as stalled. */
 const STALL_MS = 10 * 60_000;
 const startedAt = new Date();
+/** The checked-out commit when this server started; null outside a git checkout. */
+const commit = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 }).trim() || null;
+  } catch {
+    return null;
+  }
+})();
 
 /** Live parts of this server the sync page reads (not in the database). */
 export type SyncSources = {
@@ -266,9 +275,8 @@ export async function syncReport(db: Db, sources: SyncSources) {
   return {
     asOf: new Date(now).toISOString(),
     server: {
-      instance: process.env.RAILWAY_REPLICA_ID ?? hostname(),
-      deployment: process.env.RAILWAY_DEPLOYMENT_ID ?? null,
-      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null,
+      instance: hostname(),
+      commit,
       startedAt: startedAt.toISOString(),
       uptimeMinutes: Math.round(process.uptime() / 60),
       memoryMb: Math.round(process.memoryUsage().rss / 1048576),

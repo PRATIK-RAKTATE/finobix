@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Filter, PlusCircle, RotateCcw, Search } from 'lucide-react';
 import { institutionName } from '@finobix/constants';
@@ -56,6 +56,9 @@ export function TransactionsPage() {
   const [categoryId, setCategoryId] = useState('');
   const [source, setSource] = useState<'' | ApiTransactionSource>('');
   const [selectedAccountKey, setSelectedAccountKey] = useState('');
+  // Set by the dashboard's link to payments that are not counted yet.
+  const [params, setParams] = useSearchParams();
+  const status = params.get('status') === 'needs_review' ? 'needs_review' as const : undefined;
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedTx, setSelectedTx] = useState<ApiTransaction | null>(null);
@@ -119,11 +122,12 @@ export function TransactionsPage() {
       direction: direction || undefined,
       categoryId: categoryId || undefined,
       source: source || undefined,
+      status,
       search: debouncedSearch || undefined,
       institution: selectedAccount?.institution ?? undefined,
       accountLast4: selectedAccount?.accountLast4 ?? undefined,
     }),
-    [dateRange, direction, categoryId, source, debouncedSearch, selectedAccount],
+    [dateRange, direction, categoryId, source, status, debouncedSearch, selectedAccount],
   );
 
   const txQuery = useInfiniteQuery({
@@ -153,7 +157,7 @@ export function TransactionsPage() {
   }, [transactions]);
 
   const hasActiveFilters = Boolean(
-    preset !== 'this_month' || direction || categoryId || source || selectedAccountKey || debouncedSearch,
+    preset !== 'this_month' || direction || categoryId || source || status || selectedAccountKey || debouncedSearch,
   );
 
   const resetFilters = () => {
@@ -161,6 +165,7 @@ export function TransactionsPage() {
     setDirection('');
     setCategoryId('');
     setSource('');
+    if (status) setParams({}, { replace: true });
     setSelectedAccountKey('');
     setSearchInput('');
     setDebouncedSearch('');

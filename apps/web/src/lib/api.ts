@@ -144,7 +144,8 @@ export interface ApiTransaction {
   /** The purchase this credit pays back. */
   refundOf: string | null;
   /** Confirmed without the user; can be taken back. */
-  confirmedBy: 'sources' | 'statement' | null;
+  /** auto: read by AI and counted at once; its details can still be edited. */
+  confirmedBy: 'auto' | 'sources' | 'statement' | null;
   onStatement: boolean;
   notOnStatement: boolean;
   createdAt: string;

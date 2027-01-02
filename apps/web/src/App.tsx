@@ -12,7 +12,6 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { MailsPage } from './pages/MailsPage';
 import { PrivacyPage, TermsPage } from './pages/legal/LegalPages';
-import { ReviewPage } from './pages/ReviewPage';
 import { SetupPage } from './pages/SetupPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StatementDetailPage } from './pages/StatementDetailPage';
@@ -67,7 +66,8 @@ export function App() {
                   <Route element={<AppLayout />}>
                     <Route path="/" element={<DashboardPage />} />
                     <Route path="/transactions" element={<TransactionsPage />} />
-                    <Route path="/review" element={<ReviewPage />} />
+                    {/* Old bookmarks: the review page is gone. */}
+                    <Route path="/review" element={<Navigate to="/transactions" replace />} />
                     <Route path="/add" element={<AddPage />} />
                     <Route path="/mails" element={<MailsPage />} />
                     <Route path="/statements" element={<StatementsPage />} />

@@ -7,7 +7,6 @@ import {
   ArrowUpDown,
   Building2,
   Check,
-  CheckSquare,
   CreditCard,
   Landmark,
   Mail,
@@ -53,7 +52,7 @@ import {
 } from '../lib/date';
 import { formatPaise, formatSignedTxAmount, formatForeign } from '../lib/money';
 import { useAccountGaps, useBalanceGaps } from '../lib/accounts';
-import { queryKeys, useNeedsReviewTransactions } from '../lib/queries';
+import { queryKeys } from '../lib/queries';
 
 function formatIstGreetingHeadline(): string {
   const now = new Date();
@@ -86,11 +85,6 @@ export function DashboardPage() {
     queryKey: queryKeys.recentTransactions,
     queryFn: () => api.getTransactions({ limit: 10 }),
   });
-
-  const reviewQuery = useNeedsReviewTransactions();
-
-  const reviewCount = reviewQuery.data?.items.length ?? 0;
-  const reviewHasMore = reviewQuery.data?.pagination.hasMore ?? false;
 
   const summary = summaryQuery.data;
   const missing = (useAccountGaps().data?.length ?? 0) + (useBalanceGaps().data?.length ?? 0);
@@ -166,32 +160,6 @@ export function DashboardPage() {
             <span>Add transaction</span>
           </Link>
         </section>
-
-        {/* Needs Review Banner */}
-        {reviewCount > 0 ? (
-          <Link
-            to="/review"
-            className="group flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-5 py-3.5 text-[var(--color-warning-text)] shadow-subtle transition hover:opacity-95"
-          >
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-[var(--color-surface)]/80">
-                <CheckSquare className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold">
-                  {reviewHasMore ? `${reviewCount}+` : reviewCount}{' '}
-                  {reviewCount === 1 && !reviewHasMore ? 'item needs' : 'items need'} review
-                </p>
-                <p className="text-xs opacity-85">
-                  Verify extracted amounts, merchants, and categories before adding to confirmed totals.
-                </p>
-              </div>
-            </div>
-            <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-[0.04em] transition-transform group-hover:translate-x-0.5">
-              Review queue <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </Link>
-        ) : null}
 
         {missing > 0 ? (
           <Link to="/settings#accounts" className="finobix-card flex items-center justify-between gap-3 px-5 py-3.5 text-sm">
@@ -501,8 +469,8 @@ export function DashboardPage() {
                       </ul>
                     ) : null}
                     {summary?.waitingCount ? (
-                      <Link to="/review" className="block text-xs font-semibold text-[var(--color-warning-text)] underline">
-                        {summary.waitingPaise ? formatPaise(summary.waitingPaise) : `${summary.waitingCount} foreign payment${summary.waitingCount === 1 ? '' : 's'}`} waiting for review, not counted yet
+                      <Link to="/transactions?status=needs_review" className="block text-xs font-semibold text-[var(--color-warning-text)] underline">
+                        {summary.waitingPaise ? formatPaise(summary.waitingPaise) : `${summary.waitingCount} foreign payment${summary.waitingCount === 1 ? '' : 's'}`} not counted until you confirm
                       </Link>
                     ) : null}
                   </div>
@@ -605,15 +573,6 @@ export function DashboardPage() {
               )}
             </div>
 
-            {reviewCount > 0 ? (
-              <Link
-                to="/review"
-                className="flex h-[40px] items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-xs font-semibold text-[var(--color-ink-primary)] shadow-subtle transition hover:border-[var(--color-border-focus)]"
-              >
-                {reviewHasMore ? `${reviewCount}+` : reviewCount}{' '}
-                {reviewCount === 1 && !reviewHasMore ? 'item' : 'items'} awaiting review
-              </Link>
-            ) : null}
           </div>
 
           {/* Right Chart & Active Category Summary */}

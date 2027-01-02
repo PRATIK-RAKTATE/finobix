@@ -4,7 +4,7 @@ import type { Collection } from 'mongodb';
 import type { FinanceAccountDoc } from '../accounts/models.js';
 import { matchingAccounts } from '../accounts/match.js';
 import type { AccountsService } from '../accounts/service.js';
-import type { TransactionDoc } from '../finance/models.js';
+import { isUnproven, type TransactionDoc } from '../finance/models.js';
 import type { NewTransaction, TransactionsService } from '../finance/transactions.service.js';
 import { istDate } from '../mail/pipeline.service.js';
 import { merchantTokens } from '../shared/merchant.js';
@@ -147,7 +147,7 @@ export class StatementReconciler {
     if (!t.reference && rowRefs(row).length) set.reference = rowRefs(row)[0];
     // A foreign payment waits for its rupee amount; the statement has it.
     if (t.amountPaise === 0) set.amountPaise = row.amountPaise;
-    if (t.status === 'needs_review' && !t.keepInReview) Object.assign(set, { status: 'confirmed', confirmedBy: 'statement' });
+    if (isUnproven(t) && !t.keepInReview) Object.assign(set, { status: 'confirmed', confirmedBy: 'statement' });
     await this.txs.updateOne({ _id: t._id, statement: null }, { $set: set });
   }
 }

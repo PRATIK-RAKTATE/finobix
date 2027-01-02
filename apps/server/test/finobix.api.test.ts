@@ -494,7 +494,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(readOnly.status, 422);
   });
 
-  test('text capture goes through AI extraction and needs review', async () => {
+  test('text capture goes through AI extraction, is counted at once and can be corrected', async () => {
     const res = await call('POST', '/v1/captures/text', { token, body: { text: 'Your Swiggy order total is ₹349.50, paid via UPI' } });
     assert.equal(res.status, 202);
     assert.equal(res.json.data.status, 'pending');
@@ -504,10 +504,13 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(capture.json.data.status, 'done');
     const tx = await call('GET', `/v1/transactions/${capture.json.data.transactionId}`, { token });
     assert.equal(tx.json.data.amountPaise, 34950);
-    assert.equal(tx.json.data.status, 'needs_review');
+    assert.deepEqual([tx.json.data.status, tx.json.data.confirmedBy], ['confirmed', 'auto']);
     assert.equal(tx.json.data.source, 'text');
 
-    const confirmed = await call('PATCH', `/v1/transactions/${tx.json.data.id}`, { token, body: { status: 'confirmed', amountPaise: 35000 } });
+    const confirmed = await call('PATCH', `/v1/transactions/${tx.json.data.id}`, { token, body: { amountPaise: 35000 } });
+    assert.equal(confirmed.json.data.categorySource, 'user', 'a corrected record is not read over again');
+    const byUser = await call('PATCH', `/v1/transactions/${tx.json.data.id}`, { token, body: { status: 'confirmed' } });
+    assert.equal(byUser.json.data.confirmedBy, null, 'confirmed by the user, no longer automatic');
     assert.equal(confirmed.json.data.status, 'confirmed');
     assert.equal(confirmed.json.data.amountPaise, 35000);
   });
@@ -552,8 +555,9 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     ]);
     assert.deepEqual(result, { received: 3, transactions: 1, alreadyReceived: 0, duplicates: 0, ignored: 1, queuedForAi: 1 });
     await finobix.finance.runWorkerOnce();
-    const review = await call('GET', '/v1/transactions?status=needs_review&source=email', { token });
-    assert.equal(review.json.data.length, 1);
+    const read = await call('GET', '/v1/transactions?status=confirmed&source=email', { token });
+    const receipt = read.json.data.find((t: { confirmedBy: string | null }) => t.confirmedBy === 'auto');
+    assert.ok(receipt, 'what AI reads from an email is counted at once');
 
     const list = await call('GET', '/v1/emails', { token });
     assert.equal(list.json.meta.counts.total, list.json.data.length);
@@ -561,7 +565,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     assert.equal(byRef['You have done a UPI txn'].status, 'parsed');
     assert.equal(byRef['You have done a UPI txn'].transaction.amountPaise, 49900);
     assert.equal(byRef['Your order receipt'].status, 'ai_done');
-    assert.equal(byRef['Your order receipt'].transaction.status, 'needs_review');
+    assert.equal(byRef['Your order receipt'].transaction.status, 'confirmed');
     assert.ok(!('body' in byRef['Your order receipt']));
 
     const first = await call('GET', '/v1/emails?limit=1', { token });
@@ -569,7 +573,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     const second = await call('GET', `/v1/emails?limit=1&cursor=${encodeURIComponent(first.json.meta.pagination.nextCursor)}`, { token });
     assert.notEqual(second.json.data[0].id, first.json.data[0].id);
 
-    const source = await call('GET', `/v1/emails?transactionId=${review.json.data[0].id}`, { token });
+    const source = await call('GET', `/v1/emails?transactionId=${receipt.id}`, { token });
     assert.deepEqual(source.json.data.map((e: { subject: string }) => e.subject), ['Your order receipt']);
 
     const done = await call('GET', '/v1/emails?status=ai_done', { token });
@@ -607,7 +611,7 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
 
       const list = (await call('GET', '/v1/transactions', { token: usd })).json.data;
       assert.deepEqual(list.map((t: { foreignAmount: { amountMinor: number } }) => t.foreignAmount.amountMinor).sort(), [2638, 645]);
-      assert.ok(list.every((t: { amountPaise: number; status: string }) => t.amountPaise === 0 && t.status === 'needs_review'));
+      assert.ok(list.every((t: { amountPaise: number; status: string }) => t.amountPaise === 0 && t.status === 'confirmed'));
       const emails = (await call('GET', '/v1/emails', { token: usd })).json.data;
       const status = (n: number) => emails.find((e: { subject: string }) => e.subject === `Your receipt usd-${n}`);
       assert.equal(status(3).status, 'duplicate');

@@ -5,7 +5,7 @@ import type { RawSms } from '@finobix/parsers';
 import type { ItrDocumentDto, AccountKind, PaymentChannel, TransactionDirection, TransactionSource } from '@finobix/contracts';
 
 /**
- * Finobix server base URL, e.g. "https://api.finobix.app". Set
+ * Finobix server base URL, e.g. "https://finobix-api.k9arobix.com". Set
  * EXPO_PUBLIC_API_URL in apps/android/.env before building; Expo inlines it
  * into the bundle. Empty means this build has no server and can't sign in.
  */
@@ -186,7 +186,7 @@ export interface ApiTransaction {
   link?: { transactionId: string; kind: 'self_transfer' | 'possible_reversal' } | null;
   refundOf?: string | null;
   /** Confirmed without the user; can be taken back. */
-  confirmedBy?: 'sources' | 'statement' | null;
+  confirmedBy?: 'auto' | 'sources' | 'statement' | null;
   notOnStatement?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -229,7 +229,7 @@ export interface TransactionPatch {
   categoryId?: string;
   note?: string | null;
   counterparty?: string | null;
-  /** Only for manual entries and AI-read entries awaiting review. */
+  /** Only for manual entries, payments AI read or that are not confirmed, and foreign payments. */
   direction?: TransactionDirection;
   amountPaise?: number;
   occurredAt?: string;

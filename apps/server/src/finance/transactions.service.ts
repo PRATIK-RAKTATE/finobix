@@ -7,7 +7,7 @@ import { ApiError, decodeCursor, encodeCursor } from '../shared/http.js';
 import { CategoryRulesService } from './category-rules.service.js';
 import type { AccountsService } from '../accounts/service.js';
 import { merchantHit, merchantTokens } from '../shared/merchant.js';
-import type { BalanceDoc, FinanceCollections, TransactionDoc, TransactionLink } from './models.js';
+import { isUnproven, type BalanceDoc, type FinanceCollections, type TransactionDoc, type TransactionLink } from './models.js';
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 const DAY = 86_400_000;
@@ -316,7 +316,7 @@ export class TransactionsService {
         if (fill.accountLast4 || fill.institution) fill.financeAccountId = await this.financeAccountId(userId, { ...dup, ...fill });
         if (dup.source === 'statement' && dup.statement) fill.statement = { ...dup.statement, seen: true };
         // Read by AI from an email, and now a bank message reports the same payment on the same account.
-        if (dup.status === 'needs_review' && !dup.keepInReview && tx.status === 'confirmed' && tx.source !== dup.source
+        if (isUnproven(dup) && !dup.keepInReview && !isUnproven(tx) && tx.source !== dup.source
           && tx.amountPaise === dup.amountPaise && !!tx.accountLast4 && tx.accountLast4 === dup.accountLast4) {
           Object.assign(fill, { status: 'confirmed', confirmedBy: 'sources' });
         }

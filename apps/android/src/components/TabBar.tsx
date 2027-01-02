@@ -3,13 +3,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, shadows } from '../theme';
 
-export type Tab = 'dashboard' | 'review' | 'insights' | 'transactions';
+export type Tab = 'dashboard' | 'insights' | 'transactions';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
 const TABS: { key: Tab; label: string; icon: IconName; iconActive: IconName }[] = [
   { key: 'dashboard', label: 'Home', icon: 'home-outline', iconActive: 'home' },
-  { key: 'review', label: 'Review', icon: 'checkmark-done-circle-outline', iconActive: 'checkmark-done-circle' },
   { key: 'insights', label: 'Insights', icon: 'pie-chart-outline', iconActive: 'pie-chart' },
   { key: 'transactions', label: 'Ledger', icon: 'receipt-outline', iconActive: 'receipt' },
 ];
@@ -18,12 +17,10 @@ interface Props {
   active: Tab;
   onChange: (tab: Tab) => void;
   onAdd: () => void;
-  /** Count shown on the Review tab; 0 hides the badge. */
-  reviewCount: number;
 }
 
-/** Bottom navigation: crisp pill tray with navy active tabs and a centered + action. */
-export function TabBar({ active, onChange, onAdd, reviewCount }: Props) {
+/** Bottom navigation: crisp pill tray with navy active tabs and a + action at the end. */
+export function TabBar({ active, onChange, onAdd }: Props) {
   const insets = useSafeAreaInsets();
   const item = (t: (typeof TABS)[number]) => {
     const on = active === t.key;
@@ -34,15 +31,10 @@ export function TabBar({ active, onChange, onAdd, reviewCount }: Props) {
         style={styles.tab}
         accessibilityRole="tab"
         accessibilityState={{ selected: on }}
-        accessibilityLabel={t.key === 'review' && reviewCount > 0 ? `${t.label}, ${reviewCount} to review` : t.label}
+        accessibilityLabel={t.label}
       >
         <View style={[styles.iconWrap, on && styles.iconWrapActive]}>
           <Ionicons name={on ? t.iconActive : t.icon} size={18} color={on ? '#FFFFFF' : colors.muted} />
-          {t.key === 'review' && reviewCount > 0 && (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{reviewCount > 99 ? '99+' : reviewCount}</Text>
-            </View>
-          )}
         </View>
         <Text style={[styles.label, on && styles.labelActive]} numberOfLines={1}>
           {t.label}
@@ -55,8 +47,7 @@ export function TabBar({ active, onChange, onAdd, reviewCount }: Props) {
     <View style={[styles.dockWrap, { paddingBottom: Math.max(insets.bottom, 10) }]}>
       <View style={styles.tray}>
         <View style={styles.bar}>
-          {item(TABS[0]!)}
-          {item(TABS[1]!)}
+          {TABS.map(item)}
           <View style={styles.centerSlot}>
             <Pressable
               onPress={onAdd}
@@ -67,8 +58,6 @@ export function TabBar({ active, onChange, onAdd, reviewCount }: Props) {
               <Ionicons name="add" size={26} color="#FFFFFF" />
             </Pressable>
           </View>
-          {item(TABS[2]!)}
-          {item(TABS[3]!)}
         </View>
       </View>
     </View>
@@ -124,19 +113,4 @@ const styles = StyleSheet.create({
     borderColor: colors.tray,
     ...shadows.control,
   },
-  badge: {
-    position: 'absolute',
-    top: -4,
-    right: -6,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 4,
-    backgroundColor: colors.debit,
-    borderWidth: 1.5,
-    borderColor: colors.card,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
 });

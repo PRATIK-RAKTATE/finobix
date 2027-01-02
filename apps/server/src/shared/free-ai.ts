@@ -12,8 +12,9 @@ const RESERVE = 0.2;
 const QUOTA_EVERY_MS = 60_000;
 const CATALOG_EVERY_MS = 24 * 60 * 60_000;
 const CATALOG_RETRY_MS = 5 * 60_000;
-/** After every model for a job failed at the provider, the job stops this long instead of using up requests. */
-const REST_MS = 2 * 60_000;
+/** A model that failed at the provider is left alone this long; twice as long after each further failure, up to the maximum. */
+const COOL_MS = 10_000;
+const COOL_MAX_MS = 2 * 60_000;
 /** An item no free model can take now. Other items go on. */
 const ITEM_WAIT_MS = 15 * 60_000;
 const TIMEOUT_MS = 15_000;
@@ -90,9 +91,8 @@ export class FreeAi {
   private catalog?: Map<string, Listed>;
   private catalogAt = 0;
   private catalogCheck?: Promise<void>;
-  private readonly rest = new Map<FreeJob, { until: number; reason: string }>();
-  /** Each model's last error from the provider, shown while Brainer's circuit breaker holds calls back. */
-  private readonly lastError = new Map<string, string>();
+  /** Models that failed at the provider since their last success: not asked before `until`. */
+  private readonly cooling = new Map<string, { until: number; failures: number; reason: string }>();
   /** Last 20 answers per job and model: usable or not. */
   private readonly recent = new Map<string, boolean[]>();
 
@@ -125,13 +125,17 @@ export class FreeAi {
     let answered = false;
     let sent = false;
     let unreached = false;
+    let onlyBusy = true;
     let reason = 'unknown';
     for (const [n, model] of models.entries()) {
+      if (this.isCooling(model.id)) { unreached = true; continue; }
       if (!(await this.hasQuota(priority))) {
         if (n) break;
         throw new AiPausedError(false, 'Free AI requests are used up for today. AI continues tomorrow.');
       }
       await this.options.rate?.take(priority === 'background' ? 'itr' : 'finance', request.signal);
+      // Another call may have found the model busy while this one waited for its turn.
+      if (this.isCooling(model.id)) { unreached = true; continue; }
       this.sentSinceCheck++;
       const form = model.asks === 'questions' ? request.form : undefined;
       try {
@@ -143,10 +147,10 @@ export class FreeAi {
           freeModel: model.id,
         });
         answered = sent = true;
+        this.cooling.delete(model.id);
         if (form) result = { ...result, output: { ...result.output, decision: form.toOutput(result.output.decision as never) } };
         if (fits(request, result)) {
           this.score(job, model.id, true);
-          this.rest.delete(job);
           return result;
         }
         unusable = result;
@@ -156,17 +160,19 @@ export class FreeAi {
         // Our own mistake or a cancelled call: another model would not help.
         if (['CANCELLED', 'VALIDATION', 'CONFLICT', 'CAPTURE', 'INTERNAL'].includes(error.code)) throw error;
         // No status and not worth retrying: the model answered, but not with JSON.
-        if (error.code === 'PROVIDER' && !error.retryable && error.providerStatus === undefined) answered = true;
+        const badJson = error.code === 'PROVIDER' && !error.retryable && error.providerStatus === undefined;
+        if (badJson) answered = true;
         else unreached = true;
         if (error.code === 'CIRCUIT_OPEN') {
           // Nothing was sent: say why the provider failed before, and do not count it against the model.
           this.sentSinceCheck--;
-          reason = this.lastError.get(model.id) ?? 'too many errors';
+          this.cool(model.id, this.cooling.get(model.id)?.reason ?? 'too many errors');
           continue;
         }
         sent = true;
         reason = error.providerStatus === 429 ? 'provider is busy, error 429' : error.providerStatus ? `error ${error.providerStatus}` : error.code.toLowerCase();
-        this.lastError.set(model.id, reason);
+        if (error.providerStatus !== 429) onlyBusy = false;
+        if (!badJson) this.cool(model.id, reason, error.retryAfterMs);
       }
       this.score(job, model.id, false);
       logger.warn({ event: 'free_ai_model_failed', job, model: model.id, reason });
@@ -176,8 +182,8 @@ export class FreeAi {
     if (unusable) return unusable;
     // The item may be the problem, so it uses up an attempt like any failed reading.
     if (answered) throw new Error('No free AI model gave a usable answer.');
-    this.rest.set(job, { until: this.now() + REST_MS, reason });
-    throw new AiPausedError(sent, NOT_ANSWERING, ITEM_WAIT_MS);
+    // Busy models say nothing about the item, so it goes on as soon as one may answer again.
+    throw new AiPausedError(sent, NOT_ANSWERING, onlyBusy ? Math.max(1_000, (this.resting(job)?.until ?? 0) - this.now()) : ITEM_WAIT_MS);
   }
 
   async status(): Promise<FreeAiStatus> {
@@ -196,15 +202,16 @@ export class FreeAi {
     };
   }
 
-  /** Models that are free and private right now, best first; ones that keep failing go last. */
+  /** Models that are free and private right now: the one that answered most often lately first, then in list order. */
   private async usable(job: FreeJob): Promise<FreeModel[]> {
     if (!this.models[job].length) return [];
     await this.refreshCatalog();
-    const failing = (m: FreeModel) => {
+    const answers = (m: FreeModel) => {
       const seen = this.recent.get(`${job}/${m.id}`) ?? [];
-      return seen.length >= 20 && seen.filter(Boolean).length < 18 ? 1 : 0;
+      const share = seen.filter(Boolean).length / seen.length;
+      return seen.length < 5 || share >= 0.9 ? 1 : share;
     };
-    return this.models[job].filter((m) => this.offered(m)).sort((a, b) => failing(a) - failing(b));
+    return this.models[job].filter((m) => this.offered(m)).sort((a, b) => answers(b) - answers(a));
   }
 
   private offered(model: FreeModel): boolean {
@@ -217,9 +224,21 @@ export class FreeAi {
     this.recent.set(key, [...this.recent.get(key) ?? [], usable].slice(-20));
   }
 
+  /** Set while every model for the job is cooling: the one that is due first. */
   private resting(job: FreeJob) {
-    const rest = this.rest.get(job);
-    return rest && rest.until > this.now() ? rest : undefined;
+    const cooling = this.models[job].filter((m) => this.offered(m)).map((m) => this.isCooling(m.id) ? this.cooling.get(m.id) : undefined);
+    if (!cooling.length || cooling.includes(undefined)) return undefined;
+    return cooling.reduce((a, b) => (b!.until < a!.until ? b : a));
+  }
+
+  private isCooling(id: string) { return (this.cooling.get(id)?.until ?? 0) > this.now(); }
+
+  private cool(id: string, reason: string, retryAfterMs = 0) {
+    // Calls that ran side by side and failed together count once.
+    if (this.isCooling(id)) return;
+    const failures = (this.cooling.get(id)?.failures ?? 0) + 1;
+    const wait = Math.min(COOL_MAX_MS, Math.max(retryAfterMs, COOL_MS * 2 ** (failures - 1)));
+    this.cooling.set(id, { until: this.now() + wait, failures, reason });
   }
 
   private left(): number | undefined {
