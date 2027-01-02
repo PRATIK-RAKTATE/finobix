@@ -37,6 +37,8 @@ const LEASE_MS = 10 * 60_000;
 /** A statement whose matching failed is tried again after this, not after RECHECK_AFTER_MS. */
 const RETRY_FAILED_MS = 15 * 60_000;
 const AMOUNT_SLACK_PAISE = 100;
+/** Mails that only name the merchant, suggested for a charge with nothing better. */
+const MAX_TEXT_SUGGESTIONS = 5;
 /** Mail further apart than this with the same number belongs to different billing cycles. */
 const SAME_CYCLE_DAYS = 25;
 
@@ -68,6 +70,8 @@ export type RowBill = {
   merchantKey?: string | null;
   /** split: one bill covers several charges · combined: several bills cover this charge. */
   group?: 'split' | 'combined' | null;
+  /** Found only because the mail names the merchant: a suggestion for the user, never checked by AI, confirmed or assigned. */
+  textOnly?: boolean;
   ai: (Omit<VerifyAnswer, 'key'> & { checks: string[]; checkedAt: Date }) | null;
   updatedAt: Date;
 };
@@ -293,6 +297,8 @@ export class BillMatcher {
   private readonly syncs: Collection<MailSyncState>;
   /** Full text search of the stored mail, set once the mail module exists; without it subject and sender are searched. */
   mailSearch?: Pick<MailSearch, 'find'>;
+  /** Suggest mail that only names the merchant, for charges without a candidate (BILL_TEXT_SUGGESTIONS). */
+  textSuggestions = false;
 
   constructor(
     db: Db,
@@ -385,6 +391,15 @@ export class BillMatcher {
       if (!searching && !s.refMatch && !s.inWindow) continue;
       scored.push(s);
     }
+    if (!searching && this.textSuggestions && !scored.some((s) => s.score >= SHOW_FROM)) {
+      const named = await this.namedInText({ ...base, date: { $gte: new Date(d - DAY), $lt: new Date(d + 11 * DAY) } }, tokens);
+      for (const { mail, pdf } of named) {
+        const s = scoreCandidate(row, variants, refs, mail, context);
+        const at = scored.findIndex((x) => x.mailId === s.mailId);
+        if (at >= 0) scored.splice(at, 1);
+        scored.push({ ...s, provenByRules: false, textOnly: true, reasons: [pdf ? 'Merchant named in a PDF' : 'Merchant named in the mail', ...s.reasons] });
+      }
+    }
     // A customer number fits every bill of that merchant: with two that fit, neither is proven.
     const byCustomer = scored.filter((s) => s.provenByRules && !s.refMatch);
     if (byCustomer.length > 1) for (const s of byCustomer) s.provenByRules = false;
@@ -402,6 +417,21 @@ export class BillMatcher {
     const hits = await this.mailSearch.find(filter, text);
     for (const h of hits) if (h.pdf) foundInPdf.add(h.id);
     return this.mail.find({ userId: filter.userId, _id: { $in: hits.map((h) => h.id) } }, { projection: MAIL_PROJECTION }).toArray() as Promise<MailLite[]>;
+  }
+
+  /** The mails of `filter` that name the merchant in their text or a PDF, the ones with most of its words first. */
+  private async namedInText(filter: Filter<MailMessage> & { userId: string }, tokens: string[]): Promise<{ mail: MailLite; pdf: boolean }[]> {
+    if (!this.mailSearch || !tokens.length) return [];
+    const found = new Map<string, { words: number; pdf: boolean }>();
+    for (const hits of await Promise.all(tokens.map((t) => this.mailSearch!.find(filter, t)))) {
+      for (const h of hits) {
+        const old = found.get(h.id);
+        found.set(h.id, { words: (old?.words ?? 0) + 1, pdf: h.pdf || !!old?.pdf });
+      }
+    }
+    const best = [...found].sort(([, a], [, b]) => b.words - a.words || Number(b.pdf) - Number(a.pdf)).slice(0, MAX_TEXT_SUGGESTIONS);
+    const mails = new Map((await this.mail.find({ userId: filter.userId, _id: { $in: best.map(([id]) => id) } }, { projection: MAIL_PROJECTION }).toArray() as MailLite[]).map((m) => [m._id, m]));
+    return best.flatMap(([id, { pdf }]) => (mails.has(id) ? [{ mail: mails.get(id)!, pdf }] : []));
   }
 
   /** The references that the user's mail repeats over more than one billing cycle. */
@@ -425,7 +455,7 @@ export class BillMatcher {
 
     const { plan } = options;
     const { scored, funnel } = plan ?? await this.candidates(doc, row, rows);
-    const kept = scored.filter((s) => s.score >= SHOW_FROM || userDecided.has(s.mailId));
+    const kept = scored.filter((s) => s.score >= SHOW_FROM || s.textOnly || userDecided.has(s.mailId));
     if (kept.length) {
       for (const b of await this.c.bills.find(
         { userId: doc.userId, status: 'confirmed', mailId: { $in: kept.map((k) => k.mailId) }, $nor: [{ statementId: doc._id, rowKey: key }, ...(plan ? [{ statementId: doc._id, decidedBy: 'rules' as const }] : [])] },
@@ -447,12 +477,13 @@ export class BillMatcher {
       const user = userDecided.get(s.mailId);
       const { refMatch: _r, daysAfter: _d, inWindow: _w, exactAmount: _e, provenByRules: _p, ...fields } = s;
       void _r; void _d; void _w; void _e; void _p;
-      const status: BillStatus = user ? user.status : proven(s) ? 'confirmed' : old?.decidedBy === 'ai' ? old.status : 'candidate';
-      const decidedBy = user ? 'user' : proven(s) ? 'rules' : old?.decidedBy === 'ai' ? 'ai' : 'rules';
+      const byAi = old?.decidedBy === 'ai' && !s.textOnly;
+      const status: BillStatus = user ? user.status : proven(s) ? 'confirmed' : byAi ? old.status : 'candidate';
+      const decidedBy = user ? 'user' : proven(s) ? 'rules' : byAi ? 'ai' : 'rules';
       await this.c.bills.updateOne(
         { _id: `${doc._id}:${key}:${s.mailId}` },
         {
-          $set: { ...fields, userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, merchantKey: merchantKeyOf(row.narration), status, decidedBy, updatedAt: now },
+          $set: { ...fields, textOnly: !!s.textOnly, userId: doc.userId, statementId: doc._id, rowKey: key, rowIndex: row.index, merchantKey: merchantKeyOf(row.narration), status, decidedBy, updatedAt: now },
           $setOnInsert: { source: 'match', ai: null },
         },
         { upsert: true },
@@ -462,7 +493,7 @@ export class BillMatcher {
     let aiError: string | null = null;
     let aiKey = row.billMatch?.aiKey ?? null;
     // Bills assigned to another charge, or that two charges could swap, are not confirmed by AI: they stay suggestions.
-    const forAi = fresh.filter((s) => s.score >= SHOW_FROM && !plan?.reserved.has(s.mailId) && !plan?.contested.has(s.mailId)).slice(0, AI_MAX_CANDIDATES);
+    const forAi = fresh.filter((s) => s.score >= SHOW_FROM && !s.textOnly && !plan?.reserved.has(s.mailId) && !plan?.contested.has(s.mailId)).slice(0, AI_MAX_CANDIDATES);
     const nextKey = `${AI_STEP_VERSION}|${forAi.map((s) => `${s.mailId}:${s.score}`).sort().join(',')}`;
     if (!options.skipAi && this.verifier && forAi.length && !hasUserConfirmed && (options.forceAi || nextKey !== aiKey)) {
       try {
@@ -586,7 +617,7 @@ export class BillMatcher {
       }
     }
     const { assigned, contested } = assignBills([...found].flatMap(([key, { scored }]) => (settled.has(key) ? [] : scored
-      .filter((s) => s.score >= SHOW_FROM && !taken.has(s.mailId) && !rejected.has(`${key} ${s.mailId}`))
+      .filter((s) => s.score >= SHOW_FROM && !s.textOnly && !taken.has(s.mailId) && !rejected.has(`${key} ${s.mailId}`))
       .map((s) => ({ row: key, mail: s.mailId, score: s.score })))));
     const plans = new Map<string, RowPlan>();
     for (const [i, row] of rows.entries()) {
@@ -728,9 +759,9 @@ export class BillMatcher {
 
   async coverage(statementId: string, rows: StoredRow[], keys = rowKeys(rows)) {
     const debits = (rows as MatchRow[]).flatMap((r, i) => (r.direction === 'debit' ? [{ key: keys[i], noEmail: !!r.billMatch?.noEmail }] : []));
-    const bills = await this.c.bills.find({ statementId, status: { $ne: 'rejected' }, score: { $gte: 0 } }, { projection: { rowKey: 1, status: 1, score: 1, decidedBy: 1 } }).toArray();
+    const bills = await this.c.bills.find({ statementId, status: { $ne: 'rejected' }, score: { $gte: 0 } }, { projection: { rowKey: 1, status: 1, score: 1, decidedBy: 1, textOnly: 1 } }).toArray();
     const withBill = new Set(bills.filter((b) => b.status === 'confirmed').map((b) => b.rowKey));
-    const withCandidates = new Set(bills.filter((b) => b.score >= SHOW_FROM || b.decidedBy === 'user').map((b) => b.rowKey));
+    const withCandidates = new Set(bills.filter((b) => b.score >= SHOW_FROM || b.textOnly || b.decidedBy === 'user').map((b) => b.rowKey));
     // A charge no stored mail could cover is not a missing bill (unless the user found one anyway).
     const debitKeys = new Set(debits.filter((d) => !d.noEmail || withBill.has(d.key)).map((d) => d.key));
     return {

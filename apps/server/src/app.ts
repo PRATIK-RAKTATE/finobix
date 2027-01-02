@@ -124,6 +124,7 @@ export async function createApp(options: {
   const statements = await createStatementsModule({
     accounts,
     billMatching: config.billMatching,
+    billTextSuggestions: config.billTextSuggestions,
     transactions: finance.transactions,
     db: database.db, blobs: options.blobs, requireUser: auth.requireUser, crypto: new CryptoService(config.encryptionSecret),
     ai: options.statementAi ?? new BrainerStatementAi(brainer, finance.recordAiCall, rate),

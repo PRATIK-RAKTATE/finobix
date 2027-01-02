@@ -39,6 +39,7 @@ const schema = z.object({
   ITR_ENABLED: optional,
   /** Automatic statement-to-bill matching: off (default), hidden (runs, users see nothing), on, or a comma-separated list of user ids. */
   BILL_MATCHING: optional,
+  BILL_TEXT_SUGGESTIONS: optional,
   /** Download, store and AI-process every email of connected mailboxes (docs/plans/full-mailbox-pipeline.md). */
   MAIL_PIPELINE_ENABLED: optional,
   /** Emails AI-classified per user per day (cost cap). */
@@ -107,6 +108,7 @@ export interface Config {
   rateLimits: RateLimits;
   aiGlobalRpm: number;
   billMatching: 'off' | 'hidden' | 'on' | string[];
+  billTextSuggestions: boolean;
   /** Preserve finance throttling and mailbox-scoped IDs for existing deployments. */
   legacyItrFinance: boolean;
   /** dailyLimit: emails AI-summarized per user per 24 h; 0 = no limit. */
@@ -136,6 +138,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     production,
     aiGlobalRpm: aiRpm,
     billMatching: !e.BILL_MATCHING ? 'off' : e.BILL_MATCHING === 'off' || e.BILL_MATCHING === 'hidden' || e.BILL_MATCHING === 'on' ? e.BILL_MATCHING : e.BILL_MATCHING.split(',').map((id) => id.trim()).filter(Boolean),
+    billTextSuggestions: e.BILL_TEXT_SUGGESTIONS === 'true',
     legacyItrFinance: e.ITR_ENABLED === 'true',
     mail: {
       enabled: e.MAIL_PIPELINE_ENABLED === 'true',

@@ -101,7 +101,7 @@ function rowToApi(r: StoredRow & { billMatch?: RowMatchState }, bills: RowBill[]
     const confirmed = sorted.find((b) => b.status === 'confirmed');
     // "Possible" = still waiting for the AI's final pick. Once the AI has checked a candidate it is either the bill
     // (confirmed) or not; the panel still lists every checked mail with its verdict.
-    const open = sorted.filter((b) => b.status === 'candidate' && !b.ai && (b.score >= SHOW_FROM || b.decidedBy === 'user'));
+    const open = sorted.filter((b) => b.status === 'candidate' && !b.ai && (b.score >= SHOW_FROM || b.textOnly || b.decidedBy === 'user'));
     const best = confirmed ?? open[0] ?? null;
     bill = {
       state: confirmed ? 'found' : open.length ? 'possible' : r.billMatch?.noEmail ? 'no_email' : r.billMatch ? 'none' : 'not_checked',
@@ -156,10 +156,13 @@ export async function createStatementsModule(options: {
   transactions: TransactionsService;
   /** Automatic bill matching: off (default), on for everyone, or only for these user ids. */
   billMatching?: 'off' | 'hidden' | 'on' | string[];
+  /** Automatic matching also suggests mail that only names the merchant. */
+  billTextSuggestions?: boolean;
 }) {
   const { db, blobs, requireUser, crypto, accounts } = options;
   const c = { ...await statementCollections(db), ...await billCollections(db) };
   const matcher = new BillMatcher(db, c, options.billVerifier, accounts, options.aiPaused && (() => options.aiPaused!('decision')));
+  matcher.textSuggestions = options.billTextSuggestions ?? false;
   const documents = c.documents;
   const reconciler = new StatementReconciler(c, db.collection<TransactionDoc>('transactions'), options.transactions, accounts);
   const users = db.collection<User>('users');

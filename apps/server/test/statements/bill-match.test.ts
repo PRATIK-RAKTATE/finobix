@@ -286,6 +286,45 @@ test('typed search: a common word in a large mailbox does not push the right mai
   }
 });
 
+test('mail that only names the merchant is suggested when nothing better exists, and never reaches the AI or a confirmation', { skip }, async () => {
+  const user = 'named';
+  const doc = await statement(user, [
+    { date: '2026-12-14', narration: 'POS ZEBRAMART', ref: null, direction: 'debit', amountPaise: 77700 },
+    { date: '2026-12-14', narration: 'POS LIONSHOP', ref: null, direction: 'debit', amountPaise: 88800 },
+    { date: '2026-12-14', narration: 'UPI 1234', ref: null, direction: 'debit', amountPaise: 99900 },
+  ]);
+  const add = async (subject: string, text: { body?: string; pdf?: string }, over: { date?: Date; from?: string; body?: string } = {}) => {
+    const m = mail(user, { date: at('2026-12-14', 1), from: `pay@gateway${n}.example`, subject, ...over });
+    await db.collection('mail_messages').insertOne(m as never);
+    await indexText(m, text);
+  };
+  await add('Order one', { pdf: 'Sold by Zebramart' });
+  await add('Order two', { body: 'Thanks for shopping at Zebramart' });
+  await add('Order late', { body: 'Zebramart' }, { date: at('2026-12-14', 20) });
+  await add('Lion news', { body: 'Lionshop' });
+  await add('Lion receipt', { body: 'Lionshop' }, { from: 'bill@lionshop.example', body: 'Rs 888.00' });
+  const verifier = new FakeVerifier((input) => input.candidates.map(() => ({ verdict: 'same_payment', proofKind: 'receipt', amountShown: 888 })));
+  const matcher = new BillMatcher(db, c, verifier);
+  matcher.mailSearch = search;
+  await matcher.matchStatement(doc);
+  assert.deepEqual((await billsOf(doc._id)).map((b) => b.mail.subject), ['Lion receipt'], 'off by default');
+  matcher.textSuggestions = true;
+  const coverage = await matcher.matchStatement(doc, { forceAi: true });
+  const bills = await billsOf(doc._id);
+  const of = (rowIndex: number) => bills.filter((b) => b.rowIndex === rowIndex).map((b) => [b.mail.subject, b.status, !!b.textOnly, b.reasons[0]]).sort();
+  assert.deepEqual(of(0), [['Order one', 'candidate', true, 'Merchant named in a PDF'], ['Order two', 'candidate', true, 'Merchant named in the mail']]);
+  assert.deepEqual(bills.filter((b) => b.rowIndex === 1).map((b) => [b.mail.subject, b.status, b.textOnly]), [['Lion receipt', 'confirmed', false]]);
+  assert.deepEqual(of(2), [], 'no merchant word: nothing to search for');
+  assert.ok(verifier.calls.every((call) => call.candidates.every((x) => x.subject === 'Lion receipt')));
+  assert.deepEqual([coverage.withBill, coverage.withCandidates], [1, 1]);
+  // The user's pick is kept; the better candidate that arrives later replaces the other suggestion.
+  await c.bills.updateOne({ statementId: doc._id, 'mail.subject': 'Order two' }, { $set: { status: 'confirmed', decidedBy: 'user' } });
+  await add('Zebra receipt', {}, { from: 'bill@zebramart.example', body: 'Rs 777.00' });
+  await matcher.matchStatement(doc);
+  const now = (await billsOf(doc._id)).filter((b) => b.rowIndex === 0).map((b) => [b.mail.subject, b.status]).sort();
+  assert.deepEqual(now, [['Order two', 'confirmed'], ['Zebra receipt', 'candidate']]);
+});
+
 test('rules results are saved for every charge before the AI runs, and a failing AI never leaves rows unchecked', { skip }, async () => {
   const doc = await statement('u5', [
     { date: '2026-10-05', narration: 'GOODSTORE', ref: null, direction: 'debit', amountPaise: 100000 },
