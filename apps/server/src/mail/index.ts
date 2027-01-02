@@ -54,6 +54,8 @@ const listQuery = z
     finance: z.enum(['true', 'false']).optional(),
     stage: z.enum(['stored', 'classified', 'extracted', 'done', 'failed']).optional(),
     q: z.string().trim().min(2).max(200).optional(),
+    /** The mail a transaction was read from, and receipts linked to it. */
+    transactionId: z.string().min(1).max(64).optional(),
   })
   .strict();
 const searchQuery = z
@@ -254,6 +256,7 @@ export async function createMailModule(options: {
     if (q.stage === 'failed') Object.assign(filter, { attempts: { $gte: MAX_ATTEMPTS }, error: { $ne: null } });
     else if (q.stage) filter.stage = q.stage;
     if (q.q) filter.$text = { $search: q.q };
+    if (q.transactionId) filter['posting.transactionId'] = q.transactionId;
     if (q.cursor) {
       const { sortValue, id: lastId } = decodeCursor(q.cursor);
       const at = new Date(sortValue);

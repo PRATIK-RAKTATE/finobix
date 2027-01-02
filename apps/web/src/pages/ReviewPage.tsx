@@ -1,10 +1,11 @@
 import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, Pencil, Trash2, X } from 'lucide-react';
+import { Check, CheckCircle2, Mail, Pencil, Trash2, X } from 'lucide-react';
 import { institutionName } from '@finobix/constants';
 import type { TransactionDirection } from '@finobix/contracts';
 import { CaptureImage } from '../components/CaptureImage';
+import { SourceMail } from '../components/mail/SourceMail';
 import { useToast } from '../components/Toast';
 import {
   AiChip,
@@ -34,6 +35,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
 
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showMail, setShowMail] = useState(false);
 
   const [categoryId, setCategoryId] = useState(tx.categoryId);
   const [counterparty, setCounterparty] = useState(tx.counterparty ?? '');
@@ -124,7 +126,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
             </div>
           ) : null}
 
-          <div className={tx.captureId && tx.source === 'image' ? 'lg:col-span-8' : 'lg:col-span-12'}>
+          <div className={showMail ? 'lg:col-span-6' : tx.captureId && tx.source === 'image' ? 'lg:col-span-8' : 'lg:col-span-12'}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -301,7 +303,7 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
             ) : null}
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-faded)] pt-4">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setEditing((v) => !v)}
@@ -322,6 +324,18 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Discard
                 </button>
+                {tx.source === 'email' ? (
+                  <button
+                    type="button"
+                    aria-expanded={showMail}
+                    aria-controls={`${baseId}-mail`}
+                    onClick={() => setShowMail((v) => !v)}
+                    className={FINOBIX_SECONDARY_BTN_CLASS}
+                  >
+                    <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                    {showMail ? 'Hide mail' : 'View mail'}
+                  </button>
+                ) : null}
               </div>
 
               <div className="flex items-center gap-2">
@@ -347,6 +361,16 @@ function ReviewItemCard({ tx }: { tx: ApiTransaction }) {
               </div>
             </div>
           </div>
+
+          {showMail ? (
+            <section
+              id={`${baseId}-mail`}
+              aria-label="Source email"
+              className="min-w-0 border-t border-[var(--color-border-faded)] pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0"
+            >
+              <SourceMail transactionId={tx.id} />
+            </section>
+          ) : null}
         </div>
       </article>
 

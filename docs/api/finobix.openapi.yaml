@@ -1329,6 +1329,12 @@ paths:
           schema:
             type: string
             maxLength: 500
+        - name: transactionId
+          in: query
+          description: Only the email this transaction was read from
+          schema:
+            type: string
+            maxLength: 64
         - name: status
           in: query
           schema:
@@ -2612,6 +2618,12 @@ paths:
         in: query
         schema:
           type: string
+      - name: transactionId
+        in: query
+        description: Only the mail this transaction was read from and receipts linked to it
+        schema:
+          type: string
+          maxLength: 64
       - name: accountId
         in: query
         schema:

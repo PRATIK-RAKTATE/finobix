@@ -805,6 +805,7 @@ export const api = {
     limit?: number;
     cursor?: string;
     status?: EmailStatus;
+    transactionId?: string;
   }): Promise<{
     items: ApiEmail[];
     counts: EmailCounts;
@@ -814,6 +815,7 @@ export const api = {
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.cursor) sp.set('cursor', params.cursor);
     if (params.status) sp.set('status', params.status);
+    if (params.transactionId) sp.set('transactionId', params.transactionId);
     const qs = sp.toString();
     const res = await request<ApiEmail[]>(`/v1/emails${qs ? `?${qs}` : ''}`);
     return {

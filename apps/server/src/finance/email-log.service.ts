@@ -8,6 +8,7 @@ export interface EmailListQuery {
   limit: number;
   cursor?: string;
   status?: RawMessageDoc['status'];
+  transactionId?: string;
 }
 
 /** The captured financial emails of one user and what Finobix did with each. */
@@ -18,6 +19,7 @@ export class EmailLogService {
   async list(userId: string, q: EmailListQuery) {
     const filter: Filter<RawMessageDoc> = { userId, source: 'email' };
     if (q.status) filter.status = q.status;
+    if (q.transactionId) filter.transactionId = q.transactionId;
     if (q.cursor) {
       const { sortValue, id } = decodeCursor(q.cursor);
       const at = new Date(sortValue);

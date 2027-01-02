@@ -120,6 +120,7 @@ const emailListQuery = z
     limit: z.coerce.number().int().min(1).max(100).default(50),
     cursor: z.string().max(500).optional(),
     status: z.enum(EMAIL_STATUSES).optional(),
+    transactionId: z.string().min(1).max(64).optional(),
   })
   .strict();
 

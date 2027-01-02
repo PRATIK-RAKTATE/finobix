@@ -156,6 +156,7 @@ export interface MailListFilter {
   finance?: boolean;
   stage?: MailStage;
   q?: string;
+  transactionId?: string;
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>) {

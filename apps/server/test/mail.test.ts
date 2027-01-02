@@ -728,6 +728,10 @@ describe('Mail API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run' }, ()
     assert.equal(txns.status, 200, JSON.stringify(txns.json));
     assert.ok(txns.json.data.some((t: { id: string; amountPaise: number }) => t.id === inv.posting.transactionId && t.amountPaise === 100000));
     assert.equal((await call('GET', '/v1/mail/stats', me.token)).json.data.totals.transactionsCreated, 1);
+    // The review page opens the mail behind a transaction, for its owner only.
+    const source = await call('GET', `/v1/mail/messages?transactionId=${inv.posting.transactionId}`, me.token);
+    assert.deepEqual(source.json.data.map((m: { id: string }) => m.id), [inv.id]);
+    assert.deepEqual((await call('GET', `/v1/mail/messages?transactionId=${inv.posting.transactionId}`, other.token)).json.data, []);
     // "Not financial" removes the transaction it added.
     const n1 = list.json.data[0];
     assert.equal((await call('PATCH', `/v1/mail/messages/${n1.id}`, me.token, { isFinance: false })).status, 200);

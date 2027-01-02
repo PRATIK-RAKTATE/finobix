@@ -569,6 +569,9 @@ describe('Finobix API', { skip: !uri && 'set FINOBIX_TEST_MONGODB_URI to run API
     const second = await call('GET', `/v1/emails?limit=1&cursor=${encodeURIComponent(first.json.meta.pagination.nextCursor)}`, { token });
     assert.notEqual(second.json.data[0].id, first.json.data[0].id);
 
+    const source = await call('GET', `/v1/emails?transactionId=${review.json.data[0].id}`, { token });
+    assert.deepEqual(source.json.data.map((e: { subject: string }) => e.subject), ['Your order receipt']);
+
     const done = await call('GET', '/v1/emails?status=ai_done', { token });
     assert.deepEqual(done.json.data.map((e: { status: string }) => e.status), ['ai_done']);
     assert.equal((await call('GET', '/v1/emails?status=nope', { token })).status, 422);
